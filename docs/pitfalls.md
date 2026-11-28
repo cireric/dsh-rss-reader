@@ -127,6 +127,28 @@ package.json」的硬断言，让悬空链接在构建期就失败。
 （按「等价变异不入门槛」，重复守护不增加信息）。手工核对：
 `grep -o "node:[a-z/]*" lib/client.js | sort -u` 应无输出。
 
+### 1.7c 共享纯函数要放 `src/` 根，**不是** `src/client/` —— 否则单测拿不到它
+
+**病象**（`实测`，2026-11-28 FR-01）：把客户端要用的纯函数 `today-divider.ts` 建在 `src/client/`，
+写完单测 `node --test` 直接 `ERR_MODULE_NOT_FOUND`：
+`.../lib/client/today-divider.js` 不存在。
+
+**根因**：`tsconfig.json` 的 `exclude` 是 `["src/client"]` —— 那一半只由 tsdown 打包成**单文件**
+`lib/client.js`（`codeSplitting: false`），tsc 从不逐个产出 `lib/client/<name>.js`。
+更隐蔽的是**它不报错**：往 `src/client/` 放一个新 `.ts` 再 `npm run build`，tsc 一声不吭、
+`lib/client/` 内容不变（实测）。所以「编译通过」在这里完全不构成「这个文件被编进去了」。
+
+`lib/client/` 里现存的两个文件（`store.js` / `store.js.map`）是 **2026-10-16 的历史残留**，
+比 `src/client/store.ts` 旧 6 周；今天的构建不会再写那个目录。别把它们当「约定在这儿放文件」的证据。
+
+**修法**：客户端也要用的纯函数放 `src/` 根（`list-scroll.ts` / `keys.ts` / `image-fold.ts` /
+`today-divider.ts` 都是），客户端用 `../<name>.js` 引用，tsdown 会把它打进 bundle、
+tsc 会产出 `lib/<name>.js` 供单测直接 import。这与 §1.7b 的「零 node 依赖」是**两条独立约束**：
+§1.7b 管「浏览器里能不能跑」，本条管「单测能不能直接测」。
+
+**判据**：单测 `import … from '../lib/<name>.js'` 能解析；`lib/<name>.js` 与 `lib/client.js`
+里各有一份产物（同 §1.4b 的「一个源码两处产物」，变异要打在跑判据的那一份上）。
+
 ### 1.8 验证按「轮」跑，不按每次编辑跑
 
 **病象**：一轮 10 次编辑，每次改完都跑一遍完整门槛 ⇒ 约 76 分钟花在同一次测量的重复求值上。
@@ -532,6 +554,38 @@ mountReader() 先建好 JSDOM、把 window/document 等装进全局，再 requir
 node 判成「递归调用 test runner」并**直接跳过**——子进程 25ms 退出 0，一行用例都没跑。
 于是「墙钟预算」这类闸门会变成永远通过的空转。判据：子进程耗时远小于单文件正常耗时（如 25ms vs 3s）。
 修法：子进程用「直接执行测试文件」`node tests/x.test.mjs`（不带 `--test`），并 `delete env.NODE_TEST_CONTEXT`。
+
+### 2.15 「现在减 N 小时」造不出「今天」——按钟点间歇失效的夹具
+
+**病象**（`实测`，2026-11-28 FR-01 自查）：写「今天到此为止」分界线的 DOM 用例时，用
+`new Date(Date.now() - 1 * 3600 * 1000)` 造一条「今天的条目」。白天跑全绿，凌晨 0:30 跑就红 ——
+因为「1 小时前」在 00:30 属于**昨天**。这条用例在一天里 22.5 小时是绿的。
+
+**根因**：日界是**本地自然日**，不是「24 小时前」。`Date.now() - N 小时` 只保证「距今 N 小时」，
+与「是否同一自然日」没有固定关系；差值越小越容易看起来没问题（`-0.1h` 在 00:30 仍是今天），
+于是同一文件里几条用例会**有的红有的绿**，更像代码缺陷而不是夹具缺陷。
+
+```
+模拟本地 2026-11-28 00:30（TZ=Asia/Shanghai）
+  todayFrom        = 2026-11-27T16:00:00.000Z
+  Date.now() - 1h  = 2026-11-27T15:30:00.000Z  → 不属于今天   ← 夹具坏了
+  Date.now() - .1h = 2026-11-27T16:24:00.000Z  → 属于今天     ← 掩盖了同一个错误
+```
+
+**修法**：造「今天某时刻」一律从**本地 00:00 加小时数**：
+`new Date(y, m, d, hour, minute).toISOString()`（`hour < 24` 必然落在今天）。
+造「更早」用 `Date.now() - N * 24h` 可以，但要注意它同样在极端时刻跨日 ——
+判据只要求「不在今天」时，直接用显式构造的日子更省心。
+**判据的算术**（`>=` 边界、空列表、无日期归属）交给**能注入时钟的纯函数用例**（喂固定 `todayFrom`），
+DOM 层只钉接线 —— 两层分工，夹具就不必假装知道「现在几点」。
+
+**判据**：`tests/today-divider.test.mjs` 全部喂固定 `todayFrom`（不读时钟）；
+`tests/scroll-dom.test.mjs` 的 FR-01 用例用 `todayAt(hour)` 从本地 00:00 构造。
+自查方式：把系统时钟调到 00:10 再跑一遍受影响的套件，或 `faketime` 之类工具（本仓库未接入）。
+
+**同族但不同**：`tests/display-window.test.mjs` 的 DST 用例用 `TZ=America/New_York` **子进程**跑，
+因为那里要验的是「时区算术本身」；本条说的是「夹具怎么造出一个确定的相对时刻」，两者不重叠。
+
 
 ## 三、客户端 / React
 

@@ -6052,3 +6052,120 @@ test('R15 03：RSSHub 订阅行显示「当前实例 · 上次成功 · 连续�
   assert.match(line.textContent, /连续失败：2 次/, '连败次数来自 failureCount')
   assert.doesNotMatch(line.textContent, /预计下次重试|下次重试/, '退避已删：不许编造重试时间')
 })
+
+/* ──────────────── FR-01：「今天到此为止」分界线（真 React + jsdom + 真 bundle） ──────────────── */
+
+/**
+ * 分界线用**真实时钟**判（与 `relativeTime` 同一手法：组件直接读 `Date.now()`，没有可注入的 now）。
+ * 所以夹具必须相对「此刻」造，不能写死日期 —— 写死的话，用例在跨过那个日期之后就永久失效。
+ *
+ * 判据的算术（`>=` 边界、无日期条目的归属、空列表）在 tests/today-divider.test.mjs 里用固定
+ * `todayFrom` 钉死；这里只钉**接线**：位置、文案、三处不该画的场景、以及「分界线不是列表行」。
+ */
+const daysAgo = (n) => new Date(Date.now() - n * 24 * 3600 * 1000).toISOString()
+/**
+ * 本地「今天」的第 n 小时（n 取 0..23）。
+ *
+ * **不能**用 `Date.now() - n 小时` 造今天的条目：凌晨 0:30 跑测试时「1 小时前」是昨天，
+ * 用例会在跨零点后偶发失效（这类「只在某些钟点红」的用例比没有更糟）。从今天的 00:00 加
+ * 小时数则是确定的：只要 n < 24，它必然落在今天。
+ */
+const todayAt = (hour, minute = 0) => {
+  const now = new Date()
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate(), hour, minute).toISOString()
+}
+
+/** 分界线元素（没有就是 null）。 */
+const dividerOf = (h) => h.win.document.querySelector('[data-rss-today-divider]')
+/** 列表行 id（不含分界线 —— 它不是 `[data-rss-row]`）。 */
+const listRowIds = (h) => [...h.win.document.querySelectorAll('[data-rss-row]')].map((row) => row.getAttribute('data-rss-row'))
+
+test('FR-01 分界线：全部档位下插在首条非今日之前，文案不带条数', skip, async () => {
+  // 两条今天的条目都用「本地今天 + 小时数」构造：无论几点跑都确定属于今天（见 todayAt 的注释）。
+  const items = [
+    item({ id: 't1', feedId: 'f1', publishedAt: todayAt(9) }),
+    item({ id: 't2', feedId: 'f1', publishedAt: todayAt(0, 30) }),
+    item({ id: 'old1', feedId: 'f2', publishedAt: daysAgo(3) }),
+    item({ id: 'old2', feedId: 'f2', publishedAt: daysAgo(9) }),
+  ]
+  const h = await mountReader({ items, feeds: [{ id: 'f1', title: '源一' }, { id: 'f2', title: '源二' }] })
+  await h.settle()
+
+  const divider = dividerOf(h)
+  assert.ok(divider !== null, '今天与更早同时存在时必须有分界线')
+  assert.equal(divider.getAttribute('role'), 'separator')
+  assert.equal(divider.textContent.trim(), '今天到此为止', '文案不带条数（数字的权威在顶栏，口径不同）')
+  // 同屏两个「今天」必须是不同问题、不同写法：顶栏的「今天 N」只数未读，分界线只划界不报数。
+  // 若有人给分界线加回条数，读者会把两个数并排比较，而它们注定对不上（已读算不算）。
+  assert.doesNotMatch(divider.textContent, /[（(]\s*\d/, '分界线不许出现任何条数')
+
+  // 位置：分界线必须紧挨在 old1 之前、t2 之后。
+  const order = [...h.win.document.querySelectorAll('[data-rss-row], [data-rss-today-divider]')]
+    .map((el) => el.hasAttribute('data-rss-today-divider') ? '|' : el.getAttribute('data-rss-row'))
+  assert.deepEqual(order, ['t1', 't2', '|', 'old1', 'old2'], '分界线插在第 3 行之前')
+})
+
+test('FR-01 分界线：不是列表行 —— j/k 行序与 visible() 都不受它影响', skip, async () => {
+  const items = [
+    item({ id: 't1', feedId: 'f1', publishedAt: todayAt(1) }),
+    item({ id: 'old1', feedId: 'f1', publishedAt: daysAgo(3) }),
+  ]
+  const h = await mountReader({ items, feeds: [{ id: 'f1', title: '源一' }] })
+  await h.settle()
+  assert.ok(dividerOf(h) !== null, '前置：分界线在')
+  assert.deepEqual(listRowIds(h), ['t1', 'old1'], '分界线不进 [data-rss-row]')
+  assert.deepEqual(h.store.visible().map((entry) => entry.id), ['t1', 'old1'], 'visible() 不含分界线')
+
+  // j 从 t1 走到 old1：中间若把分界线当成一行，就会「按一下没动」或跳过一条。
+  assert.equal(h.store.get().selectedId, 't1')
+  h.press('j')
+  await h.settle()
+  assert.equal(h.store.get().selectedId, 'old1', 'j 直接跨过分界线到下一行')
+})
+
+test('FR-01 分界线：已加载的全是今天 ⇒ 不画', skip, async () => {
+  const items = [
+    item({ id: 't1', feedId: 'f1', publishedAt: todayAt(1) }),
+    item({ id: 't2', feedId: 'f1', publishedAt: todayAt(2) }),
+  ]
+  const h = await mountReader({ items, feeds: [{ id: 'f1', title: '源一' }] })
+  await h.settle()
+  assert.equal(dividerOf(h), null, '下面没有更早的行时不画线')
+})
+
+test('FR-01 分界线：今天一条都没有 ⇒ 不画', skip, async () => {
+  const items = [
+    item({ id: 'old1', feedId: 'f1', publishedAt: daysAgo(3) }),
+    item({ id: 'old2', feedId: 'f1', publishedAt: daysAgo(9) }),
+  ]
+  const h = await mountReader({ items, feeds: [{ id: 'f1', title: '源一' }] })
+  await h.settle()
+  assert.equal(dividerOf(h), null, '今天空着时不画线（画在首位等于说「今天一条都没有」）')
+})
+
+test('FR-01 分界线：非「全部」档位不画', skip, async () => {
+  const now = () => Date.now()
+  const items = [
+    item({ id: 't1', feedId: 'f1', publishedAt: todayAt(1) }),
+    item({ id: 'old1', feedId: 'f1', publishedAt: daysAgo(1) }),
+  ]
+  const h = await mountReader({ items, feeds: [{ id: 'f1', title: '源一' }], now })
+  await h.settle()
+  assert.ok(dividerOf(h) !== null, '前置：「全部」档位下分界线在')
+  setControlValue(h.win, h.win.document.querySelector('[data-rss-window]'), '3d')
+  await h.settle()
+  assert.equal(h.store.get().displayWindow, '3d', '前置：已切到「近 3 天」')
+  assert.equal(dividerOf(h), null, '窗口档位里「今天」不构成可对照的分段，不画线')
+})
+
+test('FR-01 分界线：搜索态不画', skip, async () => {
+  const hit = item({ id: 't1', feedId: 'f1', publishedAt: todayAt(1) })
+  const older = item({ id: 'old1', feedId: 'f1', publishedAt: daysAgo(3) })
+  const h = await mountReader({ items: [hit, older], feeds: [{ id: 'f1', title: '源一' }], search: () => ({ items: [hit, older] }) })
+  await h.settle()
+  assert.ok(dividerOf(h) !== null, '前置：非搜索态下分界线在')
+  h.store.submitSearch({ text: '标题' })
+  await h.settle()
+  assert.ok(h.store.get().search !== undefined, '前置：已进入搜索态')
+  assert.equal(dividerOf(h), null, '搜索结果是一份命中列表，不是阅读流')
+})

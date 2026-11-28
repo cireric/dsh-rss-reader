@@ -3710,4 +3710,44 @@ export const MUTATIONS = [
     judgeTests: ['R15 01 测试连接：探的是该行实例，结果原地展示且不改保存值'],
     from: 'title: "向 " + instance + "/api/radar/rules/zhihu.com 探一次；这是启发式，不保证每个站点都有规则",',
     to: 'title: "向 {实例}/api/radar/rules/zhihu.com 探一次；这是启发式，不保证每个站点都有规则",' },
+
+  // ── FR-01：「今天到此为止」分界线（2026-11-28）──────────────────────────────
+  // 边界判据写反（`<` 改 `<=`）：日界那一刻的条目被算成「更早」，分界线前移一行。
+  // 纯函数用例「日界那一刻算今天（>= 而不是 >）」与 DOM 的位置断言都会翻红。
+  // from 照构建产物 lib/today-divider.js 的实际字节写（pitfalls 一、1.4）。
+  { id: 'today-divider-日界当更早', file: 'lib/today-divider.js',
+    judges: ['today-divider.test.mjs'],
+    judgeTests: ['FR-01 分界线：日界那一刻算「今天」（>= 而不是 >）'],
+    from: 'if (recencyOf(item) < todayFrom)',
+    to: 'if (recencyOf(item) <= todayFrom)' },
+  // 去掉「全今天 / 今天空」的护栏：今天一条都没有时也在首位画线，看起来像「今天没有内容」。
+  // 两条纯函数用例 + 一条 DOM 用例会翻红。
+  { id: 'today-divider-全今天也画线', file: 'lib/today-divider.js',
+    judges: ['today-divider.test.mjs'],
+    judgeTests: [
+      'FR-01 分界线：全是今天 ⇒ 不画（下面没有更早的行）',
+      'FR-01 分界线：今天一条都没有 ⇒ 不画（画在首位等于说「今天空着」）',
+    ],
+    from: 'return index === 0 || index === items.length ? undefined : index;',
+    to: 'return index;' },
+  // 去掉档位门：窗口档位（今天 / 近 3 天 / 近 7 天）里也画线 —— 那些档位里「今天」不构成可对照的分段。
+  { id: 'client-分界线不看档位', file: 'lib/client.js',
+    judges: ['scroll-dom.test.mjs'],
+    judgeTests: ['FR-01 分界线：非「全部」档位不画'],
+    from: 'const todayDividerIndex = state.displayWindow === "all" && state.search === void 0 ? todayDividerIndexOf(items, todayFrom) : void 0;',
+    to: 'const todayDividerIndex = state.search === void 0 ? todayDividerIndexOf(items, todayFrom) : void 0;' },
+  // 去掉搜索门：搜索结果（命中列表，不是阅读流）里也画线。
+  { id: 'client-分界线不看搜索', file: 'lib/client.js',
+    judges: ['scroll-dom.test.mjs'],
+    judgeTests: ['FR-01 分界线：搜索态不画'],
+    from: 'const todayDividerIndex = state.displayWindow === "all" && state.search === void 0 ? todayDividerIndexOf(items, todayFrom) : void 0;',
+    to: 'const todayDividerIndex = state.displayWindow === "all" ? todayDividerIndexOf(items, todayFrom) : void 0;' },
+  // 给分界线加回条数：顶栏的「今天 N」只数未读，分界线的 N 数全部可见行 —— 两个数并排必然对不上。
+  // 判据是 DOM 用例的两条断言（文案逐字等于「今天到此为止」+ 不许出现任何条数）。
+  // from 照 lib/client.js 的产物字节写（jsx runtime 把文本编译成 children 字符串属性）。
+  { id: 'client-分界线文案带条数', file: 'lib/client.js',
+    judges: ['scroll-dom.test.mjs'],
+    judgeTests: ['FR-01 分界线：全部档位下插在首条非今日之前，文案不带条数'],
+    from: 'children: "今天到此为止"',
+    to: 'children: "今天到此为止（" + index + " 条）"' },
 ]

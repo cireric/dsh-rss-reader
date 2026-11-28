@@ -26,8 +26,9 @@ import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import { createReaderStore, nextExpandedOf, relativeTime, useReaderStore, VIRTUAL_VIEWS, type Filter, type MarkAllRange, type ReaderState, type ReaderStore, type ReaderStoreDeps } from './store.js'
 import { DISPLAY_WINDOW_OPTIONS, displayWindowNameOf, unreadCountTextOf } from './window-control.js'
+import { todayDividerIndexOf } from '../today-divider.js'
 import { translationEntryOf } from './translate-actions.js'
-import type { DisplayWindowRange } from '../display-window.js'
+import { startOfLocalDay, type DisplayWindowRange } from '../display-window.js'
 // 导出面是构建产物对外的契约（契约测试直接调它），store 搬家后仍要从入口转出去
 export { createReaderStore }
 // **仅供单测取用**（R7 05）：失败信封的 details 透传住在 browserRpc 里，而 client 半只出
@@ -290,6 +291,11 @@ const STYLE = `
 .dsh-rss-pack-notice { margin-top:8px; font-size:12px; color:var(--rss-accent);
   overflow-wrap:anywhere; }
 .dsh-rss-row { border-bottom:1px solid var(--rss-line); }
+/* FR-01：分界线。刻意不用 sticky —— 它只需跟列表滚走，收益不值一次与 row.offsetTop 的共存调试。 */
+.dsh-rss-today-divider { display:flex; align-items:center; gap:8px; padding:10px clamp(12px, 2vw, 28px) 6px;
+  font-size:12px; color:var(--rss-muted); }
+.dsh-rss-today-divider::before, .dsh-rss-today-divider::after { content:''; flex:1; height:1px;
+  background:var(--rss-line); }
 .dsh-rss-row:hover, [data-rss-nav-row]:hover { background:var(--rss-hover); }
 .dsh-rss-row[data-rss-selected], [data-rss-nav-selected] { background:var(--rss-selected); }
 [data-rss-nav-selected] { font-weight:600; }
@@ -900,6 +906,15 @@ export function createReader(store: ReaderStore): () => ReactNode {
 
     const items = store.visible()
     /**
+     * 「今天到此为止」分界线（FR-01）：只在「全部时间」档位的阅读流里画，且必须**严格落在列表内部**。
+     * 判据（含「为什么按 recency 而不是 publishedAt」）全在 `today-divider.ts`，这里只决定要不要问它。
+     * 搜索结果是一份查询命中列表，不是阅读流 —— 在它里面标「今天到此为止」是噪音。
+     */
+    const todayFrom = startOfLocalDay(new Date()).toISOString()
+    const todayDividerIndex = state.displayWindow === 'all' && state.search === undefined
+      ? todayDividerIndexOf(items, todayFrom)
+      : undefined
+    /**
      * 账目与当前档位是否对齐（R1 评审 P1）：切档后 displayWindow 立刻变了，而账目（以及它的
      * accountWindow 标记）要等新档第一页回包才换。不对齐期间界面上的任何数字都可能属于
      * **另一个窗口** —— 顶栏、左栏每源/文件夹角标、侧栏徽标必须一起闭嘴，而不是各显示各的。
@@ -1335,7 +1350,7 @@ export function createReader(store: ReaderStore): () => ReactNode {
                     : state.filter === 'starred' ? '还没有星标条目。' : state.filter === 'unread' ? '没有未读条目。' : '还没有条目。可以在订阅管理中添加订阅源或导入 OPML。'}
             </div>
           )}
-          {items.map((item) => {
+          {items.map((item, index) => {
             // expanded 视图下每条都带正文摘录；list 视图下只有 o 展开的那一条（GR 的 o 就是 list 专用）
             const isOpen = state.layout === 'expanded' || expanded === item.id
             // 历史行可能带脏 link（修复前落库的 javascript:）：渲染前过 shared.ts 的唯一白名单。
@@ -1345,85 +1360,99 @@ export function createReader(store: ReaderStore): () => ReactNode {
             const selected = state.selectedId === item.id
             // R12：作者只由 src/author.ts 在读路径归一化；这里直接用投影值，不再加桩件守卫。
             const author = item.author
-            return (
-              <div key={item.id} className="dsh-rss-row" data-rss-row={item.id}
-                data-rss-unread={unread ? '' : undefined} data-rss-selected={selected ? '' : undefined}>
-                <div role="button" tabIndex={0} className="dsh-rss-row-main"
-                  onClick={() => { activateRow(item.id) }}
-                  onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); activateRow(item.id) } }}
-                  >
-                  <span aria-hidden="true" className="dsh-rss-dot" />
-                  <span style={{ flex: 1, minWidth: 0 }}>
-                    <span className="dsh-rss-row-title">
-                      {item.starred ? '★ ' : ''}{item.keptUnread === true ? '⚑ ' : ''}{item.title || item.link || '(无标题)'}
-                    </span>
-                    <span className="dsh-rss-meta" style={{ marginTop: 2 }}>
-                      {selectedFeed === undefined && item.feedTitle + ' · '}
-                      {author !== undefined && (
-                        <>
-                          <span className="dsh-rss-author" data-rss-author="" title={author}>{author}</span>
-                          {' · '}
-                        </>
-                      )}
-                      {relativeTime(recencyOf(item))}
-                    </span>
-                    {/* 跨源重复提示（M5 03）：只提示、不合并 —— 每个源仍保留自己的 id / 已读 / 星标。
-                        点击与空格都要 stopPropagation：整行是个 role=button（会选中+标读），
-                        展开提示不该顺手把那篇文章标成已读。 */}
-                    {state.duplicates[item.id] !== undefined && (
-                      <details className="dsh-rss-dupes" data-rss-duplicates={item.id}
-                        onClick={(event) => event.stopPropagation()}>
-                        <summary onKeyDown={(event) => { if (event.key === ' ') event.stopPropagation() }}>
-                          另有 {state.duplicates[item.id].length} 个来源
-                        </summary>
-                        <span className="dsh-rss-dupes-list">
-                          {state.duplicates[item.id].map((other) => {
-                            // 历史行可能带脏 link：渲染期统一过白名单。空 href 会变成「点一下刷新当前页」，
-                            // 所以认不出就退成纯文本，不做可点链接。
-                            const href = httpUrlOrEmpty(other.link)
-                            const label = other.feedTitle + ' · ' + (other.title || other.link)
-                            return href === ''
-                              ? <span key={other.itemId} data-rss-dupe-item={other.itemId}>{label}</span>
-                              : <a key={other.itemId} href={href} target="_blank" rel="noreferrer"
-                                  data-rss-dupe-item={other.itemId}>{label}</a>
-                          })}
-                        </span>
-                      </details>
-                    )}
-                    {isOpen && (
-                      <span className="dsh-rss-summary">
-                        {(() => {
-                          const paragraphs = paragraphsOf(item.summary)
-                          // 「勉强算有正文」不该冒充正文：像 HN 那样 feed 里只有一串 Comments 链接时，
-                          // 剥完标签只剩几个字符——与其显示一行孤零零的 "Comments"，不如如实说明。
-                          // 门槛与判据都住在 shared.ts（hasBodyText），与正文面的回退内容共用一份。
-                          if (!hasBodyText(paragraphs)) {
-                            return (
-                              <span style={{ display: 'block', opacity: 0.7 }}>
-                                {paragraphs.length === 0
-                                  ? '（此源未提供正文，点下面到原站阅读）'
-                                  : '（此源只提供标题与外链，正文在原站）'}
-                              </span>
-                            )
-                          }
-                          return paragraphs.map((paragraph, index) => (
-                            <span key={index} style={{ display: 'block', margin: index === 0 ? '0' : '0.6em 0 0' }}>{paragraph}</span>
-                          ))
-                        })()}
-                        {/* 「保持未读」按规格是**条目下方的链接**（GR 没给它快捷键），所以这里不放键位 */}
-                        <button type="button" className="dsh-rss-btn dsh-rss-btn--ghost"
-                          style={{ fontSize: 12, marginTop: 8, marginRight: safeLink === '' ? 0 : 12 }}
-                          onClick={(event) => { event.stopPropagation(); void store.toggleKeepUnread(item.id) }}>
-                          {item.keptUnread === true ? '取消保持未读' : '保持未读'}
-                        </button>
-                        {safeLink !== '' && (
-                          <a href={safeLink} target="_blank" rel="noreferrer" style={{ fontSize: 12, display: 'inline-block', marginTop: 8 }}>打开原站 ↗</a>
-                        )}
-                      </span>
-                    )}
-                  </span>
+            // FR-01：分界线本身**不是** `[data-rss-row]` —— j/k 行序、measureRowHeight、visible()
+            // 一律按 `data-rss-row` 取行，所以键盘路径零改动，分界线天然被跳过。
+            //
+            // 文案刻意**不带条数**：若报数，那个数是「今天且当前可见的行数」，而顶栏的「今天 N」是
+            // 「今天且未读」—— 两者口径注定不同（前者含已读、后者不含）。并排放两个数会让读者
+            // 以为是同一个数算错了。数量的权威只在顶栏，这条线只负责划界。
+            const divider = index === todayDividerIndex
+              ? <div role="separator" className="dsh-rss-today-divider" data-rss-today-divider="">
+                  今天到此为止
                 </div>
-              </div>
+              : null
+            return (
+              <Fragment key={item.id}>
+                {divider}
+                <div className="dsh-rss-row" data-rss-row={item.id}
+                  data-rss-unread={unread ? '' : undefined} data-rss-selected={selected ? '' : undefined}>
+                  <div role="button" tabIndex={0} className="dsh-rss-row-main"
+                    onClick={() => { activateRow(item.id) }}
+                    onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); activateRow(item.id) } }}
+                    >
+                    <span aria-hidden="true" className="dsh-rss-dot" />
+                    <span style={{ flex: 1, minWidth: 0 }}>
+                      <span className="dsh-rss-row-title">
+                        {item.starred ? '★ ' : ''}{item.keptUnread === true ? '⚑ ' : ''}{item.title || item.link || '(无标题)'}
+                      </span>
+                      <span className="dsh-rss-meta" style={{ marginTop: 2 }}>
+                        {selectedFeed === undefined && item.feedTitle + ' · '}
+                        {author !== undefined && (
+                          <>
+                            <span className="dsh-rss-author" data-rss-author="" title={author}>{author}</span>
+                            {' · '}
+                          </>
+                        )}
+                        {relativeTime(recencyOf(item))}
+                      </span>
+                      {/* 跨源重复提示（M5 03）：只提示、不合并 —— 每个源仍保留自己的 id / 已读 / 星标。
+                          点击与空格都要 stopPropagation：整行是个 role=button（会选中+标读），
+                          展开提示不该顺手把那篇文章标成已读。 */}
+                      {state.duplicates[item.id] !== undefined && (
+                        <details className="dsh-rss-dupes" data-rss-duplicates={item.id}
+                          onClick={(event) => event.stopPropagation()}>
+                          <summary onKeyDown={(event) => { if (event.key === ' ') event.stopPropagation() }}>
+                            另有 {state.duplicates[item.id].length} 个来源
+                          </summary>
+                          <span className="dsh-rss-dupes-list">
+                            {state.duplicates[item.id].map((other) => {
+                              // 历史行可能带脏 link：渲染期统一过白名单。空 href 会变成「点一下刷新当前页」，
+                              // 所以认不出就退成纯文本，不做可点链接。
+                              const href = httpUrlOrEmpty(other.link)
+                              const label = other.feedTitle + ' · ' + (other.title || other.link)
+                              return href === ''
+                                ? <span key={other.itemId} data-rss-dupe-item={other.itemId}>{label}</span>
+                                : <a key={other.itemId} href={href} target="_blank" rel="noreferrer"
+                                    data-rss-dupe-item={other.itemId}>{label}</a>
+                            })}
+                          </span>
+                        </details>
+                      )}
+                      {isOpen && (
+                        <span className="dsh-rss-summary">
+                          {(() => {
+                            const paragraphs = paragraphsOf(item.summary)
+                            // 「勉强算有正文」不该冒充正文：像 HN 那样 feed 里只有一串 Comments 链接时，
+                            // 剥完标签只剩几个字符——与其显示一行孤零零的 "Comments"，不如如实说明。
+                            // 门槛与判据都住在 shared.ts（hasBodyText），与正文面的回退内容共用一份。
+                            if (!hasBodyText(paragraphs)) {
+                              return (
+                                <span style={{ display: 'block', opacity: 0.7 }}>
+                                  {paragraphs.length === 0
+                                    ? '（此源未提供正文，点下面到原站阅读）'
+                                    : '（此源只提供标题与外链，正文在原站）'}
+                                </span>
+                              )
+                            }
+                            return paragraphs.map((paragraph, index) => (
+                              <span key={index} style={{ display: 'block', margin: index === 0 ? '0' : '0.6em 0 0' }}>{paragraph}</span>
+                            ))
+                          })()}
+                          {/* 「保持未读」按规格是**条目下方的链接**（GR 没给它快捷键），所以这里不放键位 */}
+                          <button type="button" className="dsh-rss-btn dsh-rss-btn--ghost"
+                            style={{ fontSize: 12, marginTop: 8, marginRight: safeLink === '' ? 0 : 12 }}
+                            onClick={(event) => { event.stopPropagation(); void store.toggleKeepUnread(item.id) }}>
+                            {item.keptUnread === true ? '取消保持未读' : '保持未读'}
+                          </button>
+                          {safeLink !== '' && (
+                            <a href={safeLink} target="_blank" rel="noreferrer" style={{ fontSize: 12, display: 'inline-block', marginTop: 8 }}>打开原站 ↗</a>
+                          )}
+                        </span>
+                      )}
+                    </span>
+                  </div>
+                </div>
+              </Fragment>
             )
           })}
           {/* 续页入口（keyset 分页）：只在宿主明确给出续页游标时出现 —— 缺省即到底。
