@@ -259,6 +259,9 @@ function fromUrlDate(url: string): string | undefined {
  *
  * 五级来源依次尝试、命中即停：`<time datetime>` → `<abbr class="published">` → meta 三种 →
  * 可见文本「日期词 + 日期串」 → URL 完整年月日（spec §4.4）。
+ * **证据现状**：五级里只有 `abbr.published` 与可见文本两级有真实站点样本（R9 验收，
+ * 阮一峰 / 云风）；`<time datetime>`、meta 三种、URL 完整年月日三级是按通用约定加的，
+ * 无实测样本 —— 遇到「明明有日期却被跳过」先确认站点写法，不为未实测的样本扩规则。
  */
 export function articleDateOf(html: string, url: string): string | undefined {
   return fromTimeElement(html)

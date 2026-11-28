@@ -85,7 +85,8 @@ host 侧 `lib/*.js` 没有这种守护，旧产物会静默通过）。
 
 `scripts/build.sh` 每次从 dsh 源码 checkout **现链**（依次探测 `$HOME/dsh-harness`、
 `$HOME/dsh`、`$HOME/.dsh/dsh-harness`、`$HOME/deepseek-harness`，都不命中就给
-`DSH_CHECKOUT=<path>`）。**本仓库没有锁文件** ⇒ 不可独立安装、进不了 CI。
+`DSH_CHECKOUT=<path>`）。**本仓库没有锁文件，依赖现链**（是否引入锁文件的既有决定与 CI 依赖来源
+见 `docs/ops/build-reproducibility.md` §7，本文件不再复述）。
 
 **宿主升级会换掉链接目标**（`实测`，2026-11-16）：旧实现只链 `.pnpm/<pkg>@<ver>/…`。宿主从
 `dsh-v0.2.1-rc.5` 换到 `dsh-v0.2.2-rc.3`（reflog：19:00:10）时，`pnpm install` 把 zod@4.4.3 从 store 删掉，`node_modules/zod` 变成
@@ -253,7 +254,7 @@ host 与 client 两个工程编译 —— 类型谓词必须引用 DOM 全局名
 而 `link_pkg` 列表里**没有 tsdown** —— 它只活在 checkout 的 `node_modules/.bin` 里。
 
 **修法**：`PATH=<checkout>/node_modules/.bin:$PATH npm run build:client`。不要为这件事在仓库里
-装依赖或加锁文件（那是 §1.6 明确不做的方向）。
+装依赖或加锁文件（那是 `docs/ops/build-reproducibility.md` §7.1 明确不做的方向）。
 
 **判据**：产物 mtime 晚于 `src/client/**`，且「产物不能过期」那条用例转绿。
 
@@ -620,9 +621,9 @@ root 一变 effect 就重注册监听 —— 别把它也改成「现取」，�
 用户滚走 / 点 ↑ / 换文章即解除（判定是「我们写进去的值 vs 实际值差 > 2px」）。
 **⚠️** 别把钉住扩到键盘翻页：`n/p`、空格是**增量**滚动，没有「该停在底部」这个意图。
 
-### 3.4 批量替换与产物新鲜度
+### 3.4 产物新鲜度
 
-见 §1.1 / §1.5。客户端改动后 `lib/client.js` 的 mtime 若早于 `src`，跑的就是旧代码。
+见 §1.1 / §1.2 / §1.5：客户端改动后 `lib/client.js` 若早于 `src`，测试跑的就是旧代码。
 
 ### 3.5 图片的 `load` / `error` 可能早于监听器（缓存命中的图永远停在「载入中」）
 
@@ -1070,15 +1071,11 @@ K=1 的四轮 `hits` 序列 `['broken', 1, 2, 'broken']`）。判据在 `tests/r
 
 ---
 
-## 七、还没做的（需决策）
+## 七、待验证 / 遗留
 
-- **8 条规格债**（`docs/google-reader-feature-spec.md` §6 的路线图）：kept-unread 语义、不变量 2 的
-  重复 id/URL 兜底、expanded/list 两视图与 `1`/`2` 键、auto-discovery、mark-all 时间阈值、
-  未读计数可隐藏 + `r` 刷新计数、不变量 1 与规格对齐、正文面补验收清单。都属**新功能**，
-  建议从 kept-unread 起（要动 domain schema，越早做迁移成本越低）。
-- **独立安装（锁文件）与 CI**：同一件事 —— 没有锁文件就没有 CI。
-
-## 八、待验证 / 遗留
+> 这里放**还没有实测样本、刻意留着口子**的事项：判定规则、验证方法与触发条件都已想清，
+> 等真实样本出现时按留档处理，不为未实测的样本预先扩规则。已落地的计划与账目在
+> `docs/PLAN.md` / `docs/feature-status.md`，不在这里复述。
 
 - **图片组序号会在「同一篇重抓换掉 blocks」时漂到另一组**（2026-11-21，R6 05）：组级覆盖装的是
   **组序号**（0..N-1），而组序号只在**当前这份 blocks** 里有意义。同一篇若重抓、正文块变了
@@ -1115,18 +1112,9 @@ K=1 的四轮 `hits` 序列 `['broken', 1, 2, 'broken']`）。判据在 `tests/r
 - **内网自建 RSS 源**：可用（`trustedTarget`），但只对**第一个请求**生效，重定向目标一律不可信。
 - **`articleRecordSchema.paragraphs`**：schema 仍声明它（只为兼容读）。删不掉的两条路都实测过：
   版本号在 single layout 下硬相等（升版直接打不开域）、`backup-and-skip` 会连带丢掉用户已读态。
-- **独立安装（锁文件）与 CI**：同一件事 —— 没有锁文件就没有 CI。
-
 - **`refreshConcurrency` 的默认 5 至今没有实测**（2026-10-11 任务 10）：spec §9.3 要求
   「同一台机器、20 个真实源」实测后再定，本开发环境够不到真实外部源（只有本地桩）。默认值
   因此保持历史值 = 5，**没有**照抄 spec 的「8–12」（照抄别人的区间等于把未验证的数当成自己的
   测量结果）。实验与「什么算证据」写在 `src/config.ts` 该字段的注释里（扫
   {1,2,4,5,8,12} → 一张 (并发, 中位墙钟, 超时数) 表，拐点即合理上限）。
   同一轮定下的 `refreshFeedsPerRound`（每轮抓最旧的 K 个）默认 20 同理是**起点值不是最优值**。
-- **回溯的日期规则：哪几级有真实样本、哪几级没有**（2026-11-23，R9）。五级来源里只有两级实测过：
-  `abbr.published`（阮一峰）与可见文本（云风「提交于 October 11, 2026 07:30 PM」）。
-  **以下三级没有任何真实站点样本**，是按通用约定加的，不能当成已验证：
-  ① `<time datetime>`；
-  ② `<meta property="article:published_time">` / `<meta name="date">` / `<meta itemprop="datePublished">`；
-  ③ URL 里完整的 `YYYY/MM/DD` 或 `YYYY-MM-DD`。
-  真机上若遇到「明明有日期却被跳过」，先确认该站写的是哪一种，再决定是否扩规则——不要凭印象加 JSON-LD 之类的新解析。

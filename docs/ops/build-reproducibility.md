@@ -3,7 +3,7 @@
 > 适用范围：本仓库的 host 半（`src/` → `lib/`）、client 半（`src/client/` → `lib/client.js`）与四条门槛。
 > 结论先说：**构建不依赖 npm 安装，依赖的是本机的一份 DSH 源码 checkout**。所以「锁定版本」在本仓库
 > 目前等价于「锁定 checkout 的那个 tag」——没有锁文件，也没有任何一行 npm install。
-> 本文记录**现状**与**可复现命令**；锁文件与 CI 的方案在 §7，全部**未落地**（等拍板）。
+> 本文记录**现状**与**可复现命令**；锁文件与 CI 的方案在 §7（A 已落地；CI 已拍板做、待实施，见 `docs/PLAN.md` 阶段 2）。
 
 ## 1. 依赖从哪来
 
@@ -147,8 +147,10 @@ B/C 都会改变「依赖从哪来」这个公共契约，**没有动**。
 | L3 真机 | 注入器装载 + 当天日志 + 401 | release 前，人工 | — |
 
 L1 可以在任何有 checkout 的机器上跑；L2/L3 需要一台有内存与活体宿主的环境。
-L1 已落成 `scripts/gate.sh`（不依赖任何 CI 服务）；**L2 留在文档里按批手工跑**（`--workers 1` + `--mutations` 分三批），
-**没有接入任何外部 CI 服务**（GitHub Actions / 自建 runner 都算新服务，需要授权）。
+L1 已落成 `scripts/gate.sh`（不依赖任何 CI 服务）。
+**CI 状态（2026-11-29 更新）**：L1 上 GitHub Actions 已拍板做（公开仓库免费；workflow 需 clone 本仓库
+依赖的 DSH checkout 并钉到 `dsh-version.json` 的 `tested` 版本），排在 `docs/PLAN.md` 阶段 2 ——
+方案与前置决策（DSH 版本策略）见该文件。L2 不上 CI（需要 `/tmp` 副本隔离与独占机器，按批手工跑）。
 
 ## 8. 未验证 / 边界
 

@@ -132,7 +132,7 @@ export function normalizeFeedUrl(url: string): string {
  * 之所以不做归一化（例如 Date.parse 成数字再比）：写侧永远是 toISOString，所以这种偏差
  * **一次尝试之后就自愈**（下一次写入把它换成 UTC 形状），影响仅限那一轮谁先谁后；
  * 而为此在比较器里加一次解析（排序里 O(n log n) 次）是为一个未实测的输入扩规则。
- * 这条假定与「不为未经实测的样本扩规则」同一条纪律（见 docs/pitfalls.md §八）。
+ * 这条假定与「不为未经实测的样本扩规则」同一条纪律（见 docs/pitfalls.md §七）。
  */
 function stalenessKey(record: FeedRecord): string {
   return record.lastAttemptedAt ?? record.lastFetchedAt ?? ''
