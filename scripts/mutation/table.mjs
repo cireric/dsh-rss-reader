@@ -3910,4 +3910,27 @@ export const MUTATIONS = [
     judgeTests: ['N7 无关动作成功不清 loadError（动作结果不是取数恢复）'],
     from: '\t\t\t\t\tnotify("success", "已创建标签「" + result.tag.name + "」");',
     to: '\t\t\t\t\tnotify("success", "已创建标签「" + result.tag.name + "」"); set({ loadError: void 0 });' },
+
+  // ── FR-03 04 动作失败迁移（2026-11-29）─────────────────────────────────────
+  // 动作失败不弹通知：隐藏站点写盘失败原本应发一条 error 通知；改成 `void 0` 后界面一片安静，
+  // F2 用例（探索页 / 订阅页共用失败通道）当场翻红。from 照构建产物 lib/client.js 的实际字节写。
+  { id: 'client-动作失败不弹通知', file: 'lib/client.js',
+    judges: ['explore-hide-failure.test.mjs'],
+    judgeTests: ['F2：探索页隐藏站点写盘失败 ⇒ error 通知必须给出「隐藏站点失败」'],
+    from: 'notify("error", "隐藏站点失败：" + result.message);',
+    to: 'void 0;' },
+  // 取数失败被当成动作失败：续页失败原本只写常驻 loadError；改成发 error 通知并丢掉 loadError，
+  // 「页面为什么空着」被塞进 10 秒浮层 —— N7 的续页用例（loadError 必须留在页面里）翻红。
+  { id: 'client-取数失败被当成动作失败', file: 'lib/client.js',
+    judges: ['notices.test.mjs'],
+    judgeTests: ['N7 overview 续页取数失败写 loadError：不进通知队列，续页成功清空'],
+    from: '\t\t\t\t\tif (version !== currentListVersion()) return;\n\t\t\t\t\tset({\n\t\t\t\t\t\tloadingMore: false,\n\t\t\t\t\t\tloadError: failure instanceof Error ? failure.message : String(failure)\n\t\t\t\t\t});',
+    to: '\t\t\t\t\tif (version !== currentListVersion()) return;\n\t\t\t\t\tnotify("error", failure instanceof Error ? failure.message : String(failure));\n\t\t\t\t\tset({\n\t\t\t\t\t\tloadingMore: false\n\t\t\t\t\t});' },
+  // 行内错误同时发通知：设置页保存失败已有逐字段行内红字，D11 要求一次失败一处说；在这里补一条
+  // 全局通知后，N9 的「[data-rss-notice] 计数 0」当场翻红。
+  { id: 'client-行内错误同时发通知', file: 'lib/client.js',
+    judges: ['notice-dom.test.mjs'],
+    judgeTests: ['N9 DOM 设置页保存失败：只有行内红字，不出现任何通知'],
+    from: 'log("warn", "[rss-reader] 保存设置失败", failure);',
+    to: 'notify("error", "保存设置失败：" + message); log("warn", "[rss-reader] 保存设置失败", failure);' },
 ]

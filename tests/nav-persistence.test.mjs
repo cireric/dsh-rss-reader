@@ -820,9 +820,9 @@ test('持久化值不可信时（未知 feedId / 非法 shape）回落默认值�
   assert.equal(partial.get().navSelection.feedId, 'B', 'filter 坏了不该带走选中的源')
 })
 
-test('写盘失败必须可见：进 error 而不是被吞掉', async () => {
+test('写盘失败必须可见：发 error 通知而不是被吞掉', async () => {
   const prefs = { value: undefined, writes: [] }
-  const exports = loadExports({ items: twoFeeds(), prefs, failSave: true })
+  const exports = loadExports({ items: twoFeeds(), prefs, failSave: true, timers: fakeTimers() })
   const store = exports.createReaderStore()
   await store.load('overview')
   await flush()
@@ -830,8 +830,9 @@ test('写盘失败必须可见：进 error 而不是被吞掉', async () => {
   store.toggleNav()
   await flush()
 
-  assert.ok(store.get().error !== undefined, '写盘失败的异常必须有可见后果（AGENTS.md 禁空 catch）')
-  assert.match(String(store.get().error), /写盘失败|internal/)
+  const notices = store.get().notices.filter((notice) => notice.level === 'error')
+  assert.equal(notices.length, 1, '写盘失败的异常必须有可见后果（AGENTS.md 禁空 catch）')
+  assert.match(notices[0].message, /写盘失败|internal/)
   assert.equal(store.get().navVisible, false, '持久化失败不该回滚界面上的状态 —— 那是两件事')
 })
 

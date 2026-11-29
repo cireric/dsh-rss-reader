@@ -39,7 +39,7 @@ export function createTagActions(host: TagActionHost) {
       set({ tags: [...get().tags, { ...result.tag, itemCount: 0 }] })
       notify('success', '已创建标签「' + result.tag.name + '」')
     } catch (failure) {
-      set({ error: failure instanceof Error ? failure.message : String(failure) })
+      notify('error', failure instanceof Error ? failure.message : String(failure))
     }
   }
 
@@ -52,7 +52,7 @@ export function createTagActions(host: TagActionHost) {
       })
       notify('success', '已把标签改名为「' + result.tag.name + '」')
     } catch (failure) {
-      set({ error: failure instanceof Error ? failure.message : String(failure) })
+      notify('error', failure instanceof Error ? failure.message : String(failure))
     }
   }
 
@@ -72,7 +72,7 @@ export function createTagActions(host: TagActionHost) {
         await reload()
       }
     } catch (failure) {
-      set({ error: failure instanceof Error ? failure.message : String(failure) })
+      notify('error', failure instanceof Error ? failure.message : String(failure))
     }
   }
 
@@ -99,7 +99,7 @@ export function createTagActions(host: TagActionHost) {
       try {
         const result = await rpc<{ itemId: string; tags: TagView[] }>('setItemTags', { itemId, tagIds: nextIds })
         if (get().items.some((entry) => entry.id === itemId)) {
-          set({ error: undefined, items: get().items.map((entry) => entry.id === itemId
+          set({ items: get().items.map((entry) => entry.id === itemId
             ? { ...entry, tagIds: result.tags.map((tag) => tag.id) }
             : entry) })
         }
@@ -108,8 +108,8 @@ export function createTagActions(host: TagActionHost) {
         const message = failure instanceof Error ? failure.message : String(failure)
         // 迟到/失败都不许把乐观状态留在界面上；重取当前页会把服务端真值带回。
         await reload()
-        // load 成功会清 error；失败提示必须在回取之后重新挂上，否则用户只看到静默回滚。
-        set({ error: message })
+        // 失败提示必须在回取之后发出：先 reload 再通知，用户才看得到「回滚了 + 为什么」。
+        notify('error', message)
       }
     }).catch((error: unknown) => {
       log('error', '标签写入队列异常', error)

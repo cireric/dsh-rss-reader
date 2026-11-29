@@ -36,7 +36,7 @@ export function createFolderActions(host: FolderActionHost) {
       notify('success', '已创建文件夹「' + name.trim() + '」')
       await reload()
     } catch (failure) {
-      set({ error: failure instanceof Error ? failure.message : String(failure) })
+      notify('error', failure instanceof Error ? failure.message : String(failure))
     }
   }
 
@@ -54,7 +54,7 @@ export function createFolderActions(host: FolderActionHost) {
       notify('success', '已把文件夹「' + from + '」改名为「' + to.trim() + '」')
       await reload()
     } catch (failure) {
-      set({ error: failure instanceof Error ? failure.message : String(failure) })
+      notify('error', failure instanceof Error ? failure.message : String(failure))
     }
   }
 
@@ -76,7 +76,7 @@ export function createFolderActions(host: FolderActionHost) {
       notify('success', '已删除文件夹「' + name + '」，' + result.detached + ' 个订阅变为未分类')
       await reload()
     } catch (failure) {
-      set({ error: failure instanceof Error ? failure.message : String(failure) })
+      notify('error', failure instanceof Error ? failure.message : String(failure))
     }
   }
 
@@ -91,7 +91,7 @@ export function createFolderActions(host: FolderActionHost) {
       notify('success', folder === undefined ? '已把订阅移出分类' : '已把订阅移到「' + folder + '」')
       await reload()
     } catch (failure) {
-      set({ error: failure instanceof Error ? failure.message : String(failure) })
+      notify('error', failure instanceof Error ? failure.message : String(failure))
     }
   }
 

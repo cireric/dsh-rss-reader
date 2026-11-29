@@ -36,7 +36,7 @@ export function createSearchActions(host: SearchActionHost) {
     searchRequest = request
     const version = nextListVersion()
     const firstPage = cursor === undefined
-    set({ loading: firstPage, loadingMore: !firstPage, error: undefined })
+    set({ loading: firstPage, loadingMore: !firstPage })
     const nav = get().navSelection
     const feedId = nav.kind === 'feed' ? nav.feedId : undefined
     const tagId = nav.kind === 'tag' ? nav.tagId : search.tagId
@@ -92,7 +92,7 @@ export function createSearchActions(host: SearchActionHost) {
       refreshDuplicateHints()
     } catch (error) {
       if (version !== currentListVersion()) return
-      // 搜索取数失败是页面状态：写常驻 loadError，不弹通知；旧 error 只留动作失败。
+      // 搜索取数失败是页面状态：写常驻 loadError，不弹通知。
       set({ loading: false, loadingMore: false, loadError: error instanceof Error ? error.message : String(error) })
     } finally {
       if (searchRequest === request) searchRequest = undefined

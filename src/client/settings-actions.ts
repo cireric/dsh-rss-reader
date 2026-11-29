@@ -122,8 +122,7 @@ export function createSettingsActions(host: SettingsActionHost) {
         return { ok: true, settings: snapshot }
       } catch (failure) {
         const message = failure instanceof Error ? failure.message : String(failure)
-        // 顶部状态条也留一句（设置页之外看得见），就地红字负责细节（D12）。
-        set({ error: '保存设置失败：' + message })
+        // D11：设置页已有逐字段行内错误位，失败只留行内，不再发全局通知。
         log('warn', '[rss-reader] 保存设置失败', failure)
         return { ok: false, message, current: currentOf() }
       }
@@ -274,7 +273,7 @@ export function createSettingsActions(host: SettingsActionHost) {
         return { ok: true, settings: snapshot }
       } catch (failure) {
         const message = failure instanceof Error ? failure.message : String(failure)
-        set({ error: '恢复默认失败：' + message })
+        // D11：恢复默认的失败由确认框里的行内红字说明，不再发全局通知。
         log('warn', '[rss-reader] 恢复默认失败', failure)
         return { ok: false, message }
       }

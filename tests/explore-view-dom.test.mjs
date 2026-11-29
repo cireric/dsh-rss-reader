@@ -740,7 +740,7 @@ test('R8b 04 拼地址回包竞态：两个站点同 path 时，切站后旧回�
   }
 })
 
-test('R8b 04 添加失败：走既有 error 通道显示原因，不给「已添加」回执', skip, async () => {
+test('R8b 04 添加失败：走错误通知显示原因，不给「已添加」回执', skip, async () => {
   const h = await mount({
     addFeed: () => ({
       value: { added: 0, existed: 0, failed: [{ url: 'https://rsshub.example/x', reason: '这个地址不是可订阅的源' }], skipped: [], accepted: [] },
@@ -753,7 +753,7 @@ test('R8b 04 添加失败：走既有 error 通道显示原因，不给「已添
     h.$('[data-rss-explore-build]').click()
     await h.waitFor(() => h.$('[data-rss-explore-url]') !== null, { label: '拼好的地址上屏' })
     h.$('[data-rss-explore-add]').click()
-    await h.waitFor(() => (h.$('.dsh-rss-status--error')?.textContent ?? '').includes('不是可订阅的源'), { label: '全局错误条' })
+    await h.waitFor(() => (h.$('[data-rss-notice-level="error"]')?.textContent ?? '').includes('不是可订阅的源'), { label: '错误通知' })
     assert.equal(h.$('[data-rss-explore-added]') ?? null, null, '失败时不许出现「已添加」回执')
     assert.equal(h.store.get().view, 'explore', '失败后仍停在探索视图（可以改了再试）')
   } finally {
