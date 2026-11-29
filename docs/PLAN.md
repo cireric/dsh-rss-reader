@@ -42,7 +42,7 @@
 
 | # | 项 | 规模 | 状态 | 前置决策 |
 |---|---|---|---|---|
-| 1 | EN-01 CI L1：push / PR 跑 `gate.sh` | 中：clone harness + pnpm install + checkout 钉定版本 | **已拍板做**（2026-11-28） | **先拍 DSH 版本策略**：钉死 `dsh-version.json` 的 `tested`（0.2.2-rc.5）还是每次跟最新 rc |
+| 1 | EN-01 CI L1：push / PR 跑 `gate.sh` | 中：clone harness + pnpm install + checkout 钉定版本 | **已拍板做**（2026-11-28） | 版本策略已定（2026-11-29）：钉 `dsh-version.json` 的 `tested`，本地 DSH 升级时同步更新该文件 |
 | 2 | 拆 `src/endpoints.ts`（1859 → ≤900 行），三张票 | 3 次提交，各跑完成定义 | 待开工（无阻塞，也可提前插入） | [endpoints-split/spec.md](../.scratch/endpoints-split/spec.md) |
 | 3 | 文档漂移清偿（阶段 1 期间零散发生的，收口时一次修） | 小 | 随阶段走 | feature-status 头部 / draft 状态行 / r8a r8b spec 头 |
 
