@@ -1335,6 +1335,9 @@ export function createReader(store: ReaderStore): () => ReactNode {
             {state.search && state.loading && <span role="status">正在搜索…</span>}
           </form>
         )}
+        {/* FR-03 03：取数失败是页面状态，不是一次性动作结果 —— 常驻到同类取数下一次成功才清。
+            沿用旧状态条的样式与 role，但不进通知队列、不设定时器（spec §3.2 / ADR-0012）。 */}
+        {state.loadError !== undefined && <div className="dsh-rss-status dsh-rss-status--error" role="alert" data-rss-load-error="">{state.loadError}</div>}
         {state.error !== undefined && <div className="dsh-rss-status dsh-rss-status--error" role="alert">{state.error}</div>}
         {state.undo !== undefined && (
           <div style={{ padding: '6px 20px', fontSize: 12, background: 'color-mix(in srgb, currentColor 8%, transparent)' }}>
@@ -1545,14 +1548,15 @@ export function createReader(store: ReaderStore): () => ReactNode {
           display: state.view === 'list' ? 'block' : 'none',
           opacity: slowLoading ? 0.6 : 1, transition: 'opacity 150ms ease',
         }}>
-          {!state.loading && items.length === 0 && (!state.search || !state.error) && (
+          {/* 取数失败已迁到 loadError：搜索失败时不许再拿「没有找到匹配」冒充结果（迁移前这条判据看旧的 error）。 */}
+          {!state.loading && items.length === 0 && (!state.search || (state.error === undefined && state.loadError === undefined)) && (
             <div style={{ padding: 20, opacity: 0.7 }}>
               {state.search
                 ? '没有找到匹配的本地文章。'
                 // 档位非「全部」且列表为空：这是**真空**，不是加载失败 —— 明说档位名并提示换档，
                 // 但绝不自动放宽（spec 决策 26 / 验收 13）。有 error 时走下面的既有文案，
                 // 错误条照旧显示，不用空态掩盖。
-                : state.displayWindow !== 'all' && state.error === undefined
+                : state.displayWindow !== 'all' && state.error === undefined && state.loadError === undefined
                   ? '「' + displayWindowNameOf(state.displayWindow) + '」内暂无内容，可换一个时间范围。'
                   : navSelection.kind === 'folder'
                   ? (selectedFolder?.feedIds.length === 0

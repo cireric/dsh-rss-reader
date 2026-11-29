@@ -647,7 +647,7 @@ export function createListActions(host: ListActionHost) {
    * `window` = 发这次请求那一刻的档位（不是回包后的 state.displayWindow）：账目与列表都属于这个
    * 窗口，落地时把 `accountWindow` 一起推过去，顶栏才知道现在的数字是哪个档位的（R1 评审 P1）。
    */
-  const applyOverview = (overview: Overview, window: DisplayWindowRange): void => {
+  const applyOverview = (overview: Overview, window: DisplayWindowRange, clearLoadError: boolean): void => {
     const state = get()
     const selected = state.selectedId
     const stillThere = selected !== undefined && overview.items.some((item) => item.id === selected)
@@ -669,6 +669,10 @@ export function createListActions(host: ListActionHost) {
       nextCursor: overview.nextCursor,
       loading: false,
       error: undefined,
+      // 同一份列表快照重新取到了 ⇒ 「页面为什么空着」的解释不再成立（FR-03 03）。
+      // 但**动作尾巴上的重取**不算：旧 error 照旧被这次成功清掉（行为不变），loadError 必须留着，
+      // 直到用户自己发起的那类取数成功（首屏 / 刷新 / 切范围）。这条就是与旧 error 切开的耦合。
+      ...(clearLoadError ? { loadError: undefined } : {}),
       selectedId: stillThere ? selected : undefined,
       ...(missing
         ? { navSelection: { kind: 'virtual' }, filter: 'all', navCursor: { kind: 'filter', filter: 'all' } }
@@ -765,7 +769,7 @@ export function createListActions(host: ListActionHost) {
 
   const load = async (
     endpoint: 'overview' | 'refresh',
-    options: { refreshFeedId?: string } = {},
+    options: { refreshFeedId?: string; preserveLoadError?: boolean } = {},
   ): Promise<void> => {
     const refreshFeedId = options.refreshFeedId
     const singleFeed = refreshFeedId !== undefined
@@ -834,7 +838,7 @@ export function createListActions(host: ListActionHost) {
         })
         if (missing) persistView()
       } else {
-        applyOverview(overview, request.window)
+        applyOverview(overview, request.window, options.preserveLoadError !== true)
       }
       if (!singleFeed && !viewMemory.restored()) {
         viewMemory.apply(preferences)
@@ -879,7 +883,9 @@ export function createListActions(host: ListActionHost) {
       if (version !== overviewVersion) return
       set({
         ...(search.inFlight() === true ? {} : { loading: false }),
-        error: failure instanceof Error ? failure.message : String(failure),
+        // 取数失败是页面状态（FR-03 03 / ADR-0012）：写常驻 loadError，不弹通知。
+        // 旧 error 仍是动作失败通道 —— 这里刻意不再写它。
+        loadError: failure instanceof Error ? failure.message : String(failure),
       })
     }
   }
@@ -950,10 +956,11 @@ export function createListActions(host: ListActionHost) {
       // 用发请求前的 items 覆盖会把那些本地动作抹掉。
       set({ items: [...get().items, ...overview.items], nextCursor: overview.nextCursor })
       applyAccount(overview, request.window)
-      set({ loadingMore: false, error: undefined })
+      set({ loadingMore: false, error: undefined, loadError: undefined })
     } catch (failure) {
       if (version !== currentListVersion()) return
-      set({ loadingMore: false, error: failure instanceof Error ? failure.message : String(failure) })
+      // 续页失败与首屏同属「列表取数失败」：写常驻 loadError（旧 error 只留动作失败）。
+      set({ loadingMore: false, loadError: failure instanceof Error ? failure.message : String(failure) })
     }
   }
 

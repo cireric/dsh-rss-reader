@@ -86,11 +86,14 @@ export function createSearchActions(host: SearchActionHost) {
       set({
         items, selectedId, nextCursor, loading: false, loadingMore: false,
         searchRevision: get().searchRevision + (firstPage ? 1 : 0),
+        // 搜索取数成功 ⇒ 同一类取数恢复了，「这页为什么空着」的解释清掉（FR-03 03）。
+        loadError: undefined,
       })
       refreshDuplicateHints()
     } catch (error) {
       if (version !== currentListVersion()) return
-      set({ loading: false, loadingMore: false, error: error instanceof Error ? error.message : String(error) })
+      // 搜索取数失败是页面状态：写常驻 loadError，不弹通知；旧 error 只留动作失败。
+      set({ loading: false, loadingMore: false, loadError: error instanceof Error ? error.message : String(error) })
     } finally {
       if (searchRequest === request) searchRequest = undefined
     }

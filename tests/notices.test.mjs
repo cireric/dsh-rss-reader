@@ -12,9 +12,17 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import vm from 'node:vm'
 import { loadClientModule } from './helpers/client-channel.mjs'
 
-const { exports } = loadClientModule()
+const { exports, sandbox: bundleSandbox } = loadClientModule()
+
+/**
+ * 在 **bundle 所在 realm** 造 Error：store 的 `failure instanceof Error` 用的是 bundle 的
+ * Error 构造器（vm 跨 realm，测试本域的 `new Error` instanceof 为 false ⇒ 消息会退化成
+ * `String(failure)` 的 `"Error: …"`）。见 docs/pitfalls.md §2.12。
+ */
+const bundleError = (message) => vm.runInContext('new Error(' + JSON.stringify(message) + ')', bundleSandbox)
 
 /** 捕获式假时钟：到点才执行，且执行过程中新排的定时器也按到期顺序继续。 */
 function fakeClock() {
@@ -263,4 +271,128 @@ test('N5b 暂停期间同文案合并：计时刷新但保持暂停，恢复后�
   assert.deepEqual(clock.pending(), [{ ms: 1_000, due: 6_000 }], '恢复后按合并时刷新的整段新时长重排')
   clock.advance(1_000)
   assert.equal(store.get().notices.length, 0, '新时长到点后消失')
+})
+
+/* ── FR-03 03：取数失败写 loadError，不进通知队列 ─────────────────────────────── */
+
+/** 最小合法的 overview 回包：applyOverview / applyAccount 只读这些字段。 */
+function overviewFixture(extra = {}) {
+  return { feeds: [], items: [], folders: [], tags: [], unread: 0, perFeedUnread: {}, refreshed: false, ...extra }
+}
+
+/**
+ * 取数失败测试专用的 store：三个取数入口各自可切「失败 / 成功」。
+ *
+ * 为什么要三份开关而不是一个：本票的核心不变量是「下一次**同类**取数成功才清」——
+ * 用同一个开关会让「续页成功却因为 overview 没重取而没清」之类的错误实现也通过。
+ * viewPreferences / duplicateHints / saveViewPreferences 是 load 顺路会碰到的端点，给最小回包。
+ */
+function openDataStore({ overview = 'ok', loadMore = 'ok', search = 'ok' } = {}) {
+  const clock = fakeClock()
+  const modes = { overview, loadMore, search }
+  const calls = []
+  const store = exports.createReaderStore({
+    rpc: async (endpoint, payload) => {
+      calls.push({ endpoint, payload })
+      if (endpoint === 'viewPreferences') return { preferences: undefined }
+      if (endpoint === 'duplicateHints') return { hints: [] }
+      if (endpoint === 'saveViewPreferences') return {}
+      if (endpoint === 'overview') {
+        if (payload?.cursor === undefined) {
+          if (modes.overview === 'fail') throw bundleError('列表加载失败')
+          return overviewFixture({ nextCursor: 'C1' })
+        }
+        if (modes.loadMore === 'fail') throw bundleError('续页加载失败')
+        return overviewFixture({ nextCursor: undefined })
+      }
+      if (endpoint === 'searchItems') {
+        if (modes.search === 'fail') throw bundleError('搜索加载失败')
+        return { items: [], nextCursor: undefined }
+      }
+      if (endpoint === 'createTag') return { tag: { id: 't1', name: String(payload.name) } }
+      if (endpoint === 'createFolder') return { folders: [{ name: String(payload.name).trim(), feedIds: [] }] }
+      throw new Error('未预期的端点：' + endpoint)
+    },
+    now: clock.now,
+    setTimeout: clock.setTimeout,
+    clearTimeout: clock.clearTimeout,
+    newAbortController: () => new AbortController(),
+  })
+  return { store, clock, modes, calls }
+}
+
+test('N7 overview 首屏取数失败写 loadError：常驻、不弹通知，下一次成功清空', async () => {
+  const { store, modes } = openDataStore({ overview: 'fail' })
+  await store.load('overview')
+
+  assert.equal(store.get().loadError, '列表加载失败', '取数失败必须写 loadError')
+  assert.equal(store.get().error, undefined, '取数失败不再占用旧 error 通道（那是动作失败的）')
+  assert.equal(store.get().notices.length, 0, 'N7：取数失败不许进通知队列')
+  assert.equal(store.get().loading, false, '失败后必须结束加载态，不能一直转圈')
+
+  modes.overview = 'ok'
+  await store.load('overview')
+  assert.equal(store.get().loadError, undefined, '下一次同类取数成功必须清空')
+})
+
+test('N7 overview 续页取数失败写 loadError：不进通知队列，续页成功清空', async () => {
+  const { store, modes } = openDataStore()
+  await store.load('overview')
+  assert.equal(store.get().nextCursor, 'C1', '前置：首屏拿到了续页游标')
+
+  modes.loadMore = 'fail'
+  await store.loadMore()
+  assert.equal(store.get().loadError, '续页加载失败', '续页失败同样写 loadError')
+  assert.equal(store.get().error, undefined, '续页失败不占用旧 error 通道')
+  assert.equal(store.get().notices.length, 0, 'N7：续页取数失败不许进通知队列')
+  assert.equal(store.get().loadingMore, false, '失败后必须收掉「加载更多」的忙碌态')
+
+  modes.loadMore = 'ok'
+  await store.loadMore()
+  assert.equal(store.get().loadError, undefined, '续页成功清空 loadError')
+})
+
+test('N7 搜索取数失败写 loadError：不进通知队列，搜索成功清空', async () => {
+  const { store, modes } = openDataStore({ search: 'fail' })
+  await store.load('overview')
+
+  store.submitSearch({ text: '支付' })
+  await flush()
+  assert.equal(store.get().loadError, '搜索加载失败', '搜索失败写 loadError')
+  assert.equal(store.get().error, undefined, '搜索失败不占用旧 error 通道')
+  assert.equal(store.get().notices.length, 0, 'N7：搜索取数失败不许进通知队列')
+  assert.equal(store.get().loading, false, '失败后必须结束搜索的加载态')
+
+  modes.search = 'ok'
+  store.submitSearch({ text: '支付' })
+  await flush()
+  assert.equal(store.get().loadError, undefined, '搜索成功清空 loadError')
+})
+
+test('N7 无关动作成功不清 loadError（动作结果不是取数恢复）', async () => {
+  const { store } = openDataStore({ overview: 'fail' })
+  await store.load('overview')
+  assert.equal(store.get().loadError, '列表加载失败', '前置：先有一次取数失败')
+
+  // createTag 是纯动作成功、不触发任何取数：它必须只进通知队列，不动 loadError。
+  // 旧 error 的教训正是「下一次成功动作」把加载失败抹掉（ADR-0012）；这里钉住切断后的语义。
+  await store.createTag('工作')
+  assert.equal(store.get().loadError, '列表加载失败', '无关动作成功不得清 loadError')
+  assert.equal(store.get().notices.length, 1, '动作成功仍走通知队列')
+  assert.equal(store.get().notices[0].level, 'success')
+})
+
+
+test('N7 无关动作成功（创建文件夹，连带一次成功重取）也不清 loadError', async () => {
+  const { store, modes } = openDataStore({ overview: 'fail' })
+  await store.load('overview')
+  assert.equal(store.get().loadError, '列表加载失败', '前置：先有一次取数失败')
+
+  // 创建文件夹成功后 actions 自己会 reload 一次 overview —— 这次重取能成功，但它是动作的尾巴，
+  // 不是用户发起的列表取数；旧 error 可以被它清掉，loadError 必须留到「同类取数」下一次成功。
+  modes.overview = 'ok'
+  await store.createFolder('工作')
+  assert.equal(store.get().loadError, '列表加载失败', '动作成功（含动作尾巴上的重取）不得清 loadError')
+  assert.equal(store.get().notices.length, 1, '动作成功仍走通知队列')
+  assert.equal(store.get().notices[0].level, 'success')
 })
