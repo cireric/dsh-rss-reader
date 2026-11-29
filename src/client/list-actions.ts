@@ -646,8 +646,12 @@ export function createListActions(host: ListActionHost) {
    *
    * `window` = 发这次请求那一刻的档位（不是回包后的 state.displayWindow）：账目与列表都属于这个
    * 窗口，落地时把 `accountWindow` 一起推过去，顶栏才知道现在的数字是哪个档位的（R1 评审 P1）。
+   *
+   * **成功落地一律清 `loadError`**（含动作尾巴上的重取）：同一份列表快照已经换成新的，
+   * 旧红条「加载失败」就成了假话。区分「谁发起」没有意义 —— 用户看到的是页面内容，
+   * 不是调用栈。纯动作（不看 overview 的 createTag 等）不经过这里，因此也不会误清。
    */
-  const applyOverview = (overview: Overview, window: DisplayWindowRange, clearLoadError: boolean): void => {
+  const applyOverview = (overview: Overview, window: DisplayWindowRange): void => {
     const state = get()
     const selected = state.selectedId
     const stillThere = selected !== undefined && overview.items.some((item) => item.id === selected)
@@ -669,9 +673,9 @@ export function createListActions(host: ListActionHost) {
       nextCursor: overview.nextCursor,
       loading: false,
       // 同一份列表快照重新取到了 ⇒ 「页面为什么空着」的解释不再成立（FR-03 03）。
-      // 但**动作尾巴上的重取**不算：动作已没有全局错误可清（FR-03 04 删除旧字段），loadError 必须留着，
-      // 直到用户自己发起的那类取数成功（首屏 / 刷新 / 切范围）。这条就是与旧 error 切开的耦合。
-      ...(clearLoadError ? { loadError: undefined } : {}),
+      // 动作尾巴上的重取也算：它成功落地时页面内容已经是新的，再留着旧红条就是假话
+      // （2026-11-29 审查）。纯动作成功没有 overview 落地，不会走到这里。
+      loadError: undefined,
       selectedId: stillThere ? selected : undefined,
       ...(missing
         ? { navSelection: { kind: 'virtual' }, filter: 'all', navCursor: { kind: 'filter', filter: 'all' } }
@@ -773,7 +777,7 @@ export function createListActions(host: ListActionHost) {
 
   const load = async (
     endpoint: 'overview' | 'refresh',
-    options: { refreshFeedId?: string; preserveLoadError?: boolean } = {},
+    options: { refreshFeedId?: string } = {},
   ): Promise<void> => {
     const refreshFeedId = options.refreshFeedId
     const singleFeed = refreshFeedId !== undefined
@@ -842,7 +846,7 @@ export function createListActions(host: ListActionHost) {
         })
         if (missing) persistView()
       } else {
-        applyOverview(overview, request.window, options.preserveLoadError !== true)
+        applyOverview(overview, request.window)
       }
       if (!singleFeed && !viewMemory.restored()) {
         viewMemory.apply(preferences)
@@ -898,7 +902,7 @@ export function createListActions(host: ListActionHost) {
    * 单源刷新（FR-02）：只抓一个源，结果走通知（FR-03 05），冷却落行内状态。
    *
    * 不复用 load('refresh') 的全局分支 —— 那条会置 `loading` 并写轮转轮口径的通知（FR-03 02）。
-   * 回包仍走同一份 applyOverview（load 的 options 分支），不复制落地逻辑。
+   * 回包仍走同一份 applyOverview，不复制落地逻辑。
    */
   const refreshFeed = async (feedId: string): Promise<void> => {
     if (get().loading) return

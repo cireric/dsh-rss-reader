@@ -387,16 +387,17 @@ test('N7 无关动作成功不清 loadError（动作结果不是取数恢复）'
 })
 
 
-test('N7 无关动作成功（创建文件夹，连带一次成功重取）也不清 loadError', async () => {
+test('N7 动作尾巴上的成功重取会清 loadError（纯动作不回写页面才不清）', async () => {
   const { store, modes } = openDataStore({ overview: 'fail' })
   await store.load('overview')
   assert.equal(store.get().loadError, '列表加载失败', '前置：先有一次取数失败')
 
-  // 创建文件夹成功后 actions 自己会 reload 一次 overview —— 这次重取能成功，但它是动作的尾巴，
-  // 不是用户发起的列表取数；旧 error 可以被它清掉，loadError 必须留到「同类取数」下一次成功。
+  // 创建文件夹成功后 actions 自己会 reload 一次 overview。这次重取同样是一次「同类取数」，
+  // 且成功后页面内容已经换成新的 —— 旧红条「加载失败」就成了假话，必须清掉（2026-11-29 审查）。
+  // 与纯动作（createTag）的区别在于有没有 overview 落地，而不是「谁发起」。
   modes.overview = 'ok'
   await store.createFolder('工作')
-  assert.equal(store.get().loadError, '列表加载失败', '动作成功（含动作尾巴上的重取）不得清 loadError')
+  assert.equal(store.get().loadError, undefined, '动作尾巴上的成功重取也是同类取数，必须清 loadError')
   assert.equal(store.get().notices.length, 1, '动作成功仍走通知队列')
   assert.equal(store.get().notices[0].level, 'success')
 })
@@ -417,10 +418,10 @@ test('N8 动作失败（退订失败）→ error 通知，loadError 保持不变
   assert.equal(store.get().loadError, before, '动作失败不得改写 loadError —— 两级通道互不污染')
   assert.equal('error' in store.get(), false, '旧 error 字段已删除（机器判据见 typecheck）')
 
-  // 成功的动作尾巴同样不得清 loadError（与 N7 的「无关动作成功」同一条规则）：
-  // 动作结果只进通知队列，不碰取数失败通道。
+  // 动作成功本身不碰 loadError；它的尾巴会重取，而这次 overview 仍失败 ⇒ 红条继续成立。
+  // （成功重取会清的断言在 N7 的 createFolder 用例里，两条合起来钉住「按取数成败、不按动作成败」。）
   modes.removeFeed = 'ok'
   await store.removeFeed('https://a.example/feed')
   assert.equal(store.get().notices.at(-1).level, 'success', '退订成功照旧进 success 通知')
-  assert.equal(store.get().loadError, before, '动作成功同样不得清 loadError')
+  assert.equal(store.get().loadError, before, '动作成功本身不改写 loadError；重取仍失败时红条继续为真')
 })
