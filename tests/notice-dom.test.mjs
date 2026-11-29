@@ -144,6 +144,9 @@ async function mount({ items = [], prefs = { value: undefined, writes: [] }, set
   const createRoot = require_(join(STACK.reactDomPath, 'client')).createRoot
 
   const storedItems = [...items]
+  // N7：overview 首屏失败要在真实 React 树上验证「常驻红条 + 无通知」，所以桩要能临时失败。
+  // 只影响 overview / refresh，动作与其它端点照旧。
+  let overviewFailure
   const overviewNow = () => ({
     feeds: [{ id: 'f1', title: '源一' }],
     items: storedItems, folders: [], tags: [], unread: 0,
@@ -177,7 +180,10 @@ async function mount({ items = [], prefs = { value: undefined, writes: [] }, set
       }
       return ok({ ...overviewNow(), changed: ids.length })
     }
-    if (body.endpoint === 'overview' || body.endpoint === 'refresh') return ok(overviewNow())
+    if (body.endpoint === 'overview' || body.endpoint === 'refresh') {
+      if (overviewFailure !== undefined) return failEnvelope({ code: 'internal', message: overviewFailure })
+      return ok(overviewNow())
+    }
     if (body.endpoint === 'duplicateHints') return ok({ hints: [] })
     return failEnvelope({ code: 'unknown-endpoint', message: '桩未实现 ' + body.endpoint, details: {} })
   }
@@ -238,7 +244,10 @@ async function mount({ items = [], prefs = { value: undefined, writes: [] }, set
   liveCleanups.push(cleanup)
   const $ = (selector) => win.document.querySelector(selector)
   const $$ = (selector) => [...win.document.querySelectorAll(selector)]
-  return { win, store, clock, requests, press, settle, waitFor, cleanup, $, $$, prefs }
+  return {
+    win, store, clock, requests, press, settle, waitFor, cleanup, $, $$, prefs,
+    setOverviewFailure: (message) => { overviewFailure = message },
+  }
 }
 
 /** 把受控 input 的值设进去并派发 React 认的 input 事件（原生 setter 绕过 React 的 value tracker）。 */
@@ -517,6 +526,41 @@ test('N12 订阅管理页：同一条通知只渲染一次（FeedsView 不再二
     // 旧的 FeedsView notice 行没有 data-rss-notice 标记，只看计数抓不到它回归；按整页文本出现次数兜住。
     assert.equal(h.win.document.body.textContent.split(message).length - 1, 1,
       '同一条通知在订阅管理页 DOM 里只出现一次')
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('N7 DOM overview 首屏取数失败：常驻红条 data-rss-load-error，且不弹通知、不自动消失', skip, async () => {
+  const h = await mount({ items: [{ id: 'a1', feedId: 'f1', title: 'A' }] })
+  try {
+    // 挂载自己会走一次 load('refresh')，FR-03 02 起它也会入队一条信息通知；先清掉，保证断言只说本例。
+    h.store.clearNotices()
+    await h.waitFor(() => h.$$('[data-rss-notice]').length === 0, { label: '挂载通知离场' })
+
+    h.setOverviewFailure('概览加载失败')
+    await h.store.load('overview')
+    await h.settle()
+
+    // RpcError.message 的既有形状是 `code: message`（rpc-error.ts 注释），界面照旧显示整句。
+    assert.equal(h.store.get().loadError, 'internal: 概览加载失败', 'store 必须记下取数失败')
+    const bar = h.$('[data-rss-load-error]')
+    assert.ok(bar !== null, 'N7：取数失败必须在主栏渲染常驻红条')
+    assert.equal(bar.getAttribute('role'), 'alert', '常驻红条要让读屏立即播报')
+    assert.match(bar.className, /dsh-rss-status--error/, '沿用旧全局状态条的样式')
+    assert.equal(bar.textContent, 'internal: 概览加载失败')
+    assert.equal(h.$$('[data-rss-notice]').length, 0, 'N7：取数失败不许弹通知')
+
+    // 常驻：不设定时器、不自动消失 —— 推进假时钟一分钟后仍在。
+    h.clock.advance(60_000)
+    await h.settle()
+    assert.equal(h.$('[data-rss-load-error]')?.textContent, 'internal: 概览加载失败', '常驻红条不自动消失')
+
+    h.setOverviewFailure(undefined)
+    await h.store.load('overview')
+    await h.settle()
+    assert.equal(h.store.get().loadError, undefined, '同类取数成功清空 store 字段')
+    assert.equal(h.$('[data-rss-load-error]'), null, '同类取数成功清空常驻红条')
   } finally {
     h.cleanup()
   }

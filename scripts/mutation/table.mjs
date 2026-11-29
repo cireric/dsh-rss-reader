@@ -3894,4 +3894,20 @@ export const MUTATIONS = [
     judgeTests: ['N16 通知消失时焦点归还面板根，随后 j / A 仍生效'],
     from: 'restoreRootFocus(root);',
     to: 'void root;' },
+
+  // ── FR-03 03 取数失败 loadError（2026-11-29）────────────────────────────────
+  // 把 overview 首屏的 loadError 写入改成「同时弹一条 error 通知」：页面状态被当成一次性动作结果，
+  // N7 的「取数失败不许进通知队列」当场翻红。from 照构建产物 lib/client.js 的实际字节写（pitfalls 一、1.4）。
+  { id: 'client-取数失败弹通知', file: 'lib/client.js',
+    judges: ['notices.test.mjs'],
+    judgeTests: ['N7 overview 首屏取数失败写 loadError：常驻、不弹通知，下一次成功清空'],
+    from: '\t\t\t\t\tset({\n\t\t\t\t\t\t...search.inFlight() === true ? {} : { loading: false },\n\t\t\t\t\t\tloadError: failure instanceof Error ? failure.message : String(failure)\n\t\t\t\t\t});',
+    to: '\t\t\t\t\tnotify("error", failure instanceof Error ? failure.message : String(failure));\n\t\t\t\t\tset({\n\t\t\t\t\t\t...search.inFlight() === true ? {} : { loading: false },\n\t\t\t\t\t\tloadError: failure instanceof Error ? failure.message : String(failure)\n\t\t\t\t\t});' },
+  // 让一次无关动作成功顺手清 loadError：新建标签成功时把「这页为什么空着」的解释抹掉，
+  // 正是 ADR-0012 要切断的「下一次成功动作清 error」耦合；N7 的无关动作用例翻红。
+  { id: 'client-loadError 被动作结果清空', file: 'lib/client.js',
+    judges: ['notices.test.mjs'],
+    judgeTests: ['N7 无关动作成功不清 loadError（动作结果不是取数恢复）'],
+    from: '\t\t\t\t\tnotify("success", "已创建标签「" + result.tag.name + "」");',
+    to: '\t\t\t\t\tnotify("success", "已创建标签「" + result.tag.name + "」"); set({ loadError: void 0 });' },
 ]
