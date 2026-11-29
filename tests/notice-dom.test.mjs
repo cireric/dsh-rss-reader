@@ -74,6 +74,16 @@ const TUNABLE_DEFAULTS = {
 const liveCleanups = []
 const NOTICE_EXIT_MS = 150
 
+/** N10 的固定夹具：源包清单一条、探索目录一条无参数路由。 */
+const SOURCE_PACK_ENTRY = {
+  url: 'https://a.example/feed', title: '源 A', addedAt: '2026-10-10T00:00:00.000Z',
+}
+const EXPLORE_ROUTE = {
+  namespace: 'github', siteName: 'GitHub', path: '/', name: '首页',
+  categories: [], parameters: {},
+  features: { requireConfig: 'none', requirePuppeteer: false, antiCrawler: false, supportPodcast: false, nsfw: false },
+}
+
 async function waitFor(predicate, { timeout = 2000, interval = 5, label = '条件' } = {}) {
   const deadline = Date.now() + timeout
   for (;;) {
@@ -175,6 +185,26 @@ async function mount({ items = [], prefs = { value: undefined, writes: [] }, set
       prefs.value = body.payload?.preferences
       prefs.writes.push(body.payload?.preferences)
       return ok({ preferences: prefs.value })
+    }
+    // N10：精选源视图（源包清单 + 保存）与探索回执（receipt 必须留在按钮旁）。
+    if (body.endpoint === 'sourcePack') {
+      return ok({ sourcePack: { entries: [SOURCE_PACK_ENTRY], seed: { collectedAt: '2026-10-10', count: 79 } } })
+    }
+    if (body.endpoint === 'saveSourcePack') {
+      return ok({
+        sourcePack: { entries: body.payload?.entries ?? [], seed: { collectedAt: '2026-10-10', count: 79 } },
+        dropped: 0,
+        restored: 0,
+      })
+    }
+    if (body.endpoint === 'exploreCatalog') {
+      return ok({
+        items: [EXPLORE_ROUTE], categories: [], siteTotal: 1, routeTotal: 1, matched: 1,
+      })
+    }
+    if (body.endpoint === 'exploreBuildUrl') return ok({ url: 'https://rsshub.example/feed' })
+    if (body.endpoint === 'addFeed') {
+      return ok({ added: 1, existed: 0, failed: [], skipped: [], accepted: [{ url: body.payload?.url }] })
     }
     if (body.endpoint === 'markRead' || body.endpoint === 'unmarkRead') {
       const ids = Array.isArray(body.payload?.itemIds) ? body.payload.itemIds : []
@@ -596,6 +626,49 @@ test('N7 DOM overview 首屏取数失败：常驻红条 data-rss-load-error，�
     await h.settle()
     assert.equal(h.store.get().loadError, undefined, '同类取数成功清空 store 字段')
     assert.equal(h.$('[data-rss-load-error]'), null, '同类取数成功清空常驻红条')
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('N10 源包保存成功走 success 通知；视图顶部不再出现旧 notice；explore.receipt 仍在按钮旁', skip, async () => {
+  const h = await mount({ items: [{ id: 'a1', feedId: 'f1', title: 'A' }] })
+  try {
+    h.store.clearNotices()
+    await h.waitFor(() => h.$$('[data-rss-notice]').length === 0, { label: '挂载通知离场' })
+
+    h.store.openSourcePack()
+    await h.waitFor(() => h.$('[data-rss-pack-page]') !== null, { label: '精选源视图上屏' })
+    await h.settle()
+    await h.store.removeSourcePackEntry(SOURCE_PACK_ENTRY.url)
+    await h.settle()
+
+    const notices = liveNotices(h)
+    assert.equal(notices.length, 1, '保存成功只产生一条通知')
+    assert.equal(notices[0].getAttribute('data-rss-notice-level'), 'success', 'N10：源包保存成功走 success')
+    assert.equal(notices[0].querySelector('[data-rss-notice-message]')?.textContent, '已删除',
+      '文案原样搬运（D9）')
+    assert.equal(h.$('[data-rss-pack-notice]'), null, 'N10：视图顶部旧 notice 行必须删除')
+    assert.equal(h.$('[data-rss-pack-error]'), null, '成功路径不出现错误条')
+
+    // 「已添加 ✓」是行内回执不是通知：仍留在探索表单的按钮旁。
+    h.store.openExplore()
+    await h.waitFor(() => h.$('[data-rss-explore-row]') !== null, { label: '探索目录上屏' })
+    await h.settle()
+    h.store.selectExploreRoute(EXPLORE_ROUTE)
+    await h.settle()
+    await h.store.buildExploreAddress()
+    await h.waitFor(() => h.$('[data-rss-explore-url]') !== null, { label: '拼好的地址上屏' })
+    await h.store.addExploreSubscription()
+    await h.waitFor(() => h.$('[data-rss-explore-added]') !== null, { label: '已添加回执' })
+    await h.settle()
+
+    const receipt = h.$('[data-rss-explore-added]')
+    assert.equal(receipt.textContent, '已添加 ✓')
+    assert.ok(receipt.parentElement?.querySelector('[data-rss-explore-add]') !== null,
+      'N10：回执必须仍在添加按钮旁（同一个 form-actions 容器）')
+    assert.equal(h.store.get().notices.some((notice) => notice.message === '已添加 ✓'), false,
+      '行内回执不迁通知（§3.1 / D3）')
   } finally {
     h.cleanup()
   }

@@ -1378,13 +1378,8 @@ export function createReader(store: ReaderStore): () => ReactNode {
             })}
           </div>
         )}
-        {state.feedRefreshResult !== undefined && (
-          // 结果行独立于失败行：成功后目标源从横幅消失，这条仍要留着让用户看到「已刷新」。
-          <div data-rss-feed-refresh-result="" role="status"
-            style={{ padding: '6px 20px', opacity: 0.75, fontSize: 12 }}>
-            {state.feedRefreshResult.message}
-          </div>
-        )}
+        {/* FR-03 05：单源刷新的结果行已删除——成功 / 仍失败 / 在途等结果统一走顶部通知，
+            「还需等 Ns」仍留在失败横幅的按钮旁（D12）。 */}
 
         {(state.view === 'list' || state.view === 'article') && tagTarget !== undefined && (
           <TagEditor tags={state.tags} activeIds={tagTarget.tagIds ?? []} onToggle={store.toggleItemTag} />

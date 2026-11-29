@@ -124,7 +124,10 @@ test('空勾选不发起请求；30 条是允许的上限，31 条一条请求�
   for (const entry of entries) h.store.toggleSourcePackSelection(entry.url)
   await h.store.importSelectedSourcePack()
   assert.equal(h.calls.filter(([endpoint]) => endpoint === 'opmlImport').length, 0, '31 条超过上限，不许发 opmlImport')
-  assert.match(h.store.get().sourcePack.error ?? '', /一次最多导入 30 条/)
+  const limitNotice = h.store.get().notices.at(-1)
+  assert.equal(limitNotice?.level, 'error', '超上限是动作被拒，走 error 通知')
+  assert.match(limitNotice?.message ?? '', /一次最多导入 30 条/)
+  assert.equal(h.store.get().sourcePack.loadError, undefined, '超上限不是取数失败')
   assert.equal(h.store.get().sourcePack.selected.length, 31, '拦下时保留勾选：用户直接去掉 1 条即可')
   assert.equal(h.calls.filter(([endpoint]) => endpoint === 'overview').length, 0, '被拦下时也不该刷新订阅列表')
 
@@ -182,7 +185,10 @@ test('导入请求失败：错误进视图、勾选保留、状态回到可重�
   await h.store.importSelectedSourcePack()
 
   const state = h.store.get().sourcePack
-  assert.match(state.error ?? '', /网络断了/)
+  const notice = h.store.get().notices.at(-1)
+  assert.equal(notice?.level, 'error', '导入请求失败是动作失败，走 error 通知')
+  assert.match(notice?.message ?? '', /网络断了/, '宿主原因原样展示')
+  assert.equal(state.loadError, undefined, '动作失败不是取数失败')
   assert.equal(state.importing, false)
   assert.deepEqual([...state.selected], ['https://a.example/feed'], '失败时保留勾选，用户可以直接重试')
   assert.equal(state.importReport, undefined, '失败的请求不该留下半份结果')

@@ -238,16 +238,16 @@ export function ExploreView(props: ExploreViewProps): ReactNode {
         </div>
       )}
 
-      {state.error !== undefined && (
+      {state.loadError !== undefined && (
         <div className="dsh-rss-status dsh-rss-status--error dsh-rss-explore-error" role="alert"
-          data-rss-explore-error="">{state.error}</div>
+          data-rss-explore-error="">{state.loadError}</div>
       )}
 
       {state.loading && (
         <div className="dsh-rss-explore-note" data-rss-explore-loading="">正在加载路由目录…</div>
       )}
 
-      {!state.loading && state.error === undefined && state.items.length === 0 && (
+      {!state.loading && state.loadError === undefined && state.items.length === 0 && (
         <div className="dsh-rss-explore-note" data-rss-explore-empty="">
           {hasFilters ? '没有匹配的路由，试试清除筛选。' : '该实例的路由目录为空。'}
         </div>
