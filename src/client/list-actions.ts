@@ -892,15 +892,19 @@ export function createListActions(host: ListActionHost) {
   const refreshFeed = async (feedId: string): Promise<void> => {
     if (get().loading) return
     // 同一行已有请求在飞：按钮已禁用，这里再挡一次同一宏任务里的双击。
-    if (get().feedRefreshBusy === feedId) return
-    // 别的行在飞时仍允许点（服务端会回 in-flight，那是 §3.5 的正常反馈）；
-    // 但不抢 busy 标记，免得把 A 的「刷新中…」顶掉后 A 回包时又清错行。
-    const ownsBusy = get().feedRefreshBusy === undefined
-    if (ownsBusy) set({ feedRefreshBusy: feedId })
+    if (get().feedRefreshBusy[feedId] === true) return
+    // 按源记「刷新中…」（§3.2）：别的行在飞时仍允许点，且两行各自保留自己的 busy ——
+    // 单值 busy 会让第二行在 A 在飞时点击后既不置位也不禁用，旧实现因此可以重复发请求。
+    set({ feedRefreshBusy: { ...get().feedRefreshBusy, [feedId]: true } })
     try {
       await load('refresh', { refreshFeedId: feedId })
     } finally {
-      if (ownsBusy && get().feedRefreshBusy === feedId) set({ feedRefreshBusy: undefined })
+      // 只清自己这一行：别的行可能还在飞。
+      if (get().feedRefreshBusy[feedId] === true) {
+        const rest: Record<string, true> = { ...get().feedRefreshBusy }
+        delete rest[feedId]
+        set({ feedRefreshBusy: rest })
+      }
     }
   }
 

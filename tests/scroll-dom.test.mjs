@@ -6349,3 +6349,89 @@ test('FR-02 A13：请求期间按钮「刷新中…」且禁用；in-flight 回�
   assert.equal(buttonOf().textContent.trim(), '刷新', '回包后按钮恢复文案')
   assert.equal(buttonOf().disabled, false)
 })
+
+test('FR-02 A13（逐行）：A 行在飞时 B 行仍显示「刷新」且可点；点 B 后两行各自「刷新中…」', skip, async () => {
+  // §3.2 的逐行语义：每行各自在飞 ⇒ 各显示「刷新中…」并禁用**本行**。单值 busy 的旧实现
+  // 在 A 在飞时点 B 不会置位，B 行既不显示「刷新中…」也不禁用，可以被连点重复发请求。
+  const gates = new Map()
+  const gateOf = (feedId) => new Promise((resolve) => gates.set(feedId, resolve))
+  const h = await mountReader({
+    items: [item({ id: 'a1', feedId: 'a' }), item({ id: 'b1', feedId: 'b' })],
+    feeds: [
+      { id: 'a', title: '源 A', lastFailure: 'HTTP 502' },
+      { id: 'b', title: '源 B', lastFailure: 'HTTP 503' },
+    ],
+    refreshApi: async (body, ctx) => {
+      const feedId = body.payload?.refreshFeedId
+      if (feedId === undefined) return undefined
+      await gateOf(feedId)
+      const feed = ctx.serverFeeds.find((entry) => entry.id === feedId)
+      if (feed !== undefined) {
+        feed.lastFailure = undefined
+        feed.failureCount = 0
+      }
+      return {
+        ...ctx.overviewStub(ctx.items, ctx.serverFeeds, ctx.serverFolders),
+        refresh: { outcome: 'ran', attempted: 1, total: 2 },
+      }
+    },
+  })
+  await h.settle()
+  const buttonOf = (id) => h.win.document.querySelector('[data-rss-feed-refresh="' + id + '"]')
+  assert.ok(buttonOf('a') && buttonOf('b'), '前置：两个失败源各有一个刷新按钮')
+
+  buttonOf('a').click()
+  await h.waitFor(() => buttonOf('a').textContent.trim() === '刷新中…', { label: 'A 行进入刷新中' })
+  assert.equal(buttonOf('a').disabled, true, 'A 行自己的请求在飞 ⇒ A 行禁用')
+  assert.equal(buttonOf('b').disabled, false, '刷 A 时 B 仍必须可点（§3.2）')
+  assert.equal(buttonOf('b').textContent.trim(), '刷新', 'B 行没有在飞请求，不许显示「刷新中…」')
+
+  buttonOf('b').click()
+  await h.waitFor(() => buttonOf('b').textContent.trim() === '刷新中…', { label: 'B 行进入刷新中' })
+  assert.equal(buttonOf('b').disabled, true, 'B 行自己的请求在飞 ⇒ B 行禁用（旧实现这里仍是「刷新」且可点）')
+  assert.equal(buttonOf('a').textContent.trim(), '刷新中…', 'B 的 busy 不许顶掉 A 行的「刷新中…」')
+
+  for (const release of gates.values()) release()
+  await h.settle()
+  assert.equal(buttonOf('a'), null, '成功后 A 行从横幅消失')
+  assert.equal(buttonOf('b'), null, '成功后 B 行从横幅消失')
+})
+
+test('FR-02 A13（全量在飞）：state.loading 为真时失败横幅里所有单源「刷新」按钮都禁用，放行后恢复', skip, async () => {
+  // spec §3.2：全量刷新在飞（state.loading）时，所有单源刷新按钮一起禁用、不做排队。
+  // 用现有 refreshApi 夹具把一次**全量** refresh 扣在服务端；挂载时那次 refresh 不受影响。
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  let holdFull = false
+  const h = await mountReader({
+    items: [item({ id: 'a1', feedId: 'a' }), item({ id: 'b1', feedId: 'b' })],
+    feeds: [
+      { id: 'a', title: '源 A', lastFailure: 'HTTP 502' },
+      { id: 'b', title: '源 B', lastFailure: 'HTTP 503' },
+    ],
+    refreshApi: async (body) => {
+      if (holdFull && body.payload?.refreshFeedId === undefined) await gate
+      return undefined
+    },
+  })
+  await h.settle()
+  const buttons = () => [...h.win.document.querySelectorAll('[data-rss-feed-refresh]')]
+  assert.equal(buttons().length, 2, '前置：两个失败源各有一个刷新按钮')
+  assert.deepEqual(buttons().map((button) => button.disabled), [false, false], '前置：没有在飞的刷新时按钮可点')
+
+  holdFull = true
+  // 不 await：请求被服务端扣住，loading 保持在飞 —— 正是本用例要观察的窗口。
+  const pending = h.store.load('refresh')
+  await h.waitFor(() => h.store.get().loading === true && buttons().every((button) => button.disabled),
+    { label: '全量刷新在飞且所有单源按钮禁用' })
+  assert.equal(buttons().length, 2, '全量在飞时失败横幅仍在（两个源都还失败）')
+  assert.deepEqual(buttons().map((button) => button.textContent.trim()), ['刷新', '刷新'],
+    '全量在飞不是这两行自己的请求，文案仍是「刷新」')
+
+  release()
+  await pending
+  await h.settle()
+  assert.equal(h.store.get().loading, false, '放行后全量落地')
+  assert.deepEqual(buttons().map((button) => button.disabled), [false, false],
+    '全量落地后单源刷新按钮必须恢复可点（loading 不许卡在真）')
+})

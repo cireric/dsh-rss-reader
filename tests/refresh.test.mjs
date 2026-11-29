@@ -5,7 +5,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { refreshFeeds, selectStalestFeeds } from '../lib/refresh.js'
@@ -959,7 +959,8 @@ async function withRealRefresh(feedsPerRound, run) {
     // 等启动那一轮真的跑完：判据是本插件自己写的那行「刷新完成」（log() 在 refreshOne 全部
     // 返回之后同步落盘）。轮询 config.json 或 sleep 都是在赌时间，而这条是**因果信号**。
     await waitForCompletedRounds(home, 1)
-    return await run({ hits, handler, home })
+    // feedIds 暴露源的真实 URL（= feed id）：单源刷新的端点载荷要的就是它，用例不该去 parse config.json。
+    return await run({ hits, handler, home, feedIds: started.map((entry) => entry.url) })
   } finally {
     // 清理失败必须有可见后果：空 catch 正是本仓库记过的事故形状（吞掉失败 ⇒ 域句柄泄漏）。
     // 这里不 rethrow —— 在 finally 里抛会顶掉真正的断言失败，反而更难查。
@@ -1004,11 +1005,16 @@ function waitForCompletedRounds(home, rounds) {
   })()
 }
 
-/** 通过插件的真 HTTP 路由触发一轮 refresh（与客户端走的是同一条路）。 */
-async function requestRefresh(handler) {
+/**
+ * 通过插件的真 HTTP 路由触发一轮 refresh（与客户端走的是同一条路）。
+ *
+ * payload 缺省为空对象 = 轮转刷新；带 `refreshFeedId` 时走单源刷新 —— 端点 → lifecycle →
+ * 抓取这条链在测试里都必须是真件，否则「端点把目标透传下去」没有任何断言看着。
+ */
+async function requestRefresh(handler, payload = {}) {
   const request = {
     method: 'POST',
-    async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify({ endpoint: 'refresh', payload: {} })) },
+    async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify({ endpoint: 'refresh', payload })) },
   }
   const response = { status: 0, body: '', writeHead(status) { this.status = status }, end(body) { this.body = body } }
   await handler(request, response)
@@ -1044,6 +1050,30 @@ test('refreshNow 每轮只抓 refreshFeedsPerRound 个源，且下一轮换一�
   })
 })
 
+/**
+ * FR-02 A1 的**唯一真装配证据**：端点 → lifecycle → 抓取整条链都是真件。
+ *
+ * 其余 A1 用例直接驱动 `createLifecycle`，证明的是「lifecycle 收下 feedId 后只抓一个源」；
+ * 本票新增的端点入参（refreshFeedId）如果没被透传下去，那些用例仍然全绿，而界面上点「刷新」
+ * 会退回轮转、把别的源也抓一遍。所以这里必须走 `apply` 注册出来的真 HTTP 路由。
+ */
+test('FR-02 A1（真装配·端点）：refresh 带 refreshFeedId 时只请求目标源，attempted=1 / total=3', async () => {
+  await withRealRefresh(3, async ({ hits, handler, feedIds }) => {
+    assert.equal(typeof handler, 'function', '前置条件：refresh 的 HTTP 路由必须注册上')
+    // 启动那一轮按 K=3 把三个源都抓过一遍；之后新增的命中必须只属于目标源。
+    assert.deepEqual([...hits].sort(), [1, 2, 3], '前置：启动轮抓满三个源')
+    const before = hits.length
+
+    const response = await requestRefresh(handler, { refreshFeedId: feedIds[1] })
+    assert.equal(response.status, 200, '单源刷新端点应当正常返回')
+    const envelope = JSON.parse(response.body)
+    assert.deepEqual(envelope.value.refresh, { outcome: 'ran', attempted: 1, total: 3 },
+      '单源轮：X=1（只摸目标源），Y=本轮开始时的订阅数 3')
+    assert.equal(envelope.value.refreshed, true, '真发起了抓取 ⇒ refreshed 为真')
+    assert.deepEqual(hits.slice(before), [2],
+      '只有源 2 收到请求；源 1 / 3 必须零命中 —— 命中就是端点没把 refreshFeedId 透传下去、退回了轮转')
+  })
+})
 
 test('refreshFeedsPerRound 的默认值必须是个具体条数（0 / Infinity = 把「一轮 600s」放回来）', () => {
   // 这条守的不是「20」这个数，而是**缺陷不许以默认值的形式复现**：selectStalestFeeds 把
@@ -1288,7 +1318,9 @@ async function withRealLifecycle(options, run) {
     const feeds = Object.fromEntries(started.map((entry, index) => [
       entry.url, { url: entry.url, title: '源 ' + (index + 1) },
     ]))
-    writeFileSync(configFile, JSON.stringify({ version: 1, feeds }))
+    // 走生产同一条写入口：手写 JSON 会绕过 ReaderConfigFile 的写前校验，夹具形状一旦漂移
+    // （folders 并集、version 硬相等）就只有真实装载路径会炸，测试却照样绿。
+    writeConfigFile(configFile, { version: 1, feeds })
     const lines = []
     lc = createLifecycle({
       config: Config({

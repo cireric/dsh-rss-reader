@@ -1173,7 +1173,7 @@ export function createReader(store: ReaderStore): () => ReactNode {
               const nextAt = state.feedRefreshNextAt[feed.id]
               const waitSeconds = nextAt === undefined ? undefined : Math.max(0, Math.ceil((nextAt - store.now()) / 1000))
               const cooling = waitSeconds !== undefined && waitSeconds > 0
-              const busy = state.feedRefreshBusy === feed.id
+              const busy = state.feedRefreshBusy[feed.id] === true
               return (
                 <div key={feed.id} data-rss-feed-refresh-row={feed.id}
                   style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 2 }}>

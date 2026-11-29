@@ -1123,7 +1123,8 @@ test('FR-02 A9（store）：refreshFeed 载荷带 refreshFeedId，行内请求�
   // 单源刷新是行内动作：loading 一旦置真，横幅里所有按钮都会被「全量在飞」规则禁用，
   // 那样「刷 A 时 B 还能刷」就是假的。
   assert.equal(store.get().loading, false, '单源刷新不得进入整面板 loading')
-  assert.equal(store.get().feedRefreshBusy, 'a', '请求在飞时本行要能画「刷新中…」')
+  // 状态对象由 vm 沙箱创建（跨 realm），先展开重建到测试 realm 再比（docs/pitfalls.md §2.12）。
+  assert.deepEqual({ ...store.get().feedRefreshBusy }, { a: true }, '请求在飞时本行要能画「刷新中…」（按源记录）')
   release()
   await pending
 
@@ -1134,7 +1135,7 @@ test('FR-02 A9（store）：refreshFeed 载荷带 refreshFeedId，行内请求�
   assert.equal(store.get().feedRefreshResult?.message, '「源 A」已刷新')
   assert.equal(store.get().feedRefreshNextAt['a'], 1000 + 30000,
     '成功 = 请求发出时刻 + FEED_REFRESH_COOLDOWN_MS（不是回包时刻）')
-  assert.equal(store.get().feedRefreshBusy, undefined, '完成后必须清掉在途标记')
+  assert.deepEqual({ ...store.get().feedRefreshBusy }, {}, '完成后必须清掉在途标记')
   assert.equal(store.get().notice, undefined, '单源刷新不许写轮转轮口径的全局 notice')
   assert.equal(store.get().error, undefined)
 })

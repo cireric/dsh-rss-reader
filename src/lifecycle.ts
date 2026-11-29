@@ -97,14 +97,18 @@ export function createLifecycle(deps: LifecycleDeps): Lifecycle {
   const articleAttempts = new Map<string, number>()
 
   /**
-   * 单源刷新的按源冷却（FR-02）：feedId → 上次**尝试**时刻（毫秒）。
+   * 单源刷新的按源冷却（FR-02）：feedId → 上次**单源尝试**时刻（毫秒）。
+   *
+   * 名字必须带上 `SingleFeed`：它记的是「这个源上次被单独点刷新是什么时候」，与客户端
+   * `feedRefreshNextAt`（同一件事的**冷却截止**）以及 `lastCompletedAt`（轮转完成钟）都不是一回事；
+   * 三个时钟混名会让「谁该写到哪个变量」只能靠读完整段代码才分得清。
    *
    * 内存态、每代一份、随 lifecycle 回收、不落盘：重启后允许立刻再刷一次，这个代价远小于
    * 把一个短命时钟写进 config.json（那是一份用户要备份的订阅真相，不该混进运行时状态）。
    * 不清理过期键：键域是「用户点过刷新的源」，量级 ≤ 订阅数；为未观测到的规模加清理规则，
    * 只会多一条没人验证的分支。
    */
-  const feedRefreshAt = new Map<string, number>()
+  const lastSingleFeedRefreshAt = new Map<string, number>()
 
   const ready = (): ReaderStore | undefined => (cancelled ? undefined : store)
 
@@ -255,7 +259,7 @@ export function createLifecycle(deps: LifecycleDeps): Lifecycle {
       }
       // 按源冷却：force **不**绕它（spec §3.3）。lastCompletedAt 说的是「上一轮轮转」，
       // 与「这个源刚才被单独点过没有」是两个问题，所以用另一张表、另一把尺。
-      const lastFeedRefreshAt = feedRefreshAt.get(feedId)
+      const lastFeedRefreshAt = lastSingleFeedRefreshAt.get(feedId)
       const attemptedAt = Date.now()
       if (lastFeedRefreshAt !== undefined && attemptedAt - lastFeedRefreshAt < FEED_REFRESH_COOLDOWN_MS) {
         const waitMs = FEED_REFRESH_COOLDOWN_MS - (attemptedAt - lastFeedRefreshAt)
@@ -265,7 +269,7 @@ export function createLifecycle(deps: LifecycleDeps): Lifecycle {
       }
       // 到了 ⇒ **先记时间再抓**。失败的尝试同样消耗冷却（与 lastAttemptedAt 同一条纪律）：
       // 否则一个坏源会被连点打成请求风暴，而界面上的失败提示恰恰最容易诱发连点。
-      feedRefreshAt.set(feedId, attemptedAt)
+      lastSingleFeedRefreshAt.set(feedId, attemptedAt)
       inFlight = (async () => {
         const outcomes = await refreshFeeds([feedId], target, refreshOptions(), refreshSignal(options.signal))
         log(deps.summarize(outcomes))

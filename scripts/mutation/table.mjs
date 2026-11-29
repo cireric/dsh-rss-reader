@@ -955,8 +955,10 @@ export const MUTATIONS = [
     // 2026-11-24 重锚（R14）：恢复分支多了一层「恢复出的范围要重取」，去掉 apply 即可；
     // 内层 if 看到的是虚拟视图，不会触发重取。
     // 2026-11-29 重锚（FR-02 ticket 03）：单源刷新也走 load，恢复分支多了 `!singleFeed` 守卫。
+    // 变异只许删 `viewMemory.apply(preferences);`，守卫必须原样留在 `to` 里 —— 否则顺带把
+    // 「单源刷新不做恢复」的判定也改掉，那条变异就不再只测「恢复没落到 state」这件事。
     from: 'if (!singleFeed && !viewMemory.restored()) {\n\t\t\t\t\t\tviewMemory.apply(preferences);',
-    to: 'if (!viewMemory.restored()) {\n\t\t\t\t\t\t;' },
+    to: 'if (!singleFeed && !viewMemory.restored()) {\n\t\t\t\t\t\t;' },
   // ⑫ R2-01 阅读位置：恢复只读不写。恢复时调一次 persistView 会把「读」与「写」耦合成环
   // （读到的旧值覆盖用户刚做的动作），也让每次打开面板都白热一次存储。
   { id: 'client-恢复写盘', file: 'lib/client.js',
