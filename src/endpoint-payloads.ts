@@ -154,7 +154,7 @@ const scopeShape = {
 /**
  * 范围互斥：feedId / folder / tagId **最多一个**。
  *
- * 判据只写一份，`scopePayload`（refresh）与 `overviewPayload` 共用 —— 两个端点的范围
+ * 判据只写一份，`refreshPayload`（refresh）与 `overviewPayload` 共用 —— 两个端点的范围
  * 是同一个概念，各写一条 `!(folder && tagId)` 只会让第三个范围（feedId）在一处被漏掉。
  */
 const singleScopeRule = (scope: {
@@ -187,12 +187,20 @@ export const cleanupPayload = z.preprocess(emptyAsObject, z.object({
 }).refine(windowRule))
 
 /**
- * `refresh`：浏览范围 + 显示窗（cursor 被忽略，保持旧行为）。
+ * `refresh`：浏览范围 + 显示窗 + 可选的单源刷新目标（cursor 被忽略，保持旧行为）。
  *
  * refresh 必须带窗口：它回的是同一页 + 同一份账，不带窗口时按一次刷新就把视图从「今天」
  * 悄悄放回「全部」，而按钮上没有任何东西提示这件事（spec 补充说明）。
+ *
+ * `refreshFeedId` 与浏览范围里的 `feedId` 是**两个概念**（FR-02）：前者是这次抓哪个源，
+ * 后者是回包页面落在哪个范围。所以它不参与 `singleScopeRule`，可与任意范围共存 ——
+ * 若把它也当范围，用户在某个源页面上刷新失败源就会被回 bad-request。
+ * 目标源是否存在要读 store，属于 handler 的业务判定（ADR-0003），不在这里判。
  */
-export const scopePayload = z.preprocess(emptyAsObject, z.object(browseShape)
+export const refreshPayload = z.preprocess(emptyAsObject, z.object({
+  ...browseShape,
+  refreshFeedId: z.string().min(1).nullish(),
+})
   .refine(singleScopeRule)
   .refine(windowRule))
 

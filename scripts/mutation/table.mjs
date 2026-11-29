@@ -1683,6 +1683,14 @@ export const MUTATIONS = [
     // 判据：endpoint-registry.test.mjs 的「not-ready 先于 unknown-endpoint」用例（三个名字都试）。
     from: "            if (!target)\n                return fail('not-ready', '存储域尚未就绪，稍后重试');",
     to: "            if (false)\n                return fail('not-ready', '存储域尚未就绪，稍后重试');" },
+  // FR-02：单源刷新的存在性预检被绕过 ⇒ 未知 refreshFeedId 被交给 refreshNow，生命周期按
+  // 「请求前被退订」的竞态兜底回 ran/0，界面会把「一个请求都没发」显示成「抓过了」。
+  // 判据：endpoint-registry.test.mjs 的「未知 refreshFeedId ⇒ not-found，零请求」用例。
+  { id: 'endpoint-refreshFeedId 不校验', file: 'lib/endpoints.js',
+    judges: ['endpoint-registry.test.mjs'],
+    judgeTests: ['FR-02：未知 refreshFeedId ⇒ not-found「该源已不在订阅里」，零请求'],
+    from: '            if (refreshFeedId !== undefined',
+    to: '            if (false' },
   // （2026-11-18 阶段 6 退役）原 `paging-旧实现谓词的 id 方向写反`：旧适配器的内联谓词已被
   // `src/item-page.ts` 的 `afterCursor` 取代（ADR-0004 决定 4），代码里不再有第二份可变异的方向判定。
   // 同一个失效面现在由 `page-JS 续页谓词方向写反` 施加，且它的 judges 里就有那条「旧实现 ↔ 自持实现

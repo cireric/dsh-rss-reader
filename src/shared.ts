@@ -299,7 +299,8 @@ export function feedHealthOf(feed: Pick<FeedView, 'lastFetchedAt' | 'lastFailure
  * 一轮刷新**实际发生了什么**（M4 02）。四个分支互斥，界面据 outcome 决定措辞 ——
  * 这是「节流 / 并入在途」不许伪装成新一轮的承重点：只有 ran 才带 attempted/total。
  *
- * - ran：真发起了一轮。attempted = 本轮实际尝试的源数（= selectStalestFeeds 选中的数量），
+ * - ran：真发起了一轮。attempted = 本轮实际尝试的源数（轮转轮 = selectStalestFeeds 选中的数量，
+ *   单源轮 = 1；目标在请求前被退订时 = 0），
  *   total = **本轮开始时**的已订阅源数（分母是这一轮的起点，不是抓完之后又变了的值）。
  * - throttled：距上次完成不足 minRefreshIntervalMs，一个请求都没发；waitMs 是还要等多久。
  * - in-flight：已有一轮在跑，本次只是等它结束，没有发起新的。

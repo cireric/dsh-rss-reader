@@ -272,6 +272,70 @@ test('M4 02：refresh 回本轮 X/Y 与原因；被节流时 X=0 但分母仍是
   } finally { throttled.cleanup() }
 })
 
+test('FR-02：refreshFeedId 转交 refreshNow({ feedId })；缺省 / null 仍走轮转', async () => {
+  const calls = []
+  const h = makeDispatch({
+    folder: '技术',
+    refreshNow: async (options) => {
+      calls.push(options)
+      return { outcome: 'ran', attempted: 1, total: 1 }
+    },
+  })
+  try {
+    // 浏览范围与刷新目标共存：范围只决定回包页面，抓谁由 refreshFeedId 决定。
+    const targeted = await h.dispatch('refresh', { folder: '技术', refreshFeedId: FEED_ID })
+    assert.equal(targeted.ok, true)
+    assert.deepEqual(calls.at(-1), { feedId: FEED_ID }, '端点必须把单源目标原样转交 refreshNow')
+    assert.equal(targeted.value.feeds[0].id, FEED_ID, '回包页面仍按浏览范围给')
+
+    const rotated = await h.dispatch('refresh', {})
+    assert.equal(rotated.ok, true)
+    assert.equal(calls.length, 2, '不带 refreshFeedId 也必须调用 refreshNow（轮转路径）')
+    assert.equal(calls.at(-1)?.feedId, undefined, '轮转路径不许带 feedId')
+
+    // null 与缺省同义（浏览器通道把缺省序列化成 null）。
+    const nulled = await h.dispatch('refresh', { refreshFeedId: null })
+    assert.equal(nulled.ok, true)
+    assert.equal(calls.length, 3, 'null 也走轮转刷新')
+    assert.equal(calls.at(-1)?.feedId, undefined, 'null 目标不许变成 feedId: null')
+  } finally { h.cleanup() }
+})
+
+test('FR-02：未知 refreshFeedId ⇒ not-found「该源已不在订阅里」，零请求', async () => {
+  const calls = []
+  const h = makeDispatch({
+    refreshNow: async (options) => {
+      calls.push(options)
+      return { outcome: 'ran', attempted: 1, total: 1 }
+    },
+  })
+  try {
+    const r = await h.dispatch('refresh', { refreshFeedId: 'https://gone.example.com/feed.xml' })
+    assert.equal(r.ok, false)
+    assert.equal(r.error.code, 'not-found')
+    assert.equal(r.error.message, '该源已不在订阅里')
+    assert.equal(calls.length, 0, '目标源不在订阅里 ⇒ 一个请求都不许发（静默跳过会把没抓显示成抓了）')
+  } finally { h.cleanup() }
+})
+
+test('FR-02：单源请求的 in-flight 回包原样透传（不排队、不算刷新成功）', async () => {
+  const calls = []
+  const h = makeDispatch({
+    refreshNow: async (options) => {
+      calls.push(options)
+      return { outcome: 'in-flight', attempted: 0, total: 1 }
+    },
+  })
+  try {
+    const r = await h.dispatch('refresh', { refreshFeedId: FEED_ID })
+    assert.equal(r.ok, true)
+    assert.equal(r.value.refresh.outcome, 'in-flight')
+    assert.equal(r.value.refresh.attempted, 0)
+    assert.equal(r.value.refreshed, false, '并入在途 ≠ 这次刷新成功')
+    assert.deepEqual(calls, [{ feedId: FEED_ID }])
+  } finally { h.cleanup() }
+})
+
 // ── 客户端接缝（计划 Task 5）────────────────────────────────────────────
 
 /**

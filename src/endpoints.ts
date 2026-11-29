@@ -28,6 +28,7 @@ import {
   opmlImportPayload,
   overviewPayload,
   probeFeedsPayload,
+  refreshPayload,
   removeFeedPayload,
   renameFolderPayload,
   renameTagPayload,
@@ -37,7 +38,6 @@ import {
   saveSettingsPayload,
   saveSourcePackPayload,
   saveViewPreferencesPayload,
-  scopePayload,
   searchQueryPayload,
   setItemTagsPayload,
   testRsshubPayload,
@@ -739,8 +739,8 @@ export const ENDPOINTS: Record<Endpoint, EndpointSpec> = {
   }),
 
   refresh: defineEndpoint({
-    payload: scopePayload,
-    invalidMessage: 'refresh 的 folder / tagId / 时间窗口无效',
+    payload: refreshPayload,
+    invalidMessage: 'refresh 的 refreshFeedId / folder / tagId / 时间窗口无效',
     to: async (input, ctx) => {
       // 在文件夹里点刷新时必须留在同一范围：否则列表会突然跳回跨源首页（用户会以为选中的文件夹丢了）。
       const resolved = overviewScopeOf(ctx, input)
@@ -748,7 +748,19 @@ export const ENDPOINTS: Record<Endpoint, EndpointSpec> = {
       // 窗口同理：refresh 回的是同一页 + 同一份账，不带窗口就会把视图悄悄放回「全部」。
       // 拆分也要跟着同一份视野走，否则刷新一次顶栏的三分就消失了。
       const frame = accountFrameOf(input)
-      const run = await ctx.refreshNow()
+      // FR-02：单源刷新目标必须先确认还在订阅里，否则一个请求都不该发。静默跳过会让界面把
+      // 「没抓」显示成「抓了」（用户以为失败源又试了一次），所以回 not-found 而不是放行。
+      // 存在性要读 store ⇒ 属于 handler 的业务判定，不搬进入参声明（ADR-0003 决定 4）。
+      const refreshFeedId = input.refreshFeedId ?? undefined
+      if (refreshFeedId !== undefined
+        && !ctx.store.listFeeds().some(([id]) => id === refreshFeedId)) {
+        return fail('not-found', '该源已不在订阅里')
+      }
+      // 给了目标就只抓它；没给（undefined / null）走轮转，现有行为逐字不变。
+      // 浏览范围只决定回包页面，与「抓哪个源」无关，两者可以同时出现。
+      const run = refreshFeedId === undefined
+        ? await ctx.refreshNow()
+        : await ctx.refreshNow({ feedId: refreshFeedId })
       return ok(buildOverview(ctx, run, undefined, resolved.scope, frame))
     },
   }),

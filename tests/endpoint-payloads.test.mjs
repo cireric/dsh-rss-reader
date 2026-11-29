@@ -90,16 +90,29 @@ const CONTRACTS = {
   },
   refresh: {
     valid: { folder: null },
-    alsoValid: [null, { feedId: 'https://a.example/feed.xml' }, {
-      from: '2026-11-20T00:00:00.000Z',
-      to: '2026-11-21T00:00:00.000Z',
-      todayFrom: '2026-11-20T00:00:00.000Z',
-    }],
+    alsoValid: [
+      null,
+      { feedId: 'https://a.example/feed.xml' },
+      // FR-02：单源刷新目标与浏览范围是两件事，可共存 —— 范围只决定回包页面。
+      { refreshFeedId: 'https://a.example/feed.xml' },
+      { refreshFeedId: null },
+      { feedId: 'https://a.example/feed.xml', refreshFeedId: 'https://b.example/feed.xml' },
+      { folder: 'tech', refreshFeedId: 'https://a.example/feed.xml' },
+      { tagId: 'tag-1', refreshFeedId: 'https://a.example/feed.xml' },
+      {
+        from: '2026-11-20T00:00:00.000Z',
+        to: '2026-11-21T00:00:00.000Z',
+        todayFrom: '2026-11-20T00:00:00.000Z',
+      },
+    ],
     invalid: [
       { folder: 'a', tagId: 'b' },
       { feedId: 'a', folder: 'b' },
       { feedId: '' },
       { folder: 5 },
+      // FR-02：空串与非字符串是坏入参（空串若放行，会变成一个永远找不到的源 id）。
+      { refreshFeedId: '' },
+      { refreshFeedId: 5 },
       // refresh 回的是同一页 + 同一份账：不带窗口会在按刷新时把视图悄悄放回全部，
       // 所以它接受**同一段**窗口字段，坏样本与 overview 逐条对齐。
       { from: '2026-11-20T00:00:00.000Z' },
@@ -455,7 +468,8 @@ test('入参声明：每条坏样本都被拒，并给出字段路径', () => {
   // 177 = 174 + R15 08 的 saveSourcePack 3 条（缺 entries / entries 非数组 / restoreSeed 非布尔）。
   // 184 = 177 + R15 10 的 probeFeeds 7 条（缺 urls / 空批 / 超 5 条 / 非字符串项 / ftp / 非 URL / urls 非数组）。
   // 186 = 184 + R15 06 的 exploreCatalog 2 条（hideNsfw / onlyRunnable 非布尔）。
-  assert.equal(checked, 186, '坏样本条数变了（当前 ' + checked + '）—— 检查契约表是否漏了必填字段')
+  // 188 = 186 + FR-02 的 refreshFeedId 2 条（空串 / 非字符串）。
+  assert.equal(checked, 188, '坏样本条数变了（当前 ' + checked + '）—— 检查契约表是否漏了必填字段')
 })
 
 test('坏入参：每个接 payload 的端点，第一条坏样本都经 dispatch 回 bad-request', async () => {
