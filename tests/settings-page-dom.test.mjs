@@ -582,7 +582,7 @@ test('R11 02 非法值：负数 / 超上限 / 非数字都是就地红字 + 零�
   assert.equal(h.store.get().settings.effective.refreshFeedsPerRound, 20, '本地校验失败不许改权威值')
 })
 
-test('R11 02 保存失败：输入保留、就地显示「保存失败：… 当前生效值仍是 N」、顶部有提示', async () => {
+test('R11 02 保存失败：输入保留、就地显示「保存失败：… 当前生效值仍是 N」、不发通知', async () => {
   const h = await mount({
     saveSettings: () => ({ error: { code: 'write-failed', message: '磁盘满了', details: {} } }),
   })
@@ -597,7 +597,8 @@ test('R11 02 保存失败：输入保留、就地显示「保存失败：… 当
   assert.match(error, /保存失败：/, '就地错误必须以「保存失败：」开头')
   assert.match(error, /当前生效值仍是 20/, '必须告诉用户此刻真正生效的值')
   assert.equal(input.value, '9', '失败时保留用户输入，方便改完重试')
-  assert.match(h.store.get().error ?? '', /保存设置失败/, '顶部状态条也要有提示（D12）')
+  assert.equal(h.store.get().notices.filter((notice) => notice.level === 'error').length, 0,
+    'D11：设置页保存失败只留行内红字，不发通知')
 })
 
 test('R11 02 保存串行化：第二次保存等第一次回包，且只接受最新一次回包为权威（风险 3）', async () => {
@@ -959,7 +960,8 @@ test('R11 07 恢复默认失败：确认框保留并显示错误，生效值不�
     assert.match(h.$('[data-rss-reset-error]').textContent ?? '', /磁盘已满/, '确认框里要保留失败原因')
     assert.ok(h.$('[data-rss-reset-confirm]') !== null, '失败时确认框不关闭，用户可重试')
     assert.equal(h.store.get().settings.effective.cleanupAfterDays, 45, '失败不许改权威生效值')
-    assert.match(h.store.get().error ?? '', /恢复默认失败：.*磁盘已满/, '顶部错误条也要能看见失败')
+    assert.equal(h.store.get().notices.filter((notice) => notice.level === 'error').length, 0,
+      'D11：恢复默认失败只留确认框里的行内红字，不发通知')
     assert.equal(h.requests.filter((entry) => entry.endpoint === 'saveSettings').length, 1, '只尝试一次，不自动重试')
   } finally {
     h.cleanup()
@@ -1296,7 +1298,7 @@ test('R11 04 手动清理：0 条不弹框，直接回报「没有可清理的�
   }
 })
 
-test('R11 04 手动清理：预演失败走全局 error，不弹框', async () => {
+test('R11 04 手动清理：预演失败发 error 通知，不弹框', async () => {
   const h = await mount({
     items: cleanupItems(),
     settings: settingsWith(30),
@@ -1307,8 +1309,9 @@ test('R11 04 手动清理：预演失败走全局 error，不弹框', async () =
   try {
     await openSettings(h)
     h.$('[data-rss-cleanup-now]').click()
-    await h.waitFor(() => h.store.get().error !== undefined, { label: '预演失败的全局 error' })
-    assert.match(h.store.get().error ?? '', /模拟预演失败/, '失败必须走全局 error 通道')
+    await h.waitFor(() => (h.store.get().notices.at(-1)?.message ?? '').includes('模拟预演失败'),
+      { label: '预演失败的 error 通知' })
+    assert.equal(h.store.get().notices.at(-1)?.level, 'error', '预演失败必须发 error 级通知')
     assert.equal(h.$('[data-rss-cleanup-confirm]'), null, '预演失败绝不弹确认框')
     assert.equal(h.requests.filter((entry) => entry.endpoint === 'cleanup').length, 1, '失败后不重试')
     assert.equal(h.store.get().view, 'settings')

@@ -2556,7 +2556,7 @@ test('当前浏览文件夹：改名迁移范围，删除回到跨源列表', sk
   assert.deepEqual(h.store.visible().map((entry) => entry.id), ['a1', 'c1'], '跨源列表恢复')
 })
 
-test('文件夹管理失败可恢复：创建失败保留原数据，重试成功后清掉错误', skip, async () => {
+test('文件夹管理失败可恢复：创建失败保留原数据并发错误通知，重试成功后新目录出现', skip, async () => {
   let failCreate = true
   const h = await mountReader({
     items: [item({ id: 'a1', feedId: 'a' })],
@@ -2582,7 +2582,9 @@ test('文件夹管理失败可恢复：创建失败保留原数据，重试成�
   doc.querySelector('[data-rss-folder-create] button[type="submit"]').click()
   await h.settle()
 
-  assert.match(h.store.get().error ?? '', /文件夹已存在/, '失败必须可见')
+  const failed = h.store.get().notices.at(-1)
+  assert.equal(failed?.level, 'error', '失败必须发 error 通知')
+  assert.match(failed?.message ?? '', /文件夹已存在/, '失败必须可见')
   assert.ok(doc.querySelector('[data-rss-folder-manage="旧文件夹"]'), '失败不改变原有目录')
   assert.equal(doc.querySelector('[data-rss-folder-manage="重复名"]'), null)
 
@@ -2591,7 +2593,7 @@ test('文件夹管理失败可恢复：创建失败保留原数据，重试成�
   doc.querySelector('[data-rss-folder-create] button[type="submit"]').click()
   await h.settle()
   assert.ok(doc.querySelector('[data-rss-folder-manage="重复名"]'), '重试成功后新目录出现')
-  assert.equal(h.store.get().error, undefined, '成功刷新后错误条被清掉')
+  assert.equal(h.store.get().notices.at(-1)?.level, 'success', '重试成功走 success 通知（失败那条按统一时长自行消失）')
 })
 
 
@@ -2741,14 +2743,17 @@ test('标签写入失败：乐观关联回滚、错误可见，重试成功后�
   const doc = h.win.document
   doc.querySelector('[data-rss-tag-toggle="t1"]').click()
   await h.settle()
-  assert.match(h.store.get().error ?? '', /写标签失败/, '失败必须可见')
+  const tagFailure = h.store.get().notices.at(-1)
+  assert.equal(tagFailure?.level, 'error', '标签写入失败必须发 error 通知')
+  assert.match(tagFailure?.message ?? '', /写标签失败/, '失败必须可见')
   assert.deepEqual(h.store.get().items.find((entry) => entry.id === 'a1').tagIds, [], '失败回取服务端真值，不留乐观脏状态')
 
   fail = false
   doc.querySelector('[data-rss-tag-toggle="t1"]').click()
   await h.settle()
   assert.deepEqual(h.store.get().items.find((entry) => entry.id === 'a1').tagIds, ['t1'], '重试成功后关联落盘')
-  assert.equal(h.store.get().error, undefined, '成功路径清掉错误')
+  assert.equal(h.store.get().notices.filter((notice) => notice.level === 'error').length, 1,
+    '重试成功不再新增错误通知（旧失败通知按统一时长自行消失）')
 })
 
 
@@ -2894,7 +2899,7 @@ test('订阅发现：零候选与通道错误都有明确反馈（错误时不�
   doc.querySelector('[data-rss-discover]').click()
   await h.settle()
   assert.equal(doc.querySelector('[data-rss-discovery]'), null, '失败时不许留着上一次的候选（那会让人以为刚才那次没发生）')
-  assert.match(doc.querySelector('.dsh-rss-status--error').textContent, /页面抓取失败/, '通道失败要可见')
+  assert.match(doc.querySelector('[data-rss-notice-level="error"]')?.textContent ?? '', /页面抓取失败/, '通道失败要发错误通知')
 })
 
 /* ──────────────── R8a 03：候选来源徽标（真实 React + jsdom） ──────────────── */

@@ -12,6 +12,7 @@ import type { ExploreCatalogPage, ExploreRouteView } from '../shared.js'
 import { parsePathTemplate, prefillValues } from '../explore-template.js'
 // R15 06：hideNsfw 的默认值只有 rsshub-prefs.ts 一处（缺省 = 隐藏 NSFW）。
 import { effectiveHideNsfw } from '../rsshub-prefs.js'
+import type { NoticeLevel } from './notices.js'
 import type { ExploreState, ReaderState, ReaderStoreDeps } from './store.js'
 
 export interface ExploreActionHost {
@@ -29,6 +30,8 @@ export interface ExploreActionHost {
   saveRsshubHideNsfw: (hideNsfw: boolean) => Promise<{ ok: true } | { ok: false; message: string }>
   /** 隐藏一个站点（config.rsshub.hiddenNamespaces，R15 07）；写盘成功后才允许重取。 */
   hideNamespace: (namespace: string) => Promise<{ ok: true } | { ok: false; message: string }>
+  /** 统一通知队列（FR-03 04）：动作失败一律发 error 通知。 */
+  notify: (level: NoticeLevel, message: string) => void
 }
 
 /** 一次打开探索时的空状态：q / category / namespace 与表单都从零开始（D14，不持久化）。 */
@@ -85,7 +88,7 @@ function catalogPayloadOf(
 }
 
 export function createExploreActions(host: ExploreActionHost) {
-  const { get, set, rpc, addFeed, persistView, saveRsshubHideNsfw, hideNamespace } = host
+  const { get, set, rpc, addFeed, persistView, saveRsshubHideNsfw, hideNamespace, notify } = host
 
   /**
    * 第一页请求的代数。换筛选会立刻发起新请求，旧请求可能更晚回来 —— 不判代数就会把
@@ -198,7 +201,7 @@ export function createExploreActions(host: ExploreActionHost) {
     if (get().explore === undefined) return
     const result = await saveRsshubHideNsfw(hideNsfw)
     if (!result.ok) {
-      set({ error: '保存 NSFW 偏好失败：' + result.message })
+      notify('error', '保存 NSFW 偏好失败：' + result.message)
       return
     }
     await fetchFirstPage()
@@ -212,8 +215,8 @@ export function createExploreActions(host: ExploreActionHost) {
    */
   const hideExploreNamespace = async (namespace: string): Promise<void> => {
     if (get().explore === undefined) return
-    // 失败时**根上的组合动作**（store.ts 的 hideNamespace）已经把「隐藏站点失败：…」写进全局
-    // error，这里不重取、不改列表。判据只认它的返回值：将来若换回裸动作，这条注释就不再成立。
+    // 失败时**根上的组合动作**（store.ts 的 hideNamespace）已经把「隐藏站点失败：…」发成错误通知，
+    // 这里不重取、不改列表。判据只认它的返回值：将来若换回裸动作，这条注释就不再成立。
     if (!(await hideNamespace(namespace)).ok) return
     await fetchFirstPage()
   }
@@ -347,14 +350,15 @@ export function createExploreActions(host: ExploreActionHost) {
       const current = get().explore
       if (!sameRouteSelected(current)) return
       set({ explore: { ...current, building: false } })
-      // 与既有动作同一条错误通道：顶部错误条可见原因，不另造一套探索专用错误位。
-      set({ error: failure instanceof Error ? failure.message : String(failure) })
+      // 与既有动作同一条错误通道：顶部通知可见原因，不另造一套探索专用错误位。
+      notify('error', failure instanceof Error ? failure.message : String(failure))
     }
   }
 
   /**
    * 连续订阅（D6）：只调现有 addFeed，成功后不关视图、不清表单，只给回执。
-   * 失败原因由 addFeed 写进既有 error 通道（订阅校验失败时它也会带回可读 reason）。
+   * addFeed 自己已经把通道异常发成错误通知；这里只把「校验不过」的 reason 再发一条，
+   * 保证探索页看见的是同一句可读原因（失败时不写回执）。
    */
   const addExploreSubscription = async (): Promise<void> => {
     const explore = get().explore
@@ -366,7 +370,8 @@ export function createExploreActions(host: ExploreActionHost) {
     // 用户可能在请求在飞时关掉探索：这时不许把一份新的 explore 状态写回来。
     if (current === undefined) return
     if (!result.ok) {
-      set({ explore: { ...current, adding: false }, error: result.message })
+      set({ explore: { ...current, adding: false } })
+      notify('error', result.message)
       return
     }
     set({

@@ -14,7 +14,7 @@ export interface OpmlActionHost {
   saveFile: ReaderStoreDeps['saveFile']
   /** 导入完重取当前页（宿主侧已写入订阅，本地必须跟上）。 */
   reload: () => Promise<void>
-  /** 统一通知队列（FR-03 02）：导出成功不再写 `state.notice`。 */
+  /** 统一通知队列（FR-03 02）：导出成功与导出/导入失败都走这里。 */
   notify: (level: NoticeLevel, message: string) => void
 }
 
@@ -28,7 +28,7 @@ export function createOpmlActions(host: OpmlActionHost) {
       saveFile(name, result.opml, 'text/x-opml;charset=utf-8')
       notify('success', '已导出 ' + result.feedCount + ' 个订阅（' + name + '）')
     } catch (failure) {
-      set({ error: failure instanceof Error ? failure.message : String(failure) })
+      notify('error', failure instanceof Error ? failure.message : String(failure))
     }
   }
 
@@ -40,7 +40,8 @@ export function createOpmlActions(host: OpmlActionHost) {
       set({ importReport: report, feedsBusy: false })
       await reload()
     } catch (failure) {
-      set({ feedsBusy: false, error: failure instanceof Error ? failure.message : String(failure) })
+      set({ feedsBusy: false })
+      notify('error', failure instanceof Error ? failure.message : String(failure))
     }
   }
 

@@ -55,7 +55,7 @@ type RowMode = 'integer' | 'minutes'
 export interface SettingsViewProps {
   /** 最近一次成功取到的快照；undefined = 还在取 / 取失败。 */
   settings: SettingsSnapshot | undefined
-  /** 取数失败的一句话（与全局 error 分开，页面自己说明为什么空着）。 */
+  /** 取数失败的一句话（与全局通知分开，页面自己说明为什么空着）。 */
   error: string | undefined
   /** RSSHub 实例池快照（R15 01）：住在 config.json，与 settings 快照分开取。 */
   rsshub: RsshubSettingsSnapshot | undefined
@@ -102,7 +102,7 @@ export interface SettingsViewProps {
   onExplore: () => void
   /**
    * 清理预演（D27.1）：只取「如果现在执行会删多少」，不删任何条目。
-   * 返回 undefined = 失败（全局 error 已由 store 设置），设置页不弹确认框。
+   * 返回 undefined = 失败（错误通知已由 store 发出），设置页不弹确认框。
    */
   onCleanupPreview: () => Promise<CleanupResult | undefined>
   /** 清理执行：既有 store.cleanup()（第二次请求不带 dryRun，成功后重载 overview）。 */
@@ -624,7 +624,7 @@ export function SettingsView(props: SettingsViewProps): ReactNode {
     setCleanupBusy(true)
     try {
       const preview = await onCleanupPreview()
-      // undefined = 预演失败：全局 error 已由 store 设置，绝不弹框。
+      // undefined = 预演失败：错误通知已由 store 发出，绝不弹框。
       if (preview === undefined) return
       // 0 条时 store 已经把「没有可清理的条目」放进全局 notice；这里同样不弹框。
       if (preview.deleted === 0) return

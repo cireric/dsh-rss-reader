@@ -649,5 +649,6 @@ test('退订当前选中的源：重取不带已删的 feedId（真机 2026-11-2
     '退订后不许再按已删的源范围取页 —— 宿主会回 not-found，用户看到的是「退订报错」')
   assert.equal(store.get().navSelection.kind, 'virtual', '当前范围被删 ⇒ 回落虚拟视图')
   assert.equal(store.get().navCursor.kind, 'filter', '光标也不许停在一个已不存在的源上')
-  assert.equal(store.get().error, undefined, '退订成功不该留错误')
+  assert.equal(store.get().notices.filter((notice) => notice.level === 'error').length, 0, '退订成功不该留错误')
+  assert.equal(store.get().loadError, undefined, '退订成功不动取数失败通道')
 })

@@ -172,13 +172,12 @@ export interface ReaderState {
   filter: Filter
   selectedId: string | undefined
   loading: boolean
-  error: string | undefined
   /**
    * 列表 / 搜索**取数失败**的一句话（FR-03 03 / ADR-0012）：页面内容来源失效时写在这里，
    * 由主栏常驻红条就地说明「这页为什么空着 / 为什么还是旧内容」。
    *
-   * 生命周期与 `error` 刻意不同：不自动消失、不进通知队列，只在**同类取数下一次成功**时清空；
-   * 动作成功不许清它（旧 `error` 被「下一次成功动作」清掉的那条耦合，只在这里切断）。
+   * 生命周期与动作失败通知刻意不同：不自动消失、不进通知队列，只在**同类取数下一次成功**时清空；
+   * 动作成功不许清它（历史教训：旧 `error` 被「下一次成功动作」清掉的那条耦合，只在这里切断）。
    */
   loadError: string | undefined
   /** 刚被「全部标记已读」的条目，供短时撤销 */
@@ -228,7 +227,7 @@ export interface ReaderState {
    * 与 `view === 'settings'` 分开：关掉页面再打开时沿用上一份，避免先闪一屏空值。
    */
   settings: SettingsSnapshot | undefined
-  /** 设置页取数失败的一句话（与全局 error 分开：设置页自己要能说明为什么空着）。 */
+  /** 设置页取数失败的一句话（与全局通知分开：设置页自己要能说明为什么空着）。 */
   settingsError: string | undefined
   /**
    * RSSHub 实例池快照（R15 01）：设置页的池子列表与探索入口的可见性共用这一份。
@@ -488,7 +487,7 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
   const deps: ReaderStoreDeps = { ...browserDeps, ...overrides }
   let state: ReaderState = {
     items: [], feeds: [], folders: [], tags: [], unread: 0, unreadSplit: undefined, filter: 'all',
-    selectedId: undefined, loading: true, error: undefined, loadError: undefined, undo: undefined,
+    selectedId: undefined, loading: true, loadError: undefined, undo: undefined,
     view: 'list', layout: 'list', markAllRange: 'all', displayWindow: 'all', accountWindow: 'all', showUnread: DEFAULT_VIEW_PREFERENCES.showUnread, onlyRunnable: DEFAULT_VIEW_PREFERENCES.onlyRunnable, settings: undefined, settingsError: undefined, rsshubSettings: undefined, rsshubSettingsError: undefined, settingsWarningDismissed: false, explore: undefined, sourcePack: undefined, article: undefined, translations: new Map(), translationMode: 'original', translationInfo: undefined, translateConfirm: undefined, translateTarget: DEFAULT_TARGET_LANGUAGE, translatePending: undefined, notices: [], noticeDurationMs: DEFAULT_VIEW_PREFERENCES.noticeDurationMs, feedRefreshBusy: {}, feedRefreshResult: undefined, feedRefreshNextAt: {},
     importReport: undefined, discovery: undefined, feedsBusy: false,
     navSelection: { kind: 'virtual' }, perFeedUnread: {}, navVisible: true,
@@ -749,10 +748,10 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
     const preferences = viewPreferencesNow()
     viewWriteChain = viewWriteChain
       .then(() => deps.rpc('saveViewPreferences', { preferences }))
-      // 写盘失败要有可见后果（AGENTS.md 禁空 catch）：进 error 让面板说出来。
+      // 写盘失败要有可见后果（AGENTS.md 禁空 catch）：走统一错误通知说出来（FR-03 04）。
       // 界面状态不回滚 —— 它与「能不能记住」是两件事，把左栏再翻回去只会让用户更困惑。
       .then(() => {}, (failure: unknown) => {
-        set({ error: failure instanceof Error ? failure.message : String(failure) })
+        notify('error', failure instanceof Error ? failure.message : String(failure))
       })
   }
 
@@ -1074,7 +1073,7 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
     const result = await settingsActions.hideRsshubNamespace(namespace)
     if (!result.ok) {
       // 两个入口（探索行 / 候选行）共用这一条失败通道：写盘失败必须可见，不能静默。
-      set({ error: '隐藏站点失败：' + result.message })
+      notify('error', '隐藏站点失败：' + result.message)
       return result
     }
     feedActions.dropDiscoveryNamespace(namespace)
@@ -1083,9 +1082,9 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
 
   const exploreActions = createExploreActions({
     get, set, rpc: deps.rpc, addFeed: feedActions.addFeed,
-    persistView,
+    persistView, notify,
     saveRsshubHideNsfw: settingsActions.saveRsshubHideNsfw,
-    // 探索行也必须走**根上的组合动作**：只有它把写盘失败画成 `state.error`（`settingsActions.
+    // 探索行也必须走**根上的组合动作**：只有它把写盘失败发成错误通知（`settingsActions.
     // hideRsshubNamespace` 自己只记一行日志）。这里曾经传的是裸动作，于是探索页隐藏站点失败时
     // 界面一片安静 —— 用户以为「点了没反应」，与「失败必须可见」相反（2026-11-28 评审 F2）。
     // 组合动作顺带剪候选清单，对探索入口无害：隐藏了就该从候选里消失，语义一致。

@@ -287,9 +287,9 @@ function overviewFixture(extra = {}) {
  * 用同一个开关会让「续页成功却因为 overview 没重取而没清」之类的错误实现也通过。
  * viewPreferences / duplicateHints / saveViewPreferences 是 load 顺路会碰到的端点，给最小回包。
  */
-function openDataStore({ overview = 'ok', loadMore = 'ok', search = 'ok' } = {}) {
+function openDataStore({ overview = 'ok', loadMore = 'ok', search = 'ok', removeFeed = 'ok' } = {}) {
   const clock = fakeClock()
-  const modes = { overview, loadMore, search }
+  const modes = { overview, loadMore, search, removeFeed }
   const calls = []
   const store = exports.createReaderStore({
     rpc: async (endpoint, payload) => {
@@ -311,6 +311,10 @@ function openDataStore({ overview = 'ok', loadMore = 'ok', search = 'ok' } = {})
       }
       if (endpoint === 'createTag') return { tag: { id: 't1', name: String(payload.name) } }
       if (endpoint === 'createFolder') return { folders: [{ name: String(payload.name).trim(), feedIds: [] }] }
+      if (endpoint === 'removeFeed') {
+        if (modes.removeFeed === 'fail') throw bundleError('退订失败：通道断了')
+        return { removed: 1, items: 0 }
+      }
       throw new Error('未预期的端点：' + endpoint)
     },
     now: clock.now,
@@ -326,7 +330,7 @@ test('N7 overview 首屏取数失败写 loadError：常驻、不弹通知，下�
   await store.load('overview')
 
   assert.equal(store.get().loadError, '列表加载失败', '取数失败必须写 loadError')
-  assert.equal(store.get().error, undefined, '取数失败不再占用旧 error 通道（那是动作失败的）')
+  assert.equal('error' in store.get(), false, '旧 error 字段已删除（动作失败改走通知）')
   assert.equal(store.get().notices.length, 0, 'N7：取数失败不许进通知队列')
   assert.equal(store.get().loading, false, '失败后必须结束加载态，不能一直转圈')
 
@@ -343,7 +347,7 @@ test('N7 overview 续页取数失败写 loadError：不进通知队列，续页�
   modes.loadMore = 'fail'
   await store.loadMore()
   assert.equal(store.get().loadError, '续页加载失败', '续页失败同样写 loadError')
-  assert.equal(store.get().error, undefined, '续页失败不占用旧 error 通道')
+  assert.equal('error' in store.get(), false, '旧 error 字段已删除（动作失败改走通知）')
   assert.equal(store.get().notices.length, 0, 'N7：续页取数失败不许进通知队列')
   assert.equal(store.get().loadingMore, false, '失败后必须收掉「加载更多」的忙碌态')
 
@@ -359,7 +363,7 @@ test('N7 搜索取数失败写 loadError：不进通知队列，搜索成功清�
   store.submitSearch({ text: '支付' })
   await flush()
   assert.equal(store.get().loadError, '搜索加载失败', '搜索失败写 loadError')
-  assert.equal(store.get().error, undefined, '搜索失败不占用旧 error 通道')
+  assert.equal('error' in store.get(), false, '旧 error 字段已删除（动作失败改走通知）')
   assert.equal(store.get().notices.length, 0, 'N7：搜索取数失败不许进通知队列')
   assert.equal(store.get().loading, false, '失败后必须结束搜索的加载态')
 
@@ -395,4 +399,28 @@ test('N7 无关动作成功（创建文件夹，连带一次成功重取）也�
   assert.equal(store.get().loadError, '列表加载失败', '动作成功（含动作尾巴上的重取）不得清 loadError')
   assert.equal(store.get().notices.length, 1, '动作成功仍走通知队列')
   assert.equal(store.get().notices[0].level, 'success')
+})
+
+/* ── FR-03 04：动作失败发 error 通知，取数失败与通知互不串台 ───────────────────── */
+
+test('N8 动作失败（退订失败）→ error 通知，loadError 保持不变', async () => {
+  const { store, modes } = openDataStore({ overview: 'fail', removeFeed: 'fail' })
+  await store.load('overview')
+  assert.equal(store.get().loadError, '列表加载失败', '前置：页面上已有一条取数失败说明')
+  const before = store.get().loadError
+
+  await store.removeFeed('https://a.example/feed')
+
+  assert.equal(store.get().notices.length, 1, '动作失败必须入通知队列')
+  assert.equal(store.get().notices[0].level, 'error', '动作失败必须是 error 级（不是 info/success）')
+  assert.equal(store.get().notices[0].message, '退订失败：通道断了', '文案原样搬运（D9）')
+  assert.equal(store.get().loadError, before, '动作失败不得改写 loadError —— 两级通道互不污染')
+  assert.equal('error' in store.get(), false, '旧 error 字段已删除（机器判据见 typecheck）')
+
+  // 成功的动作尾巴同样不得清 loadError（与 N7 的「无关动作成功」同一条规则）：
+  // 动作结果只进通知队列，不碰取数失败通道。
+  modes.removeFeed = 'ok'
+  await store.removeFeed('https://a.example/feed')
+  assert.equal(store.get().notices.at(-1).level, 'success', '退订成功照旧进 success 通知')
+  assert.equal(store.get().loadError, before, '动作成功同样不得清 loadError')
 })

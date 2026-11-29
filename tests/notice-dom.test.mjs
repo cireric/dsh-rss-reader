@@ -1,5 +1,5 @@
 /**
- * FR-03 01：通知浮层的 DOM 层验收（N1 / N4–N6 / N13–N16）。
+ * FR-03 01：通知浮层的 DOM 层验收（N1 / N4–N6 / N13–N16）；FR-03 04 追加 N9。
  *
  * 为什么必须用真实 React + jsdom：本票一半的承诺是接线 —— pointerenter / focusin 暂停、
  * × 只关一条、消失时焦点归还面板根、设置页改完立即生效。假 React 夹具忽略依赖数组、
@@ -117,7 +117,7 @@ function fakeClock() {
  * 起一个 DOM 环境 + 渲染真实 Reader。只保留本票需要的桩：
  * overview / settings / 视图记忆 / 标读（j 只选中，不标读，但 A 的确认框不写库）。
  */
-async function mount({ items = [], prefs = { value: undefined, writes: [] }, settings } = {}) {
+async function mount({ items = [], prefs = { value: undefined, writes: [] }, settings, saveSettingsError } = {}) {
   const { JSDOM } = STACK
   const globalSnapshot = {}
   for (const key of ['window', 'document', 'HTMLElement', 'Element', 'Node', 'KeyboardEvent', 'PointerEvent', 'MouseEvent', 'ResizeObserver', 'fetch']) {
@@ -162,6 +162,10 @@ async function mount({ items = [], prefs = { value: undefined, writes: [] }, set
     const body = JSON.parse(init.body)
     requests.push({ endpoint: body.endpoint, payload: body.payload })
     if (body.endpoint === 'settings') return ok({ settings: settingsState })
+    if (body.endpoint === 'saveSettings') {
+      if (saveSettingsError !== undefined) return failEnvelope(saveSettingsError)
+      return ok({ settings: settingsState })
+    }
     if (body.endpoint === 'rsshubSettings') return ok({ rsshub: rsshubState })
     // N12 用一条真实动作产生的通知进入订阅管理页：renameFolder 成功回包只带目录，随后由动作自己 reload。
     if (body.endpoint === 'renameFolder') return ok({ folders: [] })
@@ -498,6 +502,37 @@ test('N16 通知消失时焦点归还面板根，随后 j / A 仍生效', skip, 
     h.press('A')
     await h.settle()
     assert.ok(h.$('[data-rss-markall-confirm]') !== null, '之后按 A 仍能打开标读确认框')
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('N9 DOM 设置页保存失败：只有行内红字，不出现任何通知', skip, async () => {
+  const h = await mount({
+    items: [{ id: 'a1', feedId: 'f1', title: 'A' }],
+    saveSettingsError: { code: 'write-failed', message: '磁盘满了', details: {} },
+  })
+  try {
+    // 挂载自己会走一次 load('refresh')，FR-03 02 起会入队一条信息通知；清掉并等离场副本摘掉，
+    // 这样「[data-rss-notice] 计数 0」说的是保存这次动作。
+    h.store.clearNotices()
+    await h.waitFor(() => h.$$('[data-rss-notice]').length === 0, { label: '挂载通知离场' })
+
+    await openSettings(h)
+    const input = h.$('[data-rss-setting-input="refreshFeedsPerRound"]')
+    assert.ok(input !== null, '前置：设置页有可编辑的数值行')
+    input.focus()
+    setControlValue(h.win, input, '9')
+    input.blur()
+    await h.waitFor(() => h.$('[data-rss-setting-error="refreshFeedsPerRound"]') !== null,
+      { label: '保存失败的就地红字' })
+
+    const inline = h.$('[data-rss-setting-error="refreshFeedsPerRound"]').textContent
+    assert.match(inline, /保存失败：/, 'N9：就地红字必须说明保存失败')
+    assert.match(inline, /当前生效值仍是 20/, 'N9：就地红字仍带「当前生效值」')
+    assert.equal(h.store.get().notices.length, 0, 'N9：设置页保存失败不发通知（D11 一次失败一处说）')
+    assert.equal(h.$$('[data-rss-notice]').length, 0, 'N9：[data-rss-notice] 计数必须为 0')
+    assert.equal(h.$('[data-rss-load-error]'), null, 'N9：保存失败也不是取数失败，不写常驻 loadError')
   } finally {
     h.cleanup()
   }

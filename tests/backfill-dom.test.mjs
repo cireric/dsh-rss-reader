@@ -427,7 +427,8 @@ test('R9 03 回溯非法输入：非 http(s) 地址与篇数不在 1–50 都是
     assert.match(status.textContent, entry.reason, '原因要能看出是地址还是篇数的问题：' + status.textContent)
   }
   assert.equal(h.requests.filter((entry) => entry.endpoint === 'backfillHistory').length, 0, '客户端先拦：一次请求都不许发')
-  assert.equal(h.store.get().error, undefined, '客户端入参校验不写全局 error（就地说明即可）')
+  assert.equal(h.store.get().notices.filter((notice) => notice.level === 'error').length, 0,
+    '客户端入参校验不发错误通知（就地说明即可）')
   h.cleanup()
 })
 
@@ -494,7 +495,7 @@ test('R9 03 回溯运行中：本行回溯 / ↑ / ↓ / 移动到 / 退订全�
   h.cleanup()
 })
 
-test('R9 03 回溯失败态：宿主拒绝时行内显示可读原因、全局 error 同步写下，不显示伪造报告', skip, async () => {
+test('R9 03 回溯失败态：宿主拒绝时只在行内显示可读原因，不发通知、不显示伪造报告', skip, async () => {
   const h = await mount({
     backfill: () => ({ error: { code: 'bad-request', message: '样本不足，无法判断文章链接形态（至少需要 3 条已有条目）', details: {} } }),
   })
@@ -510,7 +511,8 @@ test('R9 03 回溯失败态：宿主拒绝时行内显示可读原因、全局 e
   assert.ok(result !== null, '失败也要把原因留在行内')
   assert.match(result.textContent, /样本不足/, '行内原因要是宿主给的人类可读文本')
   assert.equal(result.querySelector('[data-rss-backfill-summary]'), null, '失败时不许显示半份报告')
-  assert.match(h.store.get().error, /样本不足/, '同一原因必须写进全局 error（本文件既有 catch 纪律）')
+  assert.equal(h.store.get().notices.filter((notice) => notice.level === 'error').length, 0,
+    'D11：回溯已有行内错误位，失败只留行内，不再发通知')
   assert.equal(h.requests.filter((entry) => entry.endpoint === 'backfillHistory').length, 1, '失败也不重试')
   h.cleanup()
 })

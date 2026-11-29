@@ -107,7 +107,7 @@ test('moveFeedOrder：在途忽略重复调用，只发一次请求', async () =
   assert.equal(reorderCalls(channel).length, 1)
 })
 
-test('moveFeedOrder：宿主拒绝时写 error、顺序保持宿主快照', async () => {
+test('moveFeedOrder：宿主拒绝时发 error 通知、顺序保持宿主快照', async () => {
   const { store, channel } = harness({
     script: [{ when: ({ endpoint }) => endpoint === 'reorderFeeds', message: 'storage: 写不进去' }],
   })
@@ -115,8 +115,10 @@ test('moveFeedOrder：宿主拒绝时写 error、顺序保持宿主快照', asyn
 
   await store.moveFeedOrder('b', -1)
   // 跨 realm 的 Error 不是沙箱 realm 的 Error 实例（docs/pitfalls.md 2.12），所以按消息判可见性；
-  // 仓库既有用法同形（client-bundle.test.mjs 的 String(store.get().error).includes(...)）。
-  assert.match(String(store.get().error), /storage: 写不进去/, '失败必须可见（不能静默 no-op）')
+  // FR-03 04 起动作失败只在通知队列里可见。
+  const failure = store.get().notices.at(-1)
+  assert.equal(failure?.level, 'error', '失败必须是 error 级通知')
+  assert.match(failure?.message ?? '', /storage: 写不进去/, '失败必须可见（不能静默 no-op）')
   assert.deepEqual(feedIds(store), ['a', 'b', 'c'], '失败后顺序保持宿主那一份')
   assert.equal(overviewCalls(channel), 1, '失败不应再拉一次 overview 掩盖现场')
 })

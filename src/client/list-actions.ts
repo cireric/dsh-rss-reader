@@ -330,7 +330,7 @@ export function createListActions(host: ListActionHost) {
     callRpc: rpc,
     windowRequest,
     applyAccount,
-    fail: (failure) => { set({ error: failure instanceof Error ? failure.message : String(failure) }) },
+    fail: (failure) => { notify('error', failure instanceof Error ? failure.message : String(failure)) },
   })
 
   const markRead = async (itemId: string): Promise<void> => {
@@ -668,9 +668,8 @@ export function createListActions(host: ListActionHost) {
       // 沿用旧游标会让下一页从旧快照的边界开始，追加出一段不连续的历史。
       nextCursor: overview.nextCursor,
       loading: false,
-      error: undefined,
       // 同一份列表快照重新取到了 ⇒ 「页面为什么空着」的解释不再成立（FR-03 03）。
-      // 但**动作尾巴上的重取**不算：旧 error 照旧被这次成功清掉（行为不变），loadError 必须留着，
+      // 但**动作尾巴上的重取**不算：动作已没有全局错误可清（FR-03 04 删除旧字段），loadError 必须留着，
       // 直到用户自己发起的那类取数成功（首屏 / 刷新 / 切范围）。这条就是与旧 error 切开的耦合。
       ...(clearLoadError ? { loadError: undefined } : {}),
       selectedId: stillThere ? selected : undefined,
@@ -875,8 +874,8 @@ export function createListActions(host: ListActionHost) {
         if (failure instanceof RpcError && failure.code === 'not-found') {
           set({ feedRefreshResult: { feedId: refreshFeedId, ok: false, message: failure.rawMessage } })
         } else {
-          // 通道异常仍走全局 error；不伪造一个「刷新失败」的行内结果。
-          set({ error: failure instanceof Error ? failure.message : String(failure) })
+          // 通道异常走错误通知（FR-03 04）；不伪造一个「刷新失败」的行内结果。
+          notify('error', failure instanceof Error ? failure.message : String(failure))
         }
         return
       }
@@ -884,7 +883,7 @@ export function createListActions(host: ListActionHost) {
       set({
         ...(search.inFlight() === true ? {} : { loading: false }),
         // 取数失败是页面状态（FR-03 03 / ADR-0012）：写常驻 loadError，不弹通知。
-        // 旧 error 仍是动作失败通道 —— 这里刻意不再写它。
+        // 动作失败走通知（FR-03 04）—— 这里刻意不碰那条通道。
         loadError: failure instanceof Error ? failure.message : String(failure),
       })
     }
@@ -956,10 +955,10 @@ export function createListActions(host: ListActionHost) {
       // 用发请求前的 items 覆盖会把那些本地动作抹掉。
       set({ items: [...get().items, ...overview.items], nextCursor: overview.nextCursor })
       applyAccount(overview, request.window)
-      set({ loadingMore: false, error: undefined, loadError: undefined })
+      set({ loadingMore: false, loadError: undefined })
     } catch (failure) {
       if (version !== currentListVersion()) return
-      // 续页失败与首屏同属「列表取数失败」：写常驻 loadError（旧 error 只留动作失败）。
+      // 续页失败与首屏同属「列表取数失败」：写常驻 loadError，不弹通知（动作失败才走通知）。
       set({ loadingMore: false, loadError: failure instanceof Error ? failure.message : String(failure) })
     }
   }
@@ -1080,7 +1079,7 @@ export function createListActions(host: ListActionHost) {
    * 预演之后数据没变，重载只会制造一次无意义的取数；确认框也由设置页决定，不在这里弹。
    *
    * 0 条时就地把「没有可清理的条目」交给通知队列（info）：这是**用户动作的结果**，与后续
-   * 是否执行无关。失败走全局 error 并返回 undefined —— 调用方只按计数决定弹不弹框。
+   * 是否执行无关。失败发错误通知并返回 undefined —— 调用方只按计数决定弹不弹框。
    */
   const cleanupPreview = async (): Promise<CleanupResult | undefined> => {
     try {
@@ -1090,7 +1089,7 @@ export function createListActions(host: ListActionHost) {
       }
       return result
     } catch (failure) {
-      set({ error: failure instanceof Error ? failure.message : String(failure) })
+      notify('error', failure instanceof Error ? failure.message : String(failure))
       return undefined
     }
   }
@@ -1116,7 +1115,7 @@ export function createListActions(host: ListActionHost) {
       }
       await load('overview')
     } catch (failure) {
-      set({ error: failure instanceof Error ? failure.message : String(failure) })
+      notify('error', failure instanceof Error ? failure.message : String(failure))
     }
   }
 
