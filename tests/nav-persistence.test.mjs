@@ -66,20 +66,20 @@ function fakeTimers() {
 
 /* ============================ ① 纯函数层：形状归一化 ============================ */
 
-test('sanitizeViewPreferences：形状合法时原样通过，且只留协议里的八个字段（两个位置字段可缺省）', () => {
+test('sanitizeViewPreferences：形状合法时原样通过，且只留协议里的九个字段（两个位置字段可缺省）', () => {
   const value = sanitizeViewPreferences({ navSelection: { kind: 'feed', feedId: 'A' }, filter: 'unread', navVisible: false })
-  assert.deepEqual(value, { navSelection: { kind: 'feed', feedId: 'A' }, filter: 'unread', navVisible: false, showUnread: true, onlyRunnable: false, translateTarget: 'zh-CN', reading: DEFAULT_READING_PREFERENCES })
+  assert.deepEqual(value, { navSelection: { kind: 'feed', feedId: 'A' }, filter: 'unread', navVisible: false, showUnread: true, onlyRunnable: false, translateTarget: 'zh-CN', reading: DEFAULT_READING_PREFERENCES, noticeDurationMs: 10_000 })
   // M5 之前的配置里没有 reading 键：必须补默认值，而不是把它当成「整份记忆不可信」
   assert.deepEqual(value.reading, DEFAULT_READING_PREFERENCES, '旧配置缺 reading 时补默认排版')
   // 未知键必须被丢掉：它会被原样写回存储，攒够一版就成历史包袱
   const extra = sanitizeViewPreferences({ navSelection: { kind: 'virtual' }, filter: 'all', navVisible: true, legacyJunk: 1 })
-  assert.deepEqual(Object.keys(extra).sort(), ['filter', 'navSelection', 'navVisible', 'onlyRunnable', 'reading', 'showUnread', 'translateTarget'])
+  assert.deepEqual(Object.keys(extra).sort(), ['filter', 'navSelection', 'navVisible', 'noticeDurationMs', 'onlyRunnable', 'reading', 'showUnread', 'translateTarget'])
   // R2：阅读位置是「可选的两项」—— 有就原样通过，整份协议的键域不能多也不能少
   const positioned = sanitizeViewPreferences({
     navSelection: { kind: 'virtual' }, filter: 'all', navVisible: true,
     lastItemId: 'a2', lastListScrollTop: 640,
   })
-  assert.deepEqual(Object.keys(positioned).sort(), ['filter', 'lastItemId', 'lastListScrollTop', 'navSelection', 'navVisible', 'onlyRunnable', 'reading', 'showUnread', 'translateTarget'])
+  assert.deepEqual(Object.keys(positioned).sort(), ['filter', 'lastItemId', 'lastListScrollTop', 'navSelection', 'navVisible', 'noticeDurationMs', 'onlyRunnable', 'reading', 'showUnread', 'translateTarget'])
   // 默认常量本身必须是合法形状（它同时是域里的 initial）
   assert.deepEqual(sanitizeViewPreferences(DEFAULT_VIEW_PREFERENCES), DEFAULT_VIEW_PREFERENCES)
 })
@@ -155,7 +155,7 @@ test('sanitizeViewPreferences：认不出的形状一律回落默认，绝不编
   }
   // 逐字段独立回落：filter 坏了不该把 navSelection 一起带走（否则一次坏值会抹掉更多记忆）
   const partial = sanitizeViewPreferences({ navSelection: { kind: 'feed', feedId: 'A' }, filter: 'bogus', navVisible: false })
-  assert.deepEqual(partial, { navSelection: { kind: 'feed', feedId: 'A' }, filter: 'all', navVisible: false, showUnread: true, onlyRunnable: false, translateTarget: 'zh-CN', reading: DEFAULT_READING_PREFERENCES })
+  assert.deepEqual(partial, { navSelection: { kind: 'feed', feedId: 'A' }, filter: 'all', navVisible: false, showUnread: true, onlyRunnable: false, translateTarget: 'zh-CN', reading: DEFAULT_READING_PREFERENCES, noticeDurationMs: 10_000 })
 })
 
 test('sanitizeViewPreferences：正文排版逐字段归一，档位外的值一律回落默认', () => {
@@ -250,6 +250,26 @@ test('sanitizeViewPreferences：showUnread 只判布尔，"false" / 1 / null 一
   assert.equal(kept.lastListScrollTop, 420)
 })
 
+test('sanitizeViewPreferences：noticeDurationMs 只认 1000–60000 的有限整数，坏值只回落它自己', () => {
+  // FR-03 01 / D6：通知时长是视图偏好。判据只认有限整数（1000 / 60000 是边界），
+  // 其余一律回落默认 10000；不做夹取 —— 把 60001 悄悄写成 60000 是编造用户没选过的值。
+  assert.equal(sanitizeViewPreferences({ noticeDurationMs: 1_000 }).noticeDurationMs, 1_000, '下界 1000ms 合法')
+  assert.equal(sanitizeViewPreferences({ noticeDurationMs: 60_000 }).noticeDurationMs, 60_000, '上界 60000ms 合法')
+  assert.equal(sanitizeViewPreferences({ noticeDurationMs: 1_500 }).noticeDurationMs, 1_500, '区间内整数原样保留')
+
+  for (const raw of [999, 60_001, 1_000.5, NaN, Infinity, '10000', null, undefined, true]) {
+    const value = sanitizeViewPreferences({
+      navSelection: { kind: 'feed', feedId: 'A' }, filter: 'unread', navVisible: false,
+      noticeDurationMs: raw,
+    })
+    assert.equal(value.noticeDurationMs, 10_000, '坏值必须回落默认：' + String(raw))
+    assert.equal(value.filter, 'unread', '坏通知时长不许带走 filter：' + String(raw))
+    assert.equal(value.navSelection.feedId, 'A', '坏通知时长不许带走导航：' + String(raw))
+  }
+
+  assert.equal(DEFAULT_VIEW_PREFERENCES.noticeDurationMs, 10_000, '默认 10 秒是 spec D6 的拍板值')
+})
+
 test('图片折叠偏好走端点往返：存下 false 读回 false，存回 true 读回 true', async () => {
   // R6 02 / spec 验收 12 的**偏好层**那一半（Seam 4）。
   // ⚠️ 验收 12 的「设回展开后直接渲染」需要 UI 开关与折叠渲染，那是 03 的票 ——
@@ -278,7 +298,7 @@ test('显示未读计数走端点往返：存下 false 读回 false，坏值一�
   store.feeds.set('A', { url: 'A', title: 'A' })
   const base = {
     navSelection: { kind: 'virtual' }, filter: 'all', navVisible: true,
-    reading: DEFAULT_READING_PREFERENCES,
+    reading: DEFAULT_READING_PREFERENCES, noticeDurationMs: 10_000,
   }
 
   const saved = await callEndpoint(store, 'saveViewPreferences', {
@@ -381,7 +401,7 @@ test('真实 createStore：读侧校验坏值、写侧归一后才落库（生�
   // 写侧：未知源先归一再落库 —— 认不出的原值绝不许进媒介
   return store.saveViewPreferences({ navSelection: { kind: 'feed', feedId: 'gone' }, filter: 'unread', navVisible: false })
     .then((saved) => {
-      assert.deepEqual(saved, { navSelection: { kind: 'virtual' }, filter: 'unread', navVisible: false, showUnread: true, onlyRunnable: false, translateTarget: 'zh-CN', reading: DEFAULT_READING_PREFERENCES })
+      assert.deepEqual(saved, { navSelection: { kind: 'virtual' }, filter: 'unread', navVisible: false, showUnread: true, onlyRunnable: false, translateTarget: 'zh-CN', reading: DEFAULT_READING_PREFERENCES, noticeDurationMs: 10_000 })
       assert.deepEqual(readGlobal(), saved, '落库的必须是归一后的值')
       assert.deepEqual(store.viewPreferences(), saved, '读回来一致')
 
@@ -391,7 +411,7 @@ test('真实 createStore：读侧校验坏值、写侧归一后才落库（生�
 
       // 在订的源必须保住（回落不能把正常记忆也吃掉）
       writeGlobal({ navSelection: { kind: 'feed', feedId: 'A' }, filter: 'starred', navVisible: false })
-      assert.deepEqual(store.viewPreferences(), { navSelection: { kind: 'feed', feedId: 'A' }, filter: 'starred', navVisible: false, showUnread: true, onlyRunnable: false, translateTarget: 'zh-CN', reading: DEFAULT_READING_PREFERENCES })
+      assert.deepEqual(store.viewPreferences(), { navSelection: { kind: 'feed', feedId: 'A' }, filter: 'starred', navVisible: false, showUnread: true, onlyRunnable: false, translateTarget: 'zh-CN', reading: DEFAULT_READING_PREFERENCES, noticeDurationMs: 10_000 })
     })
 })
 
@@ -419,7 +439,7 @@ test('真实 createSqliteStore：读侧校验坏值、写侧归一后才落库�
 
     // 写侧：未知源先归一再落库 —— 认不出的原值绝不许进文件
     const saved = await store.saveViewPreferences({ navSelection: { kind: 'feed', feedId: 'gone' }, filter: 'unread', navVisible: false })
-    assert.deepEqual(saved, { navSelection: { kind: 'virtual' }, filter: 'unread', navVisible: false, showUnread: true, onlyRunnable: false, translateTarget: 'zh-CN', reading: DEFAULT_READING_PREFERENCES })
+    assert.deepEqual(saved, { navSelection: { kind: 'virtual' }, filter: 'unread', navVisible: false, showUnread: true, onlyRunnable: false, translateTarget: 'zh-CN', reading: DEFAULT_READING_PREFERENCES, noticeDurationMs: 10_000 })
     assert.deepEqual(JSON.parse(readFileSync(configPath, 'utf8')).viewPreferences, saved, '落盘的必须是归一后的值')
     assert.deepEqual(store.viewPreferences(), saved, '读回来一致')
 
@@ -431,7 +451,7 @@ test('真实 createSqliteStore：读侧校验坏值、写侧归一后才落库�
 
     // 在订的源必须保住（回落不能把正常记忆也吃掉）
     await store.saveViewPreferences({ navSelection: { kind: 'feed', feedId: 'A' }, filter: 'starred', navVisible: false })
-    assert.deepEqual(store.viewPreferences(), { navSelection: { kind: 'feed', feedId: 'A' }, filter: 'starred', navVisible: false, showUnread: true, onlyRunnable: false, translateTarget: 'zh-CN', reading: DEFAULT_READING_PREFERENCES })
+    assert.deepEqual(store.viewPreferences(), { navSelection: { kind: 'feed', feedId: 'A' }, filter: 'starred', navVisible: false, showUnread: true, onlyRunnable: false, translateTarget: 'zh-CN', reading: DEFAULT_READING_PREFERENCES, noticeDurationMs: 10_000 })
   } finally {
     db.close()
     rmSync(dir, { recursive: true, force: true })
@@ -451,7 +471,7 @@ test('真实 createSqliteStore：两个阅读位置字段原样落进 config.jso
     const store = createSqliteStore(db, configPath)
     const saved = await store.saveViewPreferences({
       navSelection: { kind: 'virtual' }, filter: 'all', navVisible: true,
-      reading: DEFAULT_READING_PREFERENCES, lastItemId: 'a2', lastListScrollTop: 640,
+      reading: DEFAULT_READING_PREFERENCES, noticeDurationMs: 10_000, lastItemId: 'a2', lastListScrollTop: 640,
     })
     assert.equal(saved.lastItemId, 'a2', '写侧归一必须保留 lastItemId')
     assert.equal(saved.lastListScrollTop, 640, '写侧归一必须保留 lastListScrollTop')
@@ -504,6 +524,7 @@ test('端点：saveViewPreferences 存下偏好，viewPreferences 原样读回',
   const preferences = {
     navSelection: { kind: 'feed', feedId: 'A' }, filter: 'starred', navVisible: false, showUnread: true, onlyRunnable: false,
     translateTarget: 'zh-CN', reading: { fontSize: 20, lineWidth: 640, theme: 'dark', expandImages: true },
+    noticeDurationMs: 15_000,
   }
 
   const saved = await callEndpoint(store, 'saveViewPreferences', { preferences })
@@ -519,7 +540,7 @@ test('端点：未知 feedId / 非法形状写进来时回落默认，不抛错�
   store.feeds.set('A', { url: 'A', title: 'A' })
 
   const unknownFeed = await callEndpoint(store, 'saveViewPreferences', { preferences: { navSelection: { kind: 'feed', feedId: 'gone' }, filter: 'unread', navVisible: false } })
-  assert.deepEqual(unknownFeed.preferences, { navSelection: { kind: 'virtual' }, filter: 'unread', navVisible: false, showUnread: true, onlyRunnable: false, translateTarget: 'zh-CN', reading: DEFAULT_READING_PREFERENCES },
+  assert.deepEqual(unknownFeed.preferences, { navSelection: { kind: 'virtual' }, filter: 'unread', navVisible: false, showUnread: true, onlyRunnable: false, translateTarget: 'zh-CN', reading: DEFAULT_READING_PREFERENCES, noticeDurationMs: 10_000 },
     '已退订的源要回落虚拟视图，而 filter / navVisible 这两条仍然保得住')
   assert.deepEqual(store.getRawPreferences(), unknownFeed.preferences, '存进域的必须是回落后的值 —— 不许把认不出的原值原样塞进去')
 
@@ -619,18 +640,18 @@ test('记住上次选中的导航项、filter 与左栏显隐，重开后恢复'
   // 那么任何单个动作漏写都会被后一个动作的整份写入盖过去 —— 那条守卫就永远没人看。
   first.setFilter('unread')
   await flush()
-  assert.deepEqual(prefs.value, { navSelection: { kind: 'virtual' }, filter: 'unread', navVisible: true, showUnread: true, onlyRunnable: false, translateTarget: 'zh-CN', reading: DEFAULT_READING_PREFERENCES, lastItemId: 'a1' },
+  assert.deepEqual(prefs.value, { navSelection: { kind: 'virtual' }, filter: 'unread', navVisible: true, showUnread: true, onlyRunnable: false, translateTarget: 'zh-CN', reading: DEFAULT_READING_PREFERENCES, noticeDurationMs: 10_000, lastItemId: 'a1' },
     'setFilter 自己就要写一次盘（整份写带上当前选中项 a1）')
 
   first.selectNav({ kind: 'feed', feedId: 'B' })
   await flush()
-  assert.deepEqual(prefs.value, { navSelection: { kind: 'feed', feedId: 'B' }, filter: 'unread', navVisible: true, showUnread: true, onlyRunnable: false, translateTarget: 'zh-CN', reading: DEFAULT_READING_PREFERENCES, lastItemId: 'b1' },
+  assert.deepEqual(prefs.value, { navSelection: { kind: 'feed', feedId: 'B' }, filter: 'unread', navVisible: true, showUnread: true, onlyRunnable: false, translateTarget: 'zh-CN', reading: DEFAULT_READING_PREFERENCES, noticeDurationMs: 10_000, lastItemId: 'b1' },
     'selectNav 自己就要写一次盘（切源后选中项落到 b1）')
 
   first.toggleNav()
   await flush()
   assert.equal(prefs.writes.length, 3, '三个关键动作各写一次，不多不少')
-  assert.deepEqual(prefs.value, { navSelection: { kind: 'feed', feedId: 'B' }, filter: 'unread', navVisible: false, showUnread: true, onlyRunnable: false, translateTarget: 'zh-CN', reading: DEFAULT_READING_PREFERENCES, lastItemId: 'b1' },
+  assert.deepEqual(prefs.value, { navSelection: { kind: 'feed', feedId: 'B' }, filter: 'unread', navVisible: false, showUnread: true, onlyRunnable: false, translateTarget: 'zh-CN', reading: DEFAULT_READING_PREFERENCES, noticeDurationMs: 10_000, lastItemId: 'b1' },
     '四个导航/排版状态都必须落盘；lastItemId 只在有选中项时出现')
 
   // 重开面板：新 store 实例 + 同一份宿主 prefs
@@ -677,7 +698,7 @@ test('显示未读计数：setShowUnread 落盘、重开面板保持关闭，坏
       prefs: {
         value: {
           navSelection: { kind: 'virtual' }, filter: 'all', navVisible: true,
-          reading: DEFAULT_READING_PREFERENCES, showUnread: raw,
+          reading: DEFAULT_READING_PREFERENCES, noticeDurationMs: 10_000, showUnread: raw,
         },
         writes: [],
       },
@@ -705,7 +726,7 @@ test('选中的标签会记住：重开后回到同一个标签，而不是静�
 
 test('标签被删掉之后：记忆里的选中态回落虚拟视图，面板照常打开', async () => {
   const prefs = {
-    value: { navSelection: { kind: 'tag', tagId: 'gone' }, filter: 'all', navVisible: true, reading: DEFAULT_READING_PREFERENCES },
+    value: { navSelection: { kind: 'tag', tagId: 'gone' }, filter: 'all', navVisible: true, reading: DEFAULT_READING_PREFERENCES, noticeDurationMs: 10_000 },
     writes: [],
   }
   const store = await openPanel({ items: twoFeeds(), tags: [], prefs })
@@ -726,7 +747,8 @@ test('改字号只动排版：导航、过滤与左栏显隐一项都不许被�
   await flush()
   assert.deepEqual(prefs.value, {
     navSelection: { kind: 'feed', feedId: 'B' }, filter: 'unread', navVisible: false, showUnread: true, onlyRunnable: false,
-    translateTarget: 'zh-CN', reading: { fontSize: 20, lineWidth: 760, theme: 'auto', expandImages: true }, lastItemId: 'b1',
+    translateTarget: 'zh-CN', reading: { fontSize: 20, lineWidth: 760, theme: 'auto', expandImages: true },
+    noticeDurationMs: 10_000, lastItemId: 'b1',
   }, '写盘落的必须是整份 state：只发 reading 会让另外三项回落默认')
 
   first.setReading({ theme: 'dark' })
@@ -833,7 +855,7 @@ test('恢复是异步的：用户在它到达之前的手势不会被旧记忆�
 
   assert.equal(store.get().navVisible, false, '恢复不得盖掉用户已经做过的手势')
   assert.equal(store.get().filter, 'all', '整份让位：手势那一刻的状态就是新的记忆（存储里也是它）')
-  assert.deepEqual(prefs.value, { navSelection: { kind: 'virtual' }, filter: 'all', navVisible: false, showUnread: true, onlyRunnable: false, translateTarget: 'zh-CN', reading: DEFAULT_READING_PREFERENCES },
+  assert.deepEqual(prefs.value, { navSelection: { kind: 'virtual' }, filter: 'all', navVisible: false, showUnread: true, onlyRunnable: false, translateTarget: 'zh-CN', reading: DEFAULT_READING_PREFERENCES, noticeDurationMs: 10_000 },
     '存储里必须是与界面一致的那份 —— 两者不一致才是真正的缺陷')
 })
 
@@ -851,17 +873,18 @@ test('写盘串行化：前一次慢、后一次快时，最终的记忆是「�
   await new Promise((resolve) => setTimeout(resolve, 120))
 
   assert.equal(prefs.writes.length, 2, '两次动作各写一次')
-  assert.deepEqual(prefs.value, { navSelection: { kind: 'feed', feedId: 'B' }, filter: 'unread', navVisible: true, showUnread: true, onlyRunnable: false, translateTarget: 'zh-CN', reading: DEFAULT_READING_PREFERENCES, lastItemId: 'b1' },
+  assert.deepEqual(prefs.value, { navSelection: { kind: 'feed', feedId: 'B' }, filter: 'unread', navVisible: true, showUnread: true, onlyRunnable: false, translateTarget: 'zh-CN', reading: DEFAULT_READING_PREFERENCES, noticeDurationMs: 10_000, lastItemId: 'b1' },
     '最终记忆必须是最新动作那一份，而不是最后落地的那个请求')
-  assert.deepEqual(prefs.writes[0], { navSelection: { kind: 'virtual' }, filter: 'unread', navVisible: true, showUnread: true, onlyRunnable: false, translateTarget: 'zh-CN', reading: DEFAULT_READING_PREFERENCES, lastItemId: 'a1' },
+  assert.deepEqual(prefs.writes[0], { navSelection: { kind: 'virtual' }, filter: 'unread', navVisible: true, showUnread: true, onlyRunnable: false, translateTarget: 'zh-CN', reading: DEFAULT_READING_PREFERENCES, noticeDurationMs: 10_000, lastItemId: 'a1' },
     '串行化：第一次写的是动作发生时的状态（当时还没选源，选中项是 a1）')
-  assert.deepEqual(prefs.writes[1], { navSelection: { kind: 'feed', feedId: 'B' }, filter: 'unread', navVisible: true, showUnread: true, onlyRunnable: false, translateTarget: 'zh-CN', reading: DEFAULT_READING_PREFERENCES, lastItemId: 'b1' })
+  assert.deepEqual(prefs.writes[1], { navSelection: { kind: 'feed', feedId: 'B' }, filter: 'unread', navVisible: true, showUnread: true, onlyRunnable: false, translateTarget: 'zh-CN', reading: DEFAULT_READING_PREFERENCES, noticeDurationMs: 10_000, lastItemId: 'b1' })
   // 顺序即「按动作先后」，与 setFilter 里那句注释同一条判据
   assert.deepEqual((() => {
     const s = store.get()
     return {
       navSelection: s.navSelection.kind === 'feed' ? { kind: 'feed', feedId: s.navSelection.feedId } : { kind: 'virtual' },
-      filter: s.filter, navVisible: s.navVisible, showUnread: s.showUnread, onlyRunnable: s.onlyRunnable, translateTarget: s.translateTarget, reading: { ...s.reading },
+      filter: s.filter, navVisible: s.navVisible, showUnread: s.showUnread, onlyRunnable: s.onlyRunnable, translateTarget: s.translateTarget,
+      noticeDurationMs: s.noticeDurationMs, reading: { ...s.reading },
       ...(s.selectedId === undefined ? {} : { lastItemId: s.selectedId }),
     }
   })(), prefs.value, '界面状态与存储里的记忆必须一致')
@@ -940,7 +963,7 @@ test('阅读位置：上次那一条不在当前页 ⇒ 不选中，也不额外
   const prefs = {
     value: {
       navSelection: { kind: 'virtual' }, filter: 'all', navVisible: true,
-      reading: DEFAULT_READING_PREFERENCES, lastItemId: 'gone',
+      reading: DEFAULT_READING_PREFERENCES, noticeDurationMs: 10_000, lastItemId: 'gone',
     },
     writes: [],
   }
@@ -959,7 +982,7 @@ test('阅读位置：上次的源已退订 ⇒ 回落「全部」，其他视图
   const prefs = {
     value: {
       navSelection: { kind: 'feed', feedId: 'gone' }, filter: 'all', navVisible: true,
-      reading: DEFAULT_READING_PREFERENCES, lastItemId: 'a2',
+      reading: DEFAULT_READING_PREFERENCES, noticeDurationMs: 10_000, lastItemId: 'a2',
     },
     writes: [],
   }
@@ -1025,7 +1048,7 @@ test('阅读位置：恢复到达前用户先选了另一行 ⇒ 恢复整份让
   const prefs = {
     value: {
       navSelection: { kind: 'virtual' }, filter: 'all', navVisible: true,
-      reading: DEFAULT_READING_PREFERENCES, lastItemId: 'a1',
+      reading: DEFAULT_READING_PREFERENCES, noticeDurationMs: 10_000, lastItemId: 'a1',
     },
     writes: [],
   }
@@ -1048,7 +1071,7 @@ test('阅读位置：恢复到达前用户先选了另一行 ⇒ 恢复整份让
 /** 一份合法的视图记忆（旧配置形状 = 没有两个位置字段）。 */
 const savedView = (overrides = {}) => ({
   navSelection: { kind: 'virtual' }, filter: 'all', navVisible: true,
-  reading: DEFAULT_READING_PREFERENCES, ...overrides,
+  reading: DEFAULT_READING_PREFERENCES, noticeDurationMs: 10_000, ...overrides,
 })
 
 test('列表滚动位置：滚动去抖写一次，保存内容含 lastListScrollTop', async () => {
@@ -1293,7 +1316,7 @@ test('端点：onlyRunnable=true 落盘并原样读回（重启后保持）', as
   const store = memoryStore()
   const preferences = {
     navSelection: { kind: 'virtual' }, filter: 'all', navVisible: true, showUnread: true, onlyRunnable: true,
-    translateTarget: 'zh-CN', reading: DEFAULT_READING_PREFERENCES,
+    translateTarget: 'zh-CN', reading: DEFAULT_READING_PREFERENCES, noticeDurationMs: 10_000,
   }
   const saved = await callEndpoint(store, 'saveViewPreferences', { preferences })
   assert.deepEqual(saved.preferences, preferences, 'onlyRunnable 必须真的过端点')
@@ -1309,7 +1332,7 @@ test('客户端：重开面板时 onlyRunnable 从视图记忆恢复（默认 fa
   const prefs = {
     value: {
       navSelection: { kind: 'virtual' }, filter: 'all', navVisible: true, showUnread: true, onlyRunnable: true,
-      translateTarget: 'zh-CN', reading: DEFAULT_READING_PREFERENCES,
+      translateTarget: 'zh-CN', reading: DEFAULT_READING_PREFERENCES, noticeDurationMs: 10_000,
     },
     writes: [],
   }

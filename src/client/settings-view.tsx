@@ -6,7 +6,8 @@
  * R7 02 在「显示」之后插入「翻译」；
  * ①「抓取与清理」的四行都是**可写**的数值输入框
  * （03 票补齐并发 / 自动刷新间隔 / 清理天数）；②「显示」是 05 票的两个视图开关
- * （默认折叠图片 / 显示未读计数）；04 票在「清理天数」行右侧加「立即清理」：先预演（dryRun）
+ * （默认折叠图片 / 显示未读计数），FR-03 01 追加「通知停留时长」这一行视图偏好数值；
+ * 04 票在「清理天数」行右侧加「立即清理」：先预演（dryRun）
  * 再确认，设置页只负责触发与展示，取窗口和判据都在 store / 宿主那一侧（D27）；06 票填
  * ④ Agent 说明与 ⑤ 关于（版本 / 路径 / 12 个只读参数）。这里刻意不预埋假控件。
  *
@@ -72,6 +73,10 @@ export interface SettingsViewProps {
   showUnread: boolean
   /** 改「显示未读计数」：store 会整份落盘，重开面板后保持。 */
   onShowUnread: (value: boolean) => void
+  /** 通知停留时长（FR-03 01）：毫秒是权威单位，界面按秒编辑。 */
+  noticeDurationMs: number
+  /** 改通知停留时长：store 归一化后立即生效并落视图偏好。 */
+  onNoticeDuration: (ms: number) => void
   /** 翻译可用性探测结果（R7 02）：设置页「翻译」分区据此显示原因 / 模型选择器。 */
   translationInfo: TranslateInfo | undefined
   /** 一次保存翻译路由三键（provider / model / effort），成功后 store 会刷新探测结果。 */
@@ -375,6 +380,83 @@ function ToggleSettingRow(props: ToggleSettingRowProps): ReactNode {
   )
 }
 
+interface NoticeDurationRowProps {
+  /** 当前生效值（毫秒）。 */
+  readonly valueMs: number
+  readonly onChange: (ms: number) => void
+}
+
+/**
+ * 「通知停留时长」行（FR-03 01 / D6）。
+ *
+ * **不能复用 NumberSettingRow**：那一行绑的是 settings.json 的 NumberTunableKey（写入走
+ * saveSettings 稀疏覆盖层），而通知时长属于视图偏好（config.json 的整份记忆）。硬塞进去会让
+ * 同一份值出现两条写路径，恢复默认也会误伤它。
+ *
+ * 交互沿用设置页的既有习惯：失焦 / 回车提交，越界就地红字且零写盘；输入框保留用户原文，
+ * 因为「把 61 悄悄改成 60」会让读者以为控件已经接受了这个值。
+ */
+function NoticeDurationRow(props: NoticeDurationRowProps): ReactNode {
+  const { valueMs, onChange } = props
+  const inputId = useId()
+  const helpId = useId()
+  const [draft, setDraft] = useState(String(valueMs / 1000))
+  const [error, setError] = useState<string | undefined>(undefined)
+  const lastValue = useRef(valueMs)
+  // 恢复是异步的：偏好从宿主读回来后要跟上权威值；但用户正在输入时不能被无关回包冲掉。
+  // 这里只在「权威值真的变了」时同步，且同步会清掉旧红字（新值已经是合法的）。
+  useEffect(() => {
+    if (lastValue.current === valueMs) return
+    lastValue.current = valueMs
+    setDraft(String(valueMs / 1000))
+    setError(undefined)
+  }, [valueMs])
+
+  const commit = (): void => {
+    const text = draft.trim()
+    if (!/^\d+$/.test(text)) {
+      setError('请输入 1–60 的整数秒')
+      return
+    }
+    const seconds = Number(text)
+    if (seconds < 1 || seconds > 60) {
+      setError('请输入 1–60 的整数秒')
+      return
+    }
+    setError(undefined)
+    if (seconds * 1000 === valueMs) {
+      // 等价的写法（10 → 10）不写盘，也不保留前导零。
+      setDraft(String(valueMs / 1000))
+      return
+    }
+    onChange(seconds * 1000)
+  }
+
+  return (
+    <div className="dsh-rss-settings-row" data-rss-setting="noticeDurationMs">
+      <label className="dsh-rss-settings-label" htmlFor={inputId}>通知停留时长</label>
+      <input id={inputId} className="dsh-rss-settings-input" data-rss-notice-duration=""
+        type="text" inputMode="numeric" autoComplete="off" spellCheck={false}
+        value={draft} aria-describedby={helpId} aria-invalid={error !== undefined}
+        onChange={(event) => {
+          setDraft(event.target.value)
+          if (error !== undefined) setError(undefined)
+        }}
+        onBlur={commit}
+        onKeyDown={(event) => {
+          if (event.key !== 'Enter') return
+          event.preventDefault()
+          event.currentTarget.blur()
+        }} />
+      <span className="dsh-rss-settings-unit">秒</span>
+      <p className="dsh-rss-settings-help" id={helpId}>悬停或聚焦时暂停计时</p>
+      {error !== undefined && (
+        <p className="dsh-rss-settings-error" data-rss-notice-duration-error="" role="alert">{error}</p>
+      )}
+    </div>
+  )
+}
+
 /**
  * 只读参数的展示文本。`logFile` 空串是「没设」而不是「空路径」——
  * 说清它仍会走宿主日志，免得读者以为日志被关了（D14.1）。
@@ -503,6 +585,7 @@ export function SettingsView(props: SettingsViewProps): ReactNode {
     settings, error, warningDismissed, onClose, onDismissWarning,
     rsshub, rsshubError,
     reading, onReading, showUnread, onShowUnread,
+    noticeDurationMs, onNoticeDuration,
     translationInfo, onSaveTranslateRoute,
     onSave, onReset, onTestRsshub, onSaveRsshub, onRestoreHiddenNamespaces, onCleanupPreview, onCleanup, onManageFeeds,
     exploreAvailable, onExplore,
@@ -664,6 +747,9 @@ export function SettingsView(props: SettingsViewProps): ReactNode {
           )}
           {section.key === 'display' && (
             <>
+              {/* FR-03 01：通知时长是视图偏好，不是 settings.json 的可调参数；单独一行不走
+                  NumberSettingRow 的稀疏覆盖层写路径。 */}
+              <NoticeDurationRow valueMs={noticeDurationMs} onChange={onNoticeDuration} />
               {/* 05 票 / D14 ②：两个都是视图开关。第一个写 setReading —— 与正文页 Aa 面板同一份
                   reading；第二个写 setShowUnread —— D27.2 要求它落进视图记忆。 */}
               <ToggleSettingRow

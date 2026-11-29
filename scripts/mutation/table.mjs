@@ -3848,4 +3848,50 @@ export const MUTATIONS = [
     judgeTests: ['FR-02 A9：点击「刷新」请求体带 refreshFeedId 与当前范围/窗口；仍失败时结果行带 lastFailure'],
     from: 'set({ feedRefreshResult: feed.lastFailure === void 0 ? {',
     to: 'set({ feedRefreshResult: true ? {' },
+
+  // ── FR-03 01 通知队列与浮层（2026-11-29）────────────────────────────────────
+  // 上限从 3 改成 4：连发 4 条时第 1 条不再被丢，N2/N3 的「只剩 3 条且最旧消失」当场翻红。
+  // from 照构建产物 lib/client.js 的实际字节写（常量被内联进 bundle，见 pitfalls 一、1.4b）。
+  { id: 'client-通知上限不是3', file: 'lib/client.js',
+    judges: ['notices.test.mjs'],
+    judgeTests: ['N2/N3 通知队列：入队合并、上限 3 丢最旧、合并刷新计时并移到队尾'],
+    from: 'const NOTICE_MAX = 3;',
+    to: 'const NOTICE_MAX = 4;' },
+  // 合并判据恒假：同文案再次出现会新增一条，队列提前触顶并把别的通知挤掉。
+  { id: 'client-通知同文案不合并', file: 'lib/client.js',
+    judges: ['notices.test.mjs'],
+    judgeTests: ['N2/N3 通知队列：入队合并、上限 3 丢最旧、合并刷新计时并移到队尾'],
+    from: 'notice.level === level && notice.message === message',
+    to: 'false && notice.level === level && notice.message === message' },
+  // 丢队尾而不是队首：最新的一条被吃掉，最旧的反而留着 —— 读者会觉得「刚做的动作消失了」。
+  { id: 'client-通知丢最新而非最旧', file: 'lib/client.js',
+    judges: ['notices.test.mjs'],
+    judgeTests: ['N2/N3 通知队列：入队合并、上限 3 丢最旧、合并刷新计时并移到队尾'],
+    from: 'notices.shift()',
+    to: 'notices.pop()' },
+  // 入队不再武装定时器：通知永久停留，N4 的「到点自动移除」翻红。
+  { id: 'client-通知不自动消失', file: 'lib/client.js',
+    judges: ['notices.test.mjs'],
+    judgeTests: ['N4 通知计时：入队起算、到点自动移除、时长只影响之后入队的通知'],
+    from: 'armNoticeTimer(newest.id, duration)',
+    to: 'void newest.id' },
+  // 悬停不再暂停：鼠标移到通知上时计时照走，N5 的 DOM 用例在推进假时钟后当场看不到通知。
+  { id: 'client-通知悬停不暂停', file: 'lib/client.js',
+    judges: ['notice-dom.test.mjs'],
+    judgeTests: ['N5 DOM 悬停暂停计时，离开后按剩余时间消失'],
+    from: 'onPointerEnter: () => onPause(notice.id)',
+    to: 'onPointerEnter: undefined' },
+  // 时长不夹上界：60001ms 被当成合法值写入，而不是回落 10s；N13 的越界用例翻红。
+  // 客户端 bundle 内联了一份 preferences.ts（pitfalls 一、1.4b），所以锚 lib/client.js 而不是 lib/preferences.js。
+  { id: 'client-通知时长不夹取', file: 'lib/client.js',
+    judges: ['notices.test.mjs'],
+    judgeTests: ['N13 通知时长归一化：只认 1000–60000 的有限整数，坏值回落默认'],
+    from: 'value >= 1e3 && value <= 6e4',
+    to: 'value >= 1e3 && value <= Number.MAX_SAFE_INTEGER' },
+  // 移除通知时不还焦点：关闭按钮被点掉后焦点掉 body，N16 的 activeElement 断言翻红。
+  { id: 'client-通知消失不还焦点', file: 'lib/client.js',
+    judges: ['notice-dom.test.mjs'],
+    judgeTests: ['N16 通知消失时焦点归还面板根，随后 j / A 仍生效'],
+    from: 'restoreRootFocus(root);',
+    to: 'void root;' },
 ]
