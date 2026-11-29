@@ -14,7 +14,8 @@
  *  ② 守卫抛错时**自己关 db**（此刻句柄尚未登记，teardown 关不到；不关 = 每次重载漏一个连接）；
  *  ③ cancelled 为真时建出来的库立刻关掉并 return（否则下次装载撞 SQLITE_BUSY）；
  *  ④ refreshSignal 的三态不变（只有调用方的 / 只有本代的 / 两者的 any）；
- *  ⑤ refreshNow 的五个分支顺序不变；
+ *  ⑤ refreshNow 的六个分支顺序不变（not-ready → total → in-flight → 单源冷却 → 轮转节流 → 取源；
+ *     「单源冷却」是 FR-02 新增的一步，只在带 feedId 时生效）；
  *  ⑥ stop = abort → 等落定 → 关句柄 → 清信号，重复调用是空操作；
  *  ⑦ ready() = cancelled ? undefined : store。
  */
@@ -23,11 +24,11 @@ import { pruneOldLogs } from './storage/log-file.js'
 import { openDatabase, migrateSchema } from './storage/db.js'
 import { configFileMissing, readConfigFile } from './storage/config-file.js'
 import { createSqliteStore } from './store-sqlite.js'
-import { normalizeFeedUrl, refreshFeeds, selectStalestFeeds, type FeedOutcome } from './refresh.js'
+import { normalizeFeedUrl, refreshFeeds, selectStalestFeeds, type FeedOutcome, type RefreshOptions } from './refresh.js'
 import { repairIdentities } from './identity-repair.js'
 import type { Config } from './config.js'
 import type { ReaderStore } from './store.js'
-import type { RefreshRun } from './shared.js'
+import { FEED_REFRESH_COOLDOWN_MS, type RefreshRun } from './shared.js'
 import type { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
 
@@ -69,8 +70,8 @@ export interface Lifecycle {
    * 为什么不只回 boolean：界面要显示「本轮尝试 X/Y 个源」，还要把「被节流」「并入在途」与
    * 「真抓了但一条都没新增」区分开 —— 一个布尔值分不出这三件事（M4 02 的验收项）。
    */
-  refreshNow(options?: { force?: boolean; signal?: AbortSignal }): Promise<RefreshRun>
-  /** 上次刷新完成时刻（从未完成过 = undefined）—— 端点的 refreshedAt 读它 */
+  refreshNow(options?: { force?: boolean; signal?: AbortSignal; feedId?: string }): Promise<RefreshRun>
+  /** 上一轮**轮转**完成时刻（从未完成过 = undefined）—— 端点的 refreshedAt 读它 */
   lastRefreshCompletedAt(): number | undefined
   /** 正文抓取尝试时刻（内存态，每代一份；重启后允许再抓一次） */
   readonly articleAttempts: Map<string, number>
@@ -94,6 +95,16 @@ export function createLifecycle(deps: LifecycleDeps): Lifecycle {
   let controller: AbortController | undefined
 
   const articleAttempts = new Map<string, number>()
+
+  /**
+   * 单源刷新的按源冷却（FR-02）：feedId → 上次**尝试**时刻（毫秒）。
+   *
+   * 内存态、每代一份、随 lifecycle 回收、不落盘：重启后允许立刻再刷一次，这个代价远小于
+   * 把一个短命时钟写进 config.json（那是一份用户要备份的订阅真相，不该混进运行时状态）。
+   * 不清理过期键：键域是「用户点过刷新的源」，量级 ≤ 订阅数；为未观测到的规模加清理规则，
+   * 只会多一条没人验证的分支。
+   */
+  const feedRefreshAt = new Map<string, number>()
 
   const ready = (): ReaderStore | undefined => (cancelled ? undefined : store)
 
@@ -197,19 +208,76 @@ export function createLifecycle(deps: LifecycleDeps): Lifecycle {
   }
 
   /**
-   * 刷新订阅源；受最小间隔节流。
+   * 抓取参数 = 轮转与单源**共用**的那一份（FR-02）。
+   *
+   * 单源轮不许复制一条抓取路径：limits / 并发 / 正文预算 / 实例池任何一处各写一份，
+   * 单源刷新与轮转刷新的行为迟早分家（最典型的是漏了 instances ⇒ 单源轮认不出 RSSHub 来源）。
+   * 每次调用现读实例池：设置页保存后下一轮即生效。
+   */
+  const refreshOptions = (): RefreshOptions => ({
+    limits: { timeoutMs: config.timeoutMs, maxBytes: config.maxBytes, trustedTarget: true },
+    maxItemsPerFeed: config.maxItemsPerFeed,
+    maxSeenPerFeed: config.maxSeenPerFeed,
+    maxContentChars: config.maxContentChars,
+    maxArticleCacheChars: config.maxArticleCacheChars,
+    refreshConcurrency: config.refreshConcurrency,
+    instances: deps.instances?.() ?? [],
+  })
+
+  /**
+   * 刷新订阅源：缺省按轮转取最旧的 K 个（受最小间隔节流）；带 feedId 则只抓这一个源
+   * （受按源 30s 冷却，不盖轮转完成钟）。
    * @returns 这一轮发生了什么（见 RefreshRun）：真抓了 / 被节流 / 并入在途 / 未就绪
    */
-  const refreshNow = async (options: { force?: boolean; signal?: AbortSignal } = {}): Promise<RefreshRun> => {
+  const refreshNow = async (
+    options: { force?: boolean; signal?: AbortSignal; feedId?: string } = {},
+  ): Promise<RefreshRun> => {
     const target = ready()
     if (!target) return { outcome: 'not-ready', attempted: 0, total: 0 }
     // Y（分母）= **本轮开始时**的已订阅数。三条「没发起」的路径也要带真值：否则界面上的
     // X/Y 会变成 0/0，看起来像订阅表空了 —— 而那正是最需要说清楚「这轮没抓」的时刻。
     const total = target.listFeeds().length
-    // 已有在途刷新：等它结束即可，不叠加第二次网络风暴
+    // 已有在途刷新：等它结束即可，不叠加第二次网络风暴。单源与轮转**共用**这一个互斥：
+    // 在途时单源请求同样只并入、不排队（否则一次点击会在全量轮结束后又开一轮网络风暴）。
     if (inFlight) {
       await inFlight
       return { outcome: 'in-flight', attempted: 0, total }
+    }
+    // ── 单源刷新（FR-02）：带 feedId 就只抓这一个源，跳过 selectStalestFeeds ──────────
+    // 分支顺序刻意放在轮转节流**之前**：单源轮有自己按源的短冷却，不该被上一轮全量的
+    // lastCompletedAt 挡掉（那正是本项要解决的问题：失败源刚在全量轮里失败，用户点刷新要能立刻重试）。
+    const feedId = options.feedId
+    if (feedId !== undefined) {
+      // 竞态兜底：正常的未知 id 由端点预检回 not-found；走到这里只剩「请求前被退订」。
+      // 不抛错、不发请求 —— 界面按 §3.6 显示「该源已不在订阅里」。
+      if (!target.listFeeds().some(([id]) => id === feedId)) {
+        return { outcome: 'ran', attempted: 0, total }
+      }
+      // 按源冷却：force **不**绕它（spec §3.3）。lastCompletedAt 说的是「上一轮轮转」，
+      // 与「这个源刚才被单独点过没有」是两个问题，所以用另一张表、另一把尺。
+      const lastFeedRefreshAt = feedRefreshAt.get(feedId)
+      const attemptedAt = Date.now()
+      if (lastFeedRefreshAt !== undefined && attemptedAt - lastFeedRefreshAt < FEED_REFRESH_COOLDOWN_MS) {
+        const waitMs = FEED_REFRESH_COOLDOWN_MS - (attemptedAt - lastFeedRefreshAt)
+        log('单源刷新被节流：' + feedId + ' 距上次尝试不足 '
+          + Math.round(FEED_REFRESH_COOLDOWN_MS / 1000) + 's（还需等 ' + Math.ceil(waitMs / 1000) + 's）')
+        return { outcome: 'throttled', attempted: 0, total, waitMs }
+      }
+      // 到了 ⇒ **先记时间再抓**。失败的尝试同样消耗冷却（与 lastAttemptedAt 同一条纪律）：
+      // 否则一个坏源会被连点打成请求风暴，而界面上的失败提示恰恰最容易诱发连点。
+      feedRefreshAt.set(feedId, attemptedAt)
+      inFlight = (async () => {
+        const outcomes = await refreshFeeds([feedId], target, refreshOptions(), refreshSignal(options.signal))
+        log(deps.summarize(outcomes))
+      })()
+      try {
+        await inFlight
+        // ⚠️ 单源轮**不盖** lastCompletedAt：它只由轮转轮盖。否则用户点一次单源刷新，
+        // 下一轮全量就要多等一个 minRefreshIntervalMs（默认 10 分钟），这正是 FR-02 的起因。
+        return { outcome: 'ran', attempted: 1, total }
+      } finally {
+        inFlight = undefined
+      }
     }
     if (!options.force && lastCompletedAt !== undefined
       && Date.now() - lastCompletedAt < config.minRefreshIntervalMs) {
@@ -225,16 +293,7 @@ export function createLifecycle(deps: LifecycleDeps): Lifecycle {
     // force 只绕过节流，**不绕过**轮转 —— 那不是待修的 bug，是「有界」的代价。
     const subscriptions = selectStalestFeeds(target.listFeeds(), config.refreshFeedsPerRound)
     inFlight = (async () => {
-      const outcomes = await refreshFeeds(subscriptions, target, {
-        limits: { timeoutMs: config.timeoutMs, maxBytes: config.maxBytes, trustedTarget: true },
-        maxItemsPerFeed: config.maxItemsPerFeed,
-        maxSeenPerFeed: config.maxSeenPerFeed,
-        maxContentChars: config.maxContentChars,
-        maxArticleCacheChars: config.maxArticleCacheChars,
-        refreshConcurrency: config.refreshConcurrency,
-        // R15 02：每次刷新现读实例池（设置页保存后下一轮即生效）。
-        instances: deps.instances?.() ?? [],
-      }, refreshSignal(options.signal))
+      const outcomes = await refreshFeeds(subscriptions, target, refreshOptions(), refreshSignal(options.signal))
       log(deps.summarize(outcomes))
     })()
     try {

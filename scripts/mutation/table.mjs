@@ -3788,4 +3788,36 @@ export const MUTATIONS = [
     judgeTests: ['FR-01 分界线：全部档位下插在首条非今日之前，文案不带条数'],
     from: 'children: "今天到此为止"',
     to: 'children: "今天到此为止（" + index + " 条）"' },
+
+  // ── FR-02 单源刷新的目标与两个时钟（2026-11-29 ticket 01 Host）────────────────
+  // 改坏「带 feedId 就只抓这个源」：整条单源分支成了死代码，请求退回 selectStalestFeeds 轮转。
+  // 判据是 A1（3 源指定源 2，却三个源都收到请求、attempted=3）与 A3（第二次本应被冷却拦下，
+  // 实际又走了一轮全量）。`from` 照构建产物 lib/lifecycle.js 的实际字节写。
+  { id: 'feed-refresh-忽略目标源', file: 'lib/lifecycle.js',
+    judges: ['refresh.test.mjs'],
+    judgeTests: [
+      'FR-02 A1：单源刷新只请求目标源（attempted=1 / total=3），其余源零命中',
+      'FR-02 A3：同源 30s 内第二次被 throttled（force 也不绕），另一源同刻仍可刷新',
+    ],
+    from: "        const feedId = options.feedId;\n        if (feedId !== undefined) {",
+    to: "        const feedId = options.feedId;\n        if (false) {" },
+
+  // 删掉单源冷却分支：同源可以无限连点，失败的尝试也不再消耗 30s —— 正是「不许捶网络」的反面。
+  // A3 的第二次同源请求会变 ran（多出一次命中）；A6 的「失败后立刻重试必须 throttled」也会翻红。
+  { id: 'feed-refresh-绕过节流', file: 'lib/lifecycle.js',
+    judges: ['refresh.test.mjs'],
+    judgeTests: [
+      'FR-02 A3：同源 30s 内第二次被 throttled（force 也不绕），另一源同刻仍可刷新',
+      'FR-02 A6：单源失败记 lastFailure / failureCount+1 且消耗冷却；恢复后 200 清空并置 0',
+    ],
+    from: "            if (lastFeedRefreshAt !== undefined && attemptedAt - lastFeedRefreshAt < FEED_REFRESH_COOLDOWN_MS) {",
+    to: "            if (false) {" },
+
+  // 单源轮也盖 lastCompletedAt：一次单源刷新把下一轮全量推迟一个 minRefreshIntervalMs（默认 10 分钟），
+  // 正是 FR-02 的起因。A2 会先看到「单源轮后完成钟 undefined」失败，再看到全量被节流成 throttled。
+  { id: 'feed-refresh-盖完成钟', file: 'lib/lifecycle.js',
+    judges: ['refresh.test.mjs'],
+    judgeTests: ['FR-02 A2：单源轮不盖完成钟——随后全量刷新仍 ran（不被单源轮节流）'],
+    from: "                return { outcome: 'ran', attempted: 1, total };",
+    to: "                lastCompletedAt = Date.now();\n                return { outcome: 'ran', attempted: 1, total };" },
 ]

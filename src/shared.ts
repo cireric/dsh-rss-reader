@@ -27,6 +27,15 @@ import { tableToText } from './article-text.js'
 export const ROUTE_PATH = '/rss-reader-api'
 
 /**
+ * 单源刷新的按源冷却（FR-02）：同一个源两次手动刷新之间的最小间隔。
+ *
+ * 为什么放 shared 而不是各端各写一份：host 拿它裁决（未到 ⇒ throttled + waitMs），
+ * client 拿它画「还需等 Ns」倒计时。两边各写一个 30_000 迟早会漂，而漂了的表现是
+ * 「按钮说能点了，服务端仍回 throttled」—— 用户无法判断该信谁。
+ */
+export const FEED_REFRESH_COOLDOWN_MS = 30_000
+
+/**
  * 端点名字的**单一来源**。
  *
  * 为什么是运行时常量而不是纯类型：注册表表的完整性检查（tests/endpoint-registry.test.mjs）
@@ -365,7 +374,7 @@ export interface Overview extends UnreadAccount {
   /** 本轮刷新的明细（只有 refresh 端点会给；overview 恒缺省）。与 refreshed 同时给出：
    *  refreshed 是布尔概况，refresh 说明「为什么是 false」以及 X/Y 各是多少 */
   refresh?: RefreshRun
-  /** 上次抓取完成时间（ISO）；undefined = 本次进程内还没成功抓过 */
+  /** 上一轮**轮转**刷新完成时间（ISO）；单源刷新不更新它。undefined = 本次进程内还没完成过轮转 */
   refreshedAt?: string
 }
 /** 按需正文（`article` 端点）的返回：成功给段落，失败给可直接显示的原因。 */

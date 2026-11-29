@@ -5,10 +5,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { refreshFeeds, selectStalestFeeds } from '../lib/refresh.js'
+import { createLifecycle } from '../lib/lifecycle.js'
 import { openDatabase, migrateSchema } from '../lib/storage/db.js'
 import { writeConfigFile } from '../lib/storage/config-file.js'
 import { createSqliteStore } from '../lib/store-sqlite.js'
@@ -890,11 +891,19 @@ test('陈旧度调度的饥饿不变式：源数 > K 时，连续轮次内每个
  * 起 count 个各含一条的本地源；hits 记录**实际收到请求的源编号**。
  * 为什么每个源一台服务器：请求落在哪台服务器上就是「哪个源被抓了」的直接证据。
  */
-async function startFeedServers(count, hits) {
+async function startFeedServers(count, hits, options = {}) {
   const started = []
   for (let n = 1; n <= count; n += 1) {
-    const server = createServer((_req, res) => {
+    const server = createServer(async (_req, res) => {
       hits.push(n)
+      // A4 的「在途」窗口要确定：把响应挂在服务端，由用例显式放行，不靠 sleep 赌机器速度。
+      if (options.gate !== undefined) await options.gate.promise
+      // A6 要一个可控坏掉的源：读用例自己的可变状态，恢复后同一台服务器即可回 200。
+      if (options.fail !== undefined && options.fail(n)) {
+        res.writeHead(500)
+        res.end('boom')
+        return
+      }
       res.writeHead(200, { 'content-type': 'application/rss+xml' })
       res.end(rss([{
         title: '第' + n + '源', link: 'https://ex.test/f' + n, guid: 'g' + n,
@@ -1250,5 +1259,191 @@ test('P3-4 非法保留上限（0）不制造破坏：不裁剪、不清空去�
     assert.equal(store.cursor(feedUrl).seen.length, 3, '上限 0 = 不截断去重窗口')
     const second = await refreshFeeds([feedUrl], store, options)
     assert.equal(second[0].added, 0, '去重窗口还在 ⇒ 第二轮不许重复新增')
+  })
+})
+
+/* ──────────────────── FR-02：单源刷新（ticket 01 Host） ──────────────────── */
+
+/**
+ * 真装配（lifecycle 面）：真 sqlite + 真 config.json + 3 台本地源，直接驱动 createLifecycle。
+ *
+ * 为什么不复用 withRealRefresh：apply 不交出 session，而本票要断言的 `refreshNow({ feedId })`
+ * 还没有端点入口（端点透传属于 02 票）。这里保留生产同一条装载链（start 建库、读 config.json、
+ * 真 refreshFeeds），只把调用面换成 createLifecycle 的接口——判据仍是「哪台源真的收到了请求」。
+ */
+async function withRealLifecycle(options, run) {
+  const home = mkdtempSync(join(tmpdir(), 'rss-refresh-single-'))
+  const savedHome = process.env.DSH_HOME
+  const savedUserProfile = process.env.USERPROFILE
+  process.env.DSH_HOME = home
+  process.env.USERPROFILE = home
+  const hits = []
+  let started = []
+  let lc
+  try {
+    started = await startFeedServers(3, hits, options)
+    const storagesRoot = join(home, 'storages', 'rss-reader')
+    mkdirSync(storagesRoot, { recursive: true })
+    const configFile = join(storagesRoot, 'config.json')
+    const feeds = Object.fromEntries(started.map((entry, index) => [
+      entry.url, { url: entry.url, title: '源 ' + (index + 1) },
+    ]))
+    writeFileSync(configFile, JSON.stringify({ version: 1, feeds }))
+    const lines = []
+    lc = createLifecycle({
+      config: Config({
+        feeds: [],
+        refreshOnStart: options?.refreshOnStart ?? false,
+        minRefreshIntervalMs: options?.minRefreshIntervalMs ?? 0,
+        refreshFeedsPerRound: options?.feedsPerRound ?? 3,
+      }),
+      storagesRoot,
+      configFile,
+      log: (line) => lines.push(line),
+      summarize: (outcomes) => '刷新完成，共 ' + outcomes.length + ' 源',
+    })
+    // start 内部会 await 启动刷新（refreshOnStart=true 时），所以它返回即已落定 —— 无需轮询日志。
+    await lc.start()
+    return await run({ hits, lc, home, lines, feedIds: started.map((entry) => entry.url) })
+  } finally {
+    // 闸门没放行时服务器会一直挂着响应，close 永远等不到回调；清理路径先放行。
+    options?.gate?.release?.()
+    if (lc !== undefined) {
+      try { await lc.stop() } catch (error) { console.error('清理装配失败（不影响断言）：', error) }
+    }
+    for (const entry of started) await new Promise((resolve) => entry.server.close(resolve))
+    rmSync(home, { recursive: true, force: true })
+    if (savedHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = savedHome
+    if (savedUserProfile === undefined) delete process.env.USERPROFILE
+    else process.env.USERPROFILE = savedUserProfile
+  }
+}
+
+test('FR-02 A1：单源刷新只请求目标源（attempted=1 / total=3），其余源零命中', async () => {
+  await withRealLifecycle({ feedsPerRound: 3 }, async ({ hits, lc, feedIds }) => {
+    const run = await lc.refreshNow({ feedId: feedIds[1] })
+    assert.deepEqual(run, { outcome: 'ran', attempted: 1, total: 3 },
+      '单源轮：X=1（只摸目标源），Y=本轮开始时的订阅数 3')
+    assert.deepEqual(hits, [2], '只有源 2 收到请求；源 1 / 3 必须零命中（命中就是还在走轮转）')
+
+    const records = new Map(lc.ready().listFeeds())
+    assert.notEqual(records.get(feedIds[1]).lastAttemptedAt, undefined, '目标源的尝试时间要盖上')
+    assert.equal(records.get(feedIds[0]).lastAttemptedAt, undefined, '未被选中的源不许被摸')
+    assert.equal(records.get(feedIds[2]).lastAttemptedAt, undefined, '未被选中的源不许被摸')
+  })
+})
+
+test('FR-02 A3：同源 30s 内第二次被 throttled（force 也不绕），另一源同刻仍可刷新', async () => {
+  await withRealLifecycle({ feedsPerRound: 3 }, async ({ hits, lc, feedIds }) => {
+    const first = await lc.refreshNow({ feedId: feedIds[0] })
+    assert.equal(first.outcome, 'ran', '第一次单源刷新应当真的发起抓取')
+    assert.deepEqual(hits, [1])
+
+    // force 只绕轮转的 lastCompletedAt 节流，**不**绕单源冷却（spec §3.3）。
+    const second = await lc.refreshNow({ feedId: feedIds[0], force: true })
+    assert.equal(second.outcome, 'throttled', '同源 30s 内第二次必须被单源冷却拦下')
+    assert.equal(second.attempted, 0, '被节流 = 一个请求都没发')
+    assert.equal(second.total, 3, '被节流也要给分母')
+    assert.ok(typeof second.waitMs === 'number' && second.waitMs > 0,
+      '被节流要说出还要等多久，实际 ' + JSON.stringify(second))
+    assert.ok(second.waitMs <= 30000, '单源冷却是 30s，等待时间不允许超过它')
+    assert.deepEqual(hits, [1], '被节流时不许再发请求')
+
+    const other = await lc.refreshNow({ feedId: feedIds[1] })
+    assert.equal(other.outcome, 'ran', '冷却按源独立：刷 A 不挡 B')
+    assert.deepEqual(hits, [1, 2], '另一源同刻仍可刷新')
+  })
+})
+
+test('FR-02 A2：单源轮不盖完成钟——随后全量刷新仍 ran（不被单源轮节流）', async () => {
+  // refreshOnStart:false + 非零 minRefreshIntervalMs：假若单源轮盖了 lastCompletedAt，
+  // 下面这次全量就会被 60s 的轮转节流拦成 throttled —— 那正是本项要防的回归。
+  await withRealLifecycle({ feedsPerRound: 3, minRefreshIntervalMs: 60_000 }, async ({ hits, lc, feedIds }) => {
+    assert.equal(lc.lastRefreshCompletedAt(), undefined, 'refreshOnStart=false ⇒ 还没有轮转完成时刻')
+
+    const single = await lc.refreshNow({ feedId: feedIds[0] })
+    assert.equal(single.outcome, 'ran')
+    assert.equal(single.attempted, 1)
+    assert.equal(lc.lastRefreshCompletedAt(), undefined,
+      '单源轮不许盖「上一轮轮转完成时刻」——它只由轮转轮盖')
+
+    const full = await lc.refreshNow()
+    assert.equal(full.outcome, 'ran', '单源轮之后下一次全量仍必须真的发起（不许被单源轮盖上的完成钟节流）')
+    assert.equal(full.attempted, 3, '全量轮按 K=3 抓满三个源')
+    assert.equal(typeof lc.lastRefreshCompletedAt(), 'number', '全量轮才盖完成钟')
+    assert.deepEqual([...hits].sort(), [1, 1, 2, 3], '单源轮抓源 1，全量轮再抓三个源')
+
+    // 轮转节流本身还在：紧接着再来一轮全量必须被拦下（删掉节流不许冒充「修复」）。
+    const throttled = await lc.refreshNow()
+    assert.equal(throttled.outcome, 'throttled', '全量轮之后紧接着的第二轮全量必须被轮转节流拦下')
+    assert.ok(throttled.waitMs > 0)
+  })
+})
+
+test('FR-02 A6：单源失败记 lastFailure / failureCount+1 且消耗冷却；恢复后 200 清空并置 0', async () => {
+  // 源 1 的坏掉/恢复由用例自己的状态驱动；其余两台一直健康。
+  const state = { broken: true }
+  await withRealLifecycle({
+    feedsPerRound: 3,
+    fail: (n) => n === 1 && state.broken,
+  }, async ({ hits, lc, feedIds }) => {
+    const failed = await lc.refreshNow({ feedId: feedIds[0] })
+    assert.equal(failed.outcome, 'ran', '抓了但失败仍是一轮 ran（outcome 说的是有没有发起）')
+    assert.equal(failed.attempted, 1)
+    const record = lc.ready().feed(feedIds[0])
+    assert.equal(record.lastFailure, 'HTTP 500', '失败原因要如实落到这个源上')
+    assert.equal(record.failureCount, 1, '第一次失败记 1')
+    assert.equal(record.lastFetchedAt, undefined, '一直失败 ⇒ 从未成功')
+    assert.deepEqual(hits, [1])
+
+    // 失败的尝试同样消耗冷却（与 lastAttemptedAt 同一条纪律）：立刻再点同一源必须被拦下。
+    const retry = await lc.refreshNow({ feedId: feedIds[0] })
+    assert.equal(retry.outcome, 'throttled', '失败的尝试也要消耗 30s 冷却，否则连点会打成请求风暴')
+    assert.deepEqual(hits, [1], '被冷却拦下时一个请求都不发')
+
+    // 恢复之后走全量轮（轮转不过单源冷却），源 1 拿到 200。
+    state.broken = false
+    const full = await lc.refreshNow()
+    assert.equal(full.outcome, 'ran')
+    assert.deepEqual([...hits].sort(), [1, 1, 2, 3], '恢复后的全量轮要把三个源都摸一遍')
+    const recovered = lc.ready().feed(feedIds[0])
+    assert.equal(recovered.lastFailure, undefined, '200 必须清掉横幅')
+    assert.equal(recovered.failureCount, 0, '200 必须把连败清零')
+    assert.equal(typeof recovered.lastFetchedAt, 'string', '成功之后才有「上次成功」时间')
+  })
+})
+
+test('FR-02 A4：全量轮在飞时单源请求回 in-flight，且不新增任何请求（不排队）', async () => {
+  let release
+  const gate = { promise: new Promise((resolve) => { release = resolve }), release: () => release() }
+  await withRealLifecycle({ feedsPerRound: 3, gate }, async ({ hits, lc, feedIds }) => {
+    const rotation = lc.refreshNow()
+    // 等全量轮真的把三个请求都发出去（响应挂在服务端 ⇒ 因果信号，不靠 sleep 赌速度）。
+    const deadline = Date.now() + 5000
+    while (hits.length < 3 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5))
+    assert.deepEqual([...hits].sort(), [1, 2, 3], '前置条件：全量轮已经发出了三个请求，响应仍未回')
+
+    // 单源请求此刻进来：必须并入在途（等它落定后回 in-flight），而不是排队再抓一次。
+    const singlePromise = lc.refreshNow({ feedId: feedIds[1] })
+    await new Promise((resolve) => setImmediate(resolve))
+    release()
+    const single = await singlePromise
+    assert.equal(single.outcome, 'in-flight', '全量轮在飞时单源请求必须回 in-flight')
+    assert.equal(single.attempted, 0, '没有发起新的抓取')
+    assert.equal(single.total, 3, '在途回包也要给分母')
+
+    assert.equal((await rotation).outcome, 'ran')
+    assert.deepEqual([...hits].sort(), [1, 2, 3], '排队的实现会让源 2 命中两次；这里必须恰好各一次')
+  })
+})
+
+test('FR-02 竞态兜底：目标 id 已不在订阅里 ⇒ ran attempted 0，不发请求也不抛错', async () => {
+  await withRealLifecycle({ feedsPerRound: 3 }, async ({ hits, lc }) => {
+    // 端点预检会先把未知 id 拦成 not-found（02 票）；这里钉的是「请求前被退订」的竞态：
+    // 不抛错、不发请求，也不许退回轮转去抓别的源。
+    const missing = await lc.refreshNow({ feedId: 'https://gone.example/feed.xml' })
+    assert.deepEqual(missing, { outcome: 'ran', attempted: 0, total: 3 })
+    assert.deepEqual(hits, [], '找不到目标 ⇒ 一个请求都不许发')
   })
 })

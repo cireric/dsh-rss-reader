@@ -106,8 +106,8 @@ export interface EndpointDeps {
   readonly config: Config
   readonly log: (message: string) => void
   readonly ready: () => ReaderStore | undefined
-  readonly refreshNow: (options?: { force?: boolean; signal?: AbortSignal }) => Promise<RefreshRun>
-  /** 上次刷新完成时间（刷新状态留在 index.ts 那侧，这里只读） */
+  readonly refreshNow: (options?: { force?: boolean; signal?: AbortSignal; feedId?: string }) => Promise<RefreshRun>
+  /** 上一轮**轮转**刷新完成时间（单源轮不盖它；刷新状态留在 lifecycle 那侧，这里只读） */
   readonly lastRefreshCompletedAt: () => number | undefined
   readonly searchItems?: ReturnType<typeof createSearch>['run']
   /**
@@ -166,7 +166,7 @@ export interface EndpointCtx {
   readonly ready: () => ReaderStore | undefined
   readonly config: Config
   readonly log: (message: string) => void
-  readonly refreshNow: (options?: { force?: boolean; signal?: AbortSignal }) => Promise<RefreshRun>
+  readonly refreshNow: (options?: { force?: boolean; signal?: AbortSignal; feedId?: string }) => Promise<RefreshRun>
   readonly lastRefreshCompletedAt: () => number | undefined
   readonly searchItems?: ReturnType<typeof createSearch>['run']
   readonly settings?: SettingsControl
