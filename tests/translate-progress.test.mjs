@@ -158,7 +158,7 @@ test('R7 04 整篇 30001 字符：直接拒绝并提示，零请求、零条目'
     await h.settle()
     assert.equal(h.calls('translateBatch').length, 0, '超过 30000 时一条请求都不许发')
     assert.equal(h.store.get().translations.size, 0, '拒绝不留半截翻译态')
-    const notice = h.store.get().notice ?? ''
+    const notice = h.store.get().notices.at(-1)?.message ?? ''
     assert.match(notice, /30001/)
     assert.match(notice, /30000/)
     assert.equal(h.$('[data-rss-translate-progress]'), null)

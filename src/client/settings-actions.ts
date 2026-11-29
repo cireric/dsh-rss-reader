@@ -7,6 +7,7 @@
  */
 import type { RsshubSettingsSnapshot, RsshubTestResult, SettingsSnapshot } from '../shared.js'
 import { changedNumberTunableKeys, type TunableKey } from '../settings-schema.js'
+import type { NoticeLevel } from './notices.js'
 import type { ReaderState, ReaderStoreDeps } from './store.js'
 
 /**
@@ -56,10 +57,12 @@ export interface SettingsActionHost {
   set: (patch: Partial<ReaderState>) => void
   rpc: ReaderStoreDeps['rpc']
   log: ReaderStoreDeps['log']
+  /** 统一通知队列（FR-03 02）：恢复默认成功不再写 `state.notice`。 */
+  notify: (level: NoticeLevel, message: string) => void
 }
 
 export function createSettingsActions(host: SettingsActionHost) {
-  const { get, set, rpc, log } = host
+  const { get, set, rpc, log, notify } = host
 
   /**
    * 正在飞的取数。设置页每次进入都重取（值可能被另一个入口或直接改文件变过），
@@ -265,8 +268,8 @@ export function createSettingsActions(host: SettingsActionHost) {
           set({
             settings: snapshot,
             settingsError: undefined,
-            notice: '已恢复 ' + changed.length + ' 项默认值',
           })
+          notify('success', '已恢复 ' + changed.length + ' 项默认值')
         }
         return { ok: true, settings: snapshot }
       } catch (failure) {

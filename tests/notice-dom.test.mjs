@@ -160,6 +160,8 @@ async function mount({ items = [], prefs = { value: undefined, writes: [] }, set
     requests.push({ endpoint: body.endpoint, payload: body.payload })
     if (body.endpoint === 'settings') return ok({ settings: settingsState })
     if (body.endpoint === 'rsshubSettings') return ok({ rsshub: rsshubState })
+    // N12 用一条真实动作产生的通知进入订阅管理页：renameFolder 成功回包只带目录，随后由动作自己 reload。
+    if (body.endpoint === 'renameFolder') return ok({ folders: [] })
     if (body.endpoint === 'translateInfo') return ok({ available: false, reason: 'no-model' })
     if (body.endpoint === 'viewPreferences') return ok({ preferences: prefs.value })
     if (body.endpoint === 'saveViewPreferences') {
@@ -260,6 +262,9 @@ function liveNotices(h) {
 }
 
 async function notifyMany(h, entries) {
+  // 面板挂载自己会走一次 load('refresh')，FR-03 02 起它也会入队一条「本轮…」信息通知（旧实现同样写
+  // state.notice）。每条用例只想断言自己发的那几条，先清掉挂载产物，避免断言被无关通知挤偏。
+  h.store.clearNotices()
   for (const [level, message] of entries) h.store.notify(level, message)
   await h.settle()
 }
@@ -484,6 +489,34 @@ test('N16 通知消失时焦点归还面板根，随后 j / A 仍生效', skip, 
     h.press('A')
     await h.settle()
     assert.ok(h.$('[data-rss-markall-confirm]') !== null, '之后按 A 仍能打开标读确认框')
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('N12 订阅管理页：同一条通知只渲染一次（FeedsView 不再二次渲染）', skip, async () => {
+  const h = await mount({ items: [{ id: 'a1', feedId: 'f1', title: 'A' }] })
+  try {
+    h.store.toggleFeeds()
+    await h.waitFor(() => h.$('[data-rss-add-input]') !== null, { label: '订阅管理页上屏' })
+    await h.settle()
+    // 挂载时的轮转轮信息通知与本例无关：先清空，保证「[data-rss-notice] 计数 1」说的是这一条。
+    // 离场副本要 150ms 才摘掉，等它真的从 DOM 消失，否则计数会把残影也算进来。
+    h.store.clearNotices()
+    await h.waitFor(() => h.$$('[data-rss-notice]').length === 0, { label: '挂载通知离场' })
+
+    const message = '已把文件夹「旧名」改名为「新名」'
+    await h.store.renameFolder('旧名', '新名')
+    await h.settle()
+    assert.equal(h.store.get().view, 'feeds', '前置：动作发生时仍停在订阅管理页')
+
+    assert.equal(liveNotices(h).length, 1, '全局浮层里只有这一条通知')
+    assert.equal(h.$$('[data-rss-notice]').length, 1, '[data-rss-notice] 计数必须是 1')
+    assert.deepEqual(h.$$('[data-rss-notice-message]').map((node) => node.textContent), [message],
+      '[data-rss-notice-message] 文本唯一')
+    // 旧的 FeedsView notice 行没有 data-rss-notice 标记，只看计数抓不到它回归；按整页文本出现次数兜住。
+    assert.equal(h.win.document.body.textContent.split(message).length - 1, 1,
+      '同一条通知在订阅管理页 DOM 里只出现一次')
   } finally {
     h.cleanup()
   }

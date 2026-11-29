@@ -11,6 +11,7 @@
  * 它们只被这一族动作读写，放在外面等于把内部不变量暴露给别的域。
  */
 import type { TagView } from '../shared.js'
+import type { NoticeLevel } from './notices.js'
 import type { ReaderStoreDeps, ReaderState } from './store.js'
 
 export interface TagActionHost {
@@ -22,10 +23,12 @@ export interface TagActionHost {
   persistView: () => void
   /** 重新取当前页：迟到/失败之后靠它把服务端真值拉回来。 */
   reload: () => Promise<void>
+  /** 统一通知队列（FR-03 02）：三个成功事件不再写 `state.notice`。 */
+  notify: (level: NoticeLevel, message: string) => void
 }
 
 export function createTagActions(host: TagActionHost) {
-  const { get, set, rpc, log, persistView, reload } = host
+  const { get, set, rpc, log, persistView, reload, notify } = host
   let tagWrite: Promise<void> = Promise.resolve()
   /** 失败代数：一次失败后，队列里尚未发送的旧快照必须作废，避免它们再把坏状态写一次。 */
   let tagEpoch = 0
@@ -33,7 +36,8 @@ export function createTagActions(host: TagActionHost) {
   const createTag = async (name: string): Promise<void> => {
     try {
       const result = await rpc<{ tag: TagView }>('createTag', { name })
-      set({ tags: [...get().tags, { ...result.tag, itemCount: 0 }], notice: '已创建标签「' + result.tag.name + '」' })
+      set({ tags: [...get().tags, { ...result.tag, itemCount: 0 }] })
+      notify('success', '已创建标签「' + result.tag.name + '」')
     } catch (failure) {
       set({ error: failure instanceof Error ? failure.message : String(failure) })
     }
@@ -45,8 +49,8 @@ export function createTagActions(host: TagActionHost) {
       // 改名不换 id：当前标签范围与文章关联都保持不变，只替换显示名。
       set({
         tags: get().tags.map((tag) => tag.id === id ? { ...tag, name: result.tag.name } : tag),
-        notice: '已把标签改名为「' + result.tag.name + '」',
       })
+      notify('success', '已把标签改名为「' + result.tag.name + '」')
     } catch (failure) {
       set({ error: failure instanceof Error ? failure.message : String(failure) })
     }
@@ -61,8 +65,8 @@ export function createTagActions(host: TagActionHost) {
         tags: get().tags.filter((tag) => tag.id !== id),
         items: get().items.map((item) => ({ ...item, tagIds: (item.tagIds ?? []).filter((tagId) => tagId !== id) })),
         ...(selected ? { navSelection: { kind: 'virtual' }, filter: 'all', navCursor: { kind: 'filter', filter: 'all' } } : {}),
-        notice: '已删除标签（文章与阅读状态不受影响）',
       })
+      notify('success', '已删除标签（文章与阅读状态不受影响）')
       if (selected) {
         persistView()
         await reload()

@@ -1336,13 +1336,6 @@ export function createReader(store: ReaderStore): () => ReactNode {
           </form>
         )}
         {state.error !== undefined && <div className="dsh-rss-status dsh-rss-status--error" role="alert">{state.error}</div>}
-        {state.notice !== undefined && (
-          <div className="dsh-rss-status">
-            <span role="status">{state.notice}</span>
-            <button type="button" className="dsh-rss-btn dsh-rss-btn--ghost"
-              style={{ marginLeft: 8 }} onClick={() => store.dismissNotice()}>知道了</button>
-          </div>
-        )}
         {state.undo !== undefined && (
           <div style={{ padding: '6px 20px', fontSize: 12, background: 'color-mix(in srgb, currentColor 8%, transparent)' }}>
             已把 {state.undo.ids.length} 条标为已读 ·{' '}
@@ -1401,7 +1394,6 @@ export function createReader(store: ReaderStore): () => ReactNode {
             folders={state.folders}
             busy={state.feedsBusy}
             report={state.importReport}
-            notice={state.notice}
             discovery={state.discovery}
             onImport={(text) => { void store.importOpml(text) }}
             onExport={() => { void store.exportOpml() }}

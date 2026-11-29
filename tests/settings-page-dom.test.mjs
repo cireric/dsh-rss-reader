@@ -913,9 +913,9 @@ test('R11 07 恢复默认确认：一次 reset 请求、四项生效值全默认
     assert.deepEqual(saves.map((entry) => entry.payload), [{ resetToDefaults: true }],
       '确认后必须一次请求完成，且入参只有 resetToDefaults（客户端不做逐项 patch）')
     assert.deepEqual(h.store.get().settings.effective, TUNABLE_DEFAULTS, '四项生效值必须全部等于默认值')
-    assert.equal(h.store.get().notice, '已恢复 3 项默认值', 'N 是实际发生变化的项数（这里三项不是默认）')
-    assert.ok([...h.win.document.querySelectorAll('[role="status"]')]
-      .some((node) => node.textContent === '已恢复 3 项默认值'), '提示必须可见（全局 notice）')
+    assert.equal(h.store.get().notices.at(-1)?.message, '已恢复 3 项默认值', 'N 是实际发生变化的项数（这里三项不是默认）')
+    assert.ok([...h.win.document.querySelectorAll('[data-rss-notice-message]')]
+      .some((node) => node.textContent === '已恢复 3 项默认值'), '提示必须可见（全局通知浮层）')
     assert.equal(h.$('[data-rss-reset-defaults]').disabled, true, '恢复后四项全默认 ⇒ 按钮转为禁用')
   } finally {
     h.cleanup()
@@ -1263,9 +1263,9 @@ test('R11 04 手动清理：确认后执行第二次请求，状态条显示实�
     assert.equal(cleanups[0].payload.dryRun, true, '第一次仍是预演')
     assert.equal('dryRun' in cleanups[1].payload, false, '第二次执行不许带 dryRun（缺省 = 执行）')
     assert.equal(h.$('[data-rss-cleanup-confirm]'), null, '确认后确认框关闭')
-    await h.waitFor(() => (h.store.get().notice ?? '').includes('已清理 1 条旧条目'), { label: '清理结果 notice' })
-    const notice = h.store.get().notice ?? ''
-    assert.match(notice, /已清理 1 条旧条目/, '状态条必须如实报实际删除条数')
+    await h.waitFor(() => (h.store.get().notices.at(-1)?.message ?? '').includes('已清理 1 条旧条目'), { label: '清理结果通知' })
+    const notice = h.store.get().notices.at(-1)?.message ?? ''
+    assert.match(notice, /已清理 1 条旧条目/, '通知必须如实报实际删除条数')
     assert.match(notice, /释放约 2 KB/, '状态条必须带释放量（2048 字符 ≈ 2 KB）')
     await h.waitFor(() => h.store.get().items.every((entry) => entry.id !== 'old-read'),
       { label: '列表重载后不再有已清理条目' })
@@ -1285,8 +1285,8 @@ test('R11 04 手动清理：0 条不弹框，直接回报「没有可清理的�
     await openSettings(h)
     const before = h.itemsNow()
     h.$('[data-rss-cleanup-now]').click()
-    await h.waitFor(() => (h.store.get().notice ?? '').includes('没有可清理的条目'), { label: '0 条的结果 notice' })
-    assert.match(h.store.get().notice ?? '', /没有可清理的条目/, '0 条必须直接回报，不弹框')
+    await h.waitFor(() => (h.store.get().notices.at(-1)?.message ?? '').includes('没有可清理的条目'), { label: '0 条的结果通知' })
+    assert.match(h.store.get().notices.at(-1)?.message ?? '', /没有可清理的条目/, '0 条必须直接回报，不弹框')
     assert.equal(h.$('[data-rss-cleanup-confirm]'), null, '0 条绝不弹确认框')
     assert.equal(h.requests.filter((entry) => entry.endpoint === 'cleanup').length, 1, '0 条只发一次预演')
     assert.deepEqual(h.itemsNow(), before, '0 条时同样不删任何东西')

@@ -3576,6 +3576,9 @@ test('R2-02 列表滚动去抖：连续滚动只写一次，关面板 flush 最�
   const prefs = { value: undefined, writes: [] }
   const h = await mountReader({ items: readingPositionItems(), prefs, timers })
   await h.settle()
+  // 挂载时的自动 refresh 会入队一条轮转轮信息通知（FR-03 02），它自带一个 10s 定时器；
+  // 本用例只数滚动去抖的定时器，先清掉这份与滚动无关的挂载产物。
+  h.store.clearNotices()
   const list = h.arm(h.box('list'), { scrollHeight: 3000, clientHeight: 300 })
   // 首屏后选中项落在 a1；给它可测几何，避免跟随规则在滚动断言前自己动滚动条。
   armRows(h, { base: 900, gap: 300 })
@@ -3654,6 +3657,8 @@ test('R2-02 保存的滚动位置超过当前可滚范围：夹到最近有效�
 
   h.releaseOverview()
   await h.settle()
+  // 挂载自动 refresh 的轮转轮通知自带定时器；它与本用例要数的「恢复副作用」无关。
+  h.store.clearNotices()
 
   assert.equal(h.scrollTop(list), 2700, '5000 必须夹到 scrollHeight - clientHeight = 2700')
   // 真浏览器会为「把 scrollTop 写成 2700」派发一次 scroll 事件。恢复时记下的必须是**夹取后**的值，
@@ -6266,6 +6271,8 @@ test('FR-02 A10：被节流时按钮旁「还需等 Ns」，到期后按钮恢�
     },
   })
   await h.settle()
+  // 挂载自动 refresh 的轮转轮信息通知自带定时器；本用例只数单源冷却的定时器。
+  h.store.clearNotices()
   const buttonOf = () => h.win.document.querySelector('[data-rss-feed-refresh="a"]')
   assert.ok(buttonOf(), '前置：失败源有刷新按钮')
   assert.equal(timers.pending().length, 0, '没有待冷却的源时不许留定时器')

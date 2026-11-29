@@ -247,13 +247,10 @@ export interface ReaderState {
   discovery: DiscoveryResult | undefined
   /** 订阅管理里的忙碌标记（导入要逐源抓取，可能数秒） */
   feedsBusy: boolean
-  /** 一次性提示（如清理结果）：显示后由用户下一个动作清掉，不设定时器 */
-  notice: string | undefined
   /**
-   * 统一通知队列（FR-03 01）：主栏顶部浮层的数据源，旧 → 新。
+   * 统一通知队列（FR-03）：主栏顶部浮层的数据源，旧 → 新。
    *
-   * 与上面的 `notice` 并存只是**本票的过渡形态**：本票只接入「新建文件夹成功」一个真实入口，
-   * 其余旧写入点按票面留在原处；等 02 票删掉 `notice` 之后，队列成为唯一通知载体。
+   * 全局成功 / 信息 / 失败事件都走它；旧 `notice` 字段已删除，不再有第二套全局提示条。
    * 放 state 而定时器不放 state：渲染需要队列，计时不需要触发重渲染。
    */
   notices: readonly Notice[]
@@ -271,7 +268,7 @@ export interface ReaderState {
    * 最近一次单源刷新的结果行（FR-02 §3.6）：成功 / 仍失败 / 在途各一句。
    *
    * 独立于失败横幅：成功后目标源会从 `feeds` 里消失，结果行仍要留着让用户看见「已刷新」。
-   * 不写 `notice`（那是轮转轮的「本轮尝试 X/Y」口径）。
+   * 不占用轮转轮口径的全局通知（那是 `notify('info', …)` 的事）。
    */
   feedRefreshResult: { feedId: string; ok: boolean; message: string } | undefined
   /**
@@ -481,7 +478,7 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
   let state: ReaderState = {
     items: [], feeds: [], folders: [], tags: [], unread: 0, unreadSplit: undefined, filter: 'all',
     selectedId: undefined, loading: true, error: undefined, undo: undefined,
-    view: 'list', layout: 'list', markAllRange: 'all', displayWindow: 'all', accountWindow: 'all', showUnread: DEFAULT_VIEW_PREFERENCES.showUnread, onlyRunnable: DEFAULT_VIEW_PREFERENCES.onlyRunnable, settings: undefined, settingsError: undefined, rsshubSettings: undefined, rsshubSettingsError: undefined, settingsWarningDismissed: false, explore: undefined, sourcePack: undefined, article: undefined, translations: new Map(), translationMode: 'original', translationInfo: undefined, translateConfirm: undefined, translateTarget: DEFAULT_TARGET_LANGUAGE, translatePending: undefined, notice: undefined, notices: [], noticeDurationMs: DEFAULT_VIEW_PREFERENCES.noticeDurationMs, feedRefreshBusy: {}, feedRefreshResult: undefined, feedRefreshNextAt: {},
+    view: 'list', layout: 'list', markAllRange: 'all', displayWindow: 'all', accountWindow: 'all', showUnread: DEFAULT_VIEW_PREFERENCES.showUnread, onlyRunnable: DEFAULT_VIEW_PREFERENCES.onlyRunnable, settings: undefined, settingsError: undefined, rsshubSettings: undefined, rsshubSettingsError: undefined, settingsWarningDismissed: false, explore: undefined, sourcePack: undefined, article: undefined, translations: new Map(), translationMode: 'original', translationInfo: undefined, translateConfirm: undefined, translateTarget: DEFAULT_TARGET_LANGUAGE, translatePending: undefined, notices: [], noticeDurationMs: DEFAULT_VIEW_PREFERENCES.noticeDurationMs, feedRefreshBusy: {}, feedRefreshResult: undefined, feedRefreshNextAt: {},
     importReport: undefined, discovery: undefined, feedsBusy: false,
     navSelection: { kind: 'virtual' }, perFeedUnread: {}, navVisible: true,
     reading: DEFAULT_READING_PREFERENCES, duplicates: {},
@@ -576,15 +573,8 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
     armNoticeTimer(newest.id, duration)
   }
 
-  /**
-   * 关闭通知。带 id = 新队列语义；不带 id 是本票的过渡分支：旧 `state.notice` 的「知道了」
-   * 还在用无参版本，02 票删掉旧字段时会把这个重载一起收口。
-   */
-  const dismissNotice = (id?: number): void => {
-    if (id === undefined) {
-      set({ notice: undefined })
-      return
-    }
+  /** 关闭通知：只移除这一条（旧无参 `dismissNotice()` 随 `state.notice` 一起删除）。 */
+  const dismissNotice = (id: number): void => {
     cancelNoticeTimer(id)
     noticeRemaining.delete(id)
     noticePauseDepth.delete(id)
@@ -984,7 +974,7 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
   // 标签域（四个动作 + 写盘队列 + 失败代数）已搬进 src/client/tag-actions.ts ——
   // 按边界表，它们只碰 tags 与条目的 tagIds，共享 get / set / rpc 三样。
   const tagActions = createTagActions({
-    get, set, rpc: deps.rpc, log: deps.log, persistView, reload: () => listActions.load('overview'),
+    get, set, rpc: deps.rpc, log: deps.log, persistView, reload: () => listActions.load('overview'), notify,
   })
 
   // 搜索域工厂放在最后：与标签域同形（const，不是 let | undefined），调用点不必写 ?. ——
@@ -1008,11 +998,12 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
     currentListVersion: () => listVersion,
     viewMemory: { restored: () => viewRestored, read: readViewPreferences, apply: applyRestoredView },
     refreshDuplicateHints,
+    notify,
   })
 
   // OPML 域放在最后（const，与搜索/标签同形）。
   const opmlActions = createOpmlActions({
-    set, rpc: deps.rpc, saveFile: deps.saveFile, reload: () => listActions.load('overview'),
+    set, rpc: deps.rpc, saveFile: deps.saveFile, reload: () => listActions.load('overview'), notify,
   })
 
   const folderActions = createFolderActions({
@@ -1029,16 +1020,16 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
   })
 
   const feedActions = createFeedActions({
-    get, set, rpc: deps.rpc, reload: () => listActions.load('overview'), persistView,
+    get, set, rpc: deps.rpc, reload: () => listActions.load('overview'), persistView, notify,
   })
 
   // 设置域（R11 01）：只读快照 + 视图开关。写路径是 02 票的 saveSettings。
-  const settingsActions = createSettingsActions({ get, set, rpc: deps.rpc, log: deps.log })
+  const settingsActions = createSettingsActions({ get, set, rpc: deps.rpc, log: deps.log, notify })
 
   // 翻译域（R7 01）：只写 translations；正文块本身归 article，动作只读不写。
   // R7 06：首次外发确认标记复用设置域的保存串行链（走 saveSettings 的 patch，不新开端点）。
   const translateActions = createTranslateActions({
-    get, set, rpc: deps.rpc, log: deps.log, persistView,
+    get, set, rpc: deps.rpc, log: deps.log, persistView, notify,
     saveNoticeAck: async () => (await settingsActions.saveSetting('translateNoticeAck', true)).ok,
   })
 
@@ -1106,7 +1097,6 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
     takeListScrollTop,
     ...navActions, ...opmlActions, ...feedActions,
     hideNamespace,
-    /** 通知队列（FR-03 01）：旧 `notice` 的「知道了」仍走无参分支，02 票收口。 */
     notify, dismissNotice, pauseNotice, resumeNotice, clearNotices,
     ...listActions,
     ...folderActions,

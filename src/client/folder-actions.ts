@@ -22,7 +22,7 @@ export interface FolderActionHost {
   reload: () => Promise<void>
   /** 改完导航状态后记住它。 */
   persistView: () => void
-  /** 统一通知队列（FR-03 01）：本票只把「新建文件夹成功」接进来，其余写入点保持旧态。 */
+  /** 统一通知队列（FR-03 02）：四个成功事件全部走这里，旧 `state.notice` 不再存在。 */
   notify: (level: NoticeLevel, message: string) => void
 }
 
@@ -32,7 +32,7 @@ export function createFolderActions(host: FolderActionHost) {
     try {
       const result = await rpc<{ folders: FolderView[] }>('createFolder', { name })
       applyFolders(result.folders)
-      // FR-03 01 的第一个真实入口：文案原样搬运（D9 不重写），只是从旧 state.notice 换成队列。
+      // 文案原样搬运（D9 不重写），只是从旧 state.notice 换成队列。
       notify('success', '已创建文件夹「' + name.trim() + '」')
       await reload()
     } catch (failure) {
@@ -51,7 +51,7 @@ export function createFolderActions(host: FolderActionHost) {
         set({ navSelection: { kind: 'folder', folder: to.trim() }, navCursor: { kind: 'folder', folder: to.trim() } })
         persistView()
       }
-      set({ notice: '已把文件夹「' + from + '」改名为「' + to.trim() + '」' })
+      notify('success', '已把文件夹「' + from + '」改名为「' + to.trim() + '」')
       await reload()
     } catch (failure) {
       set({ error: failure instanceof Error ? failure.message : String(failure) })
@@ -73,7 +73,7 @@ export function createFolderActions(host: FolderActionHost) {
       } else if (cursorOnIt) {
         set({ navCursor: { kind: 'filter', filter: get().filter } })
       }
-      set({ notice: '已删除文件夹「' + name + '」，' + result.detached + ' 个订阅变为未分类' })
+      notify('success', '已删除文件夹「' + name + '」，' + result.detached + ' 个订阅变为未分类')
       await reload()
     } catch (failure) {
       set({ error: failure instanceof Error ? failure.message : String(failure) })
@@ -88,7 +88,7 @@ export function createFolderActions(host: FolderActionHost) {
         folder: folder ?? null,
       })
       applyFolders(result.folders)
-      set({ notice: folder === undefined ? '已把订阅移出分类' : '已把订阅移到「' + folder + '」' })
+      notify('success', folder === undefined ? '已把订阅移出分类' : '已把订阅移到「' + folder + '」')
       await reload()
     } catch (failure) {
       set({ error: failure instanceof Error ? failure.message : String(failure) })
