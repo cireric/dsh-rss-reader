@@ -513,22 +513,55 @@ interface NoticeStackProps {
   readonly onResume: (id: number) => void
 }
 
+interface NoticeRow {
+  readonly notice: Notice
+  readonly leaving: boolean
+}
+
+/** 正在退场的副本 + 被移除时占的槽位（按当时的渲染行计，含更早的残影）。 */
+interface LeavingNotice {
+  readonly notice: Notice
+  readonly index: number
+}
+
+/**
+ * 拼渲染行：活着的按队列顺序，残影插回各自被移除时的槽位。
+ *
+ * 不能把残影追加到队尾：那样下面每条都会上移一格，关闭顶部一条时残影会从栈底冒出来。
+ * 槽位越界（期间队列被清空 / 通知变少）就夹到末尾，残影总能在栈内画完动画。
+ */
+function buildNoticeRows(notices: readonly Notice[], leaving: readonly LeavingNotice[]): readonly NoticeRow[] {
+  const rows: NoticeRow[] = notices.map((notice) => ({ notice, leaving: false }))
+  const liveIds = new Set(notices.map((notice) => notice.id))
+  for (const ghost of [...leaving].sort((left, right) => left.index - right.index)) {
+    if (liveIds.has(ghost.notice.id)) continue
+    rows.splice(Math.min(ghost.index, rows.length), 0, { notice: ghost.notice, leaving: true })
+  }
+  return rows
+}
+
 /**
  * 顶部通知浮层（FR-03 01）。
  *
- * 队列真相在 store；这里只做三件纯呈现的事：按旧→新渲染、为被移除的条目留 150ms 离场副本、
- * 在「焦点原本在该条内」时把焦点还给面板根。离场副本是必要的：React 一移除节点就画不出退出
- * 动画，而只做进入动画会让关闭显得「啪」地消失。
+ * 队列真相在 store；这里只做三件纯呈现的事：按旧→新渲染、为被移除的条目留 150ms 离场副本
+ * （留在**原来的槽位**，否则其余通知会在动画期间跳位）、在「焦点原本在该条内」时把焦点还给
+ * 面板根。离场副本是必要的：React 一移除节点就画不出退出动画，而只做进入动画会让关闭显得
+ * 「啪」地消失。
  */
 function NoticeStack(props: NoticeStackProps): ReactNode {
   const { notices, root, onDismiss, onPause, onResume } = props
-  const [leaving, setLeaving] = useState<readonly Notice[]>([])
+  const [leaving, setLeaving] = useState<readonly LeavingNotice[]>([])
   const previous = useRef<readonly Notice[]>(notices)
   const exitTimers = useRef(new Map<number, number>())
   const focusedId = useRef<number | null>(null)
 
   useLayoutEffect(() => {
     const currentIds = new Set(notices.map((notice) => notice.id))
+    // 槽位按上一帧**真正渲染的行**记（活着的 + 更早的残影）：只按上一帧队列算，连续关闭
+    // 两条时第二条会插到第一条残影前面。
+    const slotOf = new Map(
+      buildNoticeRows(previous.current, leaving).map((row, index) => [row.notice.id, index]),
+    )
     const removed = previous.current.filter((notice) => !currentIds.has(notice.id))
     previous.current = notices
     if (removed.length === 0) return
@@ -539,15 +572,15 @@ function NoticeStack(props: NoticeStackProps): ReactNode {
     // 同一条可能在上一次离场动画还没结束时又被移除一次（理论上 id 自增不会发生），
     // 先清掉旧副本与旧定时器，保证一份 id 只有一条残影。
     setLeaving((current) => [
-      ...current.filter((notice) => !currentIds.has(notice.id) && !removed.some((entry) => entry.id === notice.id)),
-      ...removed,
+      ...current.filter((entry) => !currentIds.has(entry.notice.id) && !removed.some((gone) => gone.id === entry.notice.id)),
+      ...removed.map((notice) => ({ notice, index: slotOf.get(notice.id) ?? Number.MAX_SAFE_INTEGER })),
     ])
     for (const notice of removed) {
       const oldTimer = exitTimers.current.get(notice.id)
       if (oldTimer !== undefined) window.clearTimeout(oldTimer)
       const timer = window.setTimeout(() => {
         exitTimers.current.delete(notice.id)
-        setLeaving((current) => current.filter((entry) => entry.id !== notice.id))
+        setLeaving((current) => current.filter((entry) => entry.notice.id !== notice.id))
       }, NOTICE_EXIT_MS)
       exitTimers.current.set(notice.id, timer)
     }
@@ -559,12 +592,7 @@ function NoticeStack(props: NoticeStackProps): ReactNode {
     exitTimers.current.clear()
   }, [])
 
-  const rows = [
-    ...notices.map((notice) => ({ notice, leaving: false })),
-    ...leaving
-      .filter((notice) => !notices.some((live) => live.id === notice.id))
-      .map((notice) => ({ notice, leaving: true })),
-  ]
+  const rows = buildNoticeRows(notices, leaving)
   if (rows.length === 0) return null
   return (
     <div data-rss-notices="" className="dsh-rss-notices"

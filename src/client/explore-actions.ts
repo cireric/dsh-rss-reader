@@ -359,8 +359,11 @@ export function createExploreActions(host: ExploreActionHost) {
 
   /**
    * 连续订阅（D6）：只调现有 addFeed，成功后不关视图、不清表单，只给回执。
-   * addFeed 自己已经把通道异常发成错误通知；这里只把「校验不过」的 reason 再发一条，
-   * 保证探索页看见的是同一句可读原因（失败时不写回执）。
+   *
+   * `addFeed` 自己已经把**通道异常**发成 error 通知；这里对 `ok: false` 又 notify 一次，
+   * 所以通道异常确实会调用两次 —— 同 level + 同 message 被 D5 合并成一条，用户只看见一句。
+   * 校验失败（addFeed 返回 `failed[0].reason`，自己不发通知）则只有这里这一条。
+   * 分层不改：不为「谁负责通知」给 addFeed 加参数（那会造出第二套通道语义）。
    */
   const addExploreSubscription = async (): Promise<void> => {
     const explore = get().explore

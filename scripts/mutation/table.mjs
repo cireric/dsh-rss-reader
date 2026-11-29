@@ -3894,6 +3894,13 @@ export const MUTATIONS = [
     judgeTests: ['N16 通知消失时焦点归还面板根，随后 j / A 仍生效'],
     from: 'restoreRootFocus(root);',
     to: 'void root;' },
+  // 残影追加到队尾（修复前的病态）：关闭第一条后第二条会顶到首位、残影从栈底冒出来。
+  // N6b 断言「动画期间残影仍在首位」，当场翻红。
+  { id: 'client-通知残影回队尾', file: 'lib/client.js',
+    judges: ['notice-dom.test.mjs'],
+    judgeTests: ['N6b 关闭顶部一条：离场残影留在原槽位，后面的通知在动画期间不跳位'],
+    from: '\t\t\t\trows.splice(Math.min(ghost.index, rows.length), 0, {',
+    to: '\t\t\t\trows.push({' },
 
   // ── FR-03 03 取数失败 loadError（2026-11-29）────────────────────────────────
   // 把 overview 首屏的 loadError 写入改成「同时弹一条 error 通知」：页面状态被当成一次性动作结果，
@@ -3910,6 +3917,13 @@ export const MUTATIONS = [
     judgeTests: ['N7 无关动作成功不清 loadError（动作结果不是取数恢复）'],
     from: '\t\t\t\t\tnotify("success", "已创建标签「" + result.tag.name + "」");',
     to: '\t\t\t\t\tnotify("success", "已创建标签「" + result.tag.name + "」"); set({ loadError: void 0 });' },
+  // applyOverview 不再清 loadError（审查修复前的病态）：动作尾巴上的成功重取会留下旧红条，
+  // 页面内容已是新的而「加载失败」还挂着 —— N7 的 createFolder 用例当场翻红。
+  { id: 'client-动作重取不清 loadError', file: 'lib/client.js',
+    judges: ['notices.test.mjs'],
+    judgeTests: ['N7 动作尾巴上的成功重取会清 loadError（纯动作不回写页面才不清）'],
+    from: '\t\t\t\t\taccountWindow: window,\n\t\t\t\t\tunreadSplit: overview.unreadSplit,\n\t\t\t\t\tnextCursor: overview.nextCursor,\n\t\t\t\t\tloading: false,\n\t\t\t\t\tloadError: void 0,',
+    to: '\t\t\t\t\taccountWindow: window,\n\t\t\t\t\tunreadSplit: overview.unreadSplit,\n\t\t\t\t\tnextCursor: overview.nextCursor,\n\t\t\t\t\tloading: false,' },
 
   // ── FR-03 04 动作失败迁移（2026-11-29）─────────────────────────────────────
   // 动作失败不弹通知：隐藏站点写盘失败原本应发一条 error 通知；改成 `void 0` 后界面一片安静，

@@ -33,7 +33,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { AGENT_APPROVAL_NOTE, AGENT_HELP } from '../agent-help.js'
 import type { CleanupResult, ReadOnlySettingView, RsshubSettingsSnapshot, RsshubTestResult, SettingsSnapshot, TranslateInfo } from '../shared.js'
 import { changedNumberTunableKeys, parseTunableValue, TUNABLE_RANGES, type NumberTunableKey, type TunableKey } from '../settings-schema.js'
-import type { ReadingPreferences } from '../preferences.js'
+import { NOTICE_DURATION_MAX_MS, NOTICE_DURATION_MIN_MS, type ReadingPreferences } from '../preferences.js'
 import type { ResetSettingsResult, SaveRsshubSettingsResult, SaveSettingResult, TranslateRouteSettingsPatch } from './settings-actions.js'
 import {
   TRANSLATE_SETTINGS_NOTICE,
@@ -45,6 +45,14 @@ import { useSettingsDraft } from './settings-draft.js'
 
 /** 一分钟的毫秒数。毫秒是 `minRefreshIntervalMs` 的唯一真单位，分钟只是输入框的显示单位。 */
 const MINUTE_MS = 60_000
+
+/**
+ * 通知时长的秒边界：界面按秒编辑，毫秒（preferences.ts 的常量）是唯一真单位。
+ * 这里只做单位换算，不再写一份 1 / 60 —— 改边界时校验与红字一起走（ADR-0001）。
+ */
+const NOTICE_DURATION_MIN_SECONDS = NOTICE_DURATION_MIN_MS / 1000
+const NOTICE_DURATION_MAX_SECONDS = NOTICE_DURATION_MAX_MS / 1000
+const NOTICE_DURATION_RANGE_ERROR = '请输入 ' + NOTICE_DURATION_MIN_SECONDS + '–' + NOTICE_DURATION_MAX_SECONDS + ' 的整数秒'
 
 /**
  * 一行的解析模式：`integer` = 输入即目标值；`minutes` = 输入是分钟，转成毫秒再校验。
@@ -415,12 +423,12 @@ function NoticeDurationRow(props: NoticeDurationRowProps): ReactNode {
   const commit = (): void => {
     const text = draft.trim()
     if (!/^\d+$/.test(text)) {
-      setError('请输入 1–60 的整数秒')
+      setError(NOTICE_DURATION_RANGE_ERROR)
       return
     }
     const seconds = Number(text)
-    if (seconds < 1 || seconds > 60) {
-      setError('请输入 1–60 的整数秒')
+    if (seconds < NOTICE_DURATION_MIN_SECONDS || seconds > NOTICE_DURATION_MAX_SECONDS) {
+      setError(NOTICE_DURATION_RANGE_ERROR)
       return
     }
     setError(undefined)

@@ -180,8 +180,9 @@ export interface ReaderState {
    * 列表 / 搜索**取数失败**的一句话（FR-03 03 / ADR-0012）：页面内容来源失效时写在这里，
    * 由主栏常驻红条就地说明「这页为什么空着 / 为什么还是旧内容」。
    *
-   * 生命周期与动作失败通知刻意不同：不自动消失、不进通知队列，只在**同类取数下一次成功**时清空；
-   * 动作成功不许清它（历史教训：旧 `error` 被「下一次成功动作」清掉的那条耦合，只在这里切断）。
+   * 生命周期与动作失败通知刻意不同：不自动消失、不进通知队列，只在**同类取数成功**时清空。
+   * 纯动作成功本身不许清它（历史教训：旧 `error` 被「下一次成功动作」清掉的那条耦合，只在这里切断）；
+   * 动作尾巴上的重取会清 —— 那是真的重新取到了页面内容，旧红条已不再成立。
    */
   loadError: string | undefined
   /** 刚被「全部标记已读」的条目，供短时撤销 */
@@ -468,8 +469,9 @@ const browserDeps: ReaderStoreDeps = {
  * 搜索的 submitSearch、导航的 selectNav（经列表域入口）、toggleFeeds 与设置域的 open/closeSettings
  * 都会写 —— 它不属于任何一块的私有 state。
  *
- * `loadError`（FR-03 03）同样是列表 / 搜索共用的呈现状态：列表首屏、续页与搜索各写各的失败，
- * 并只在**自己这一类取数**下一次成功时清空；动作结果不读写它（ADR-0012 的两级划分）。
+ * `loadError`（FR-03 03）同样是列表 / 搜索共用的呈现状态：列表首屏、续页与搜索各写各的失败。
+ * **任何一次成功的 overview 落地都会清空它**——包括动作成功后顺手重取的那一次：那时页面内容
+ * 已经换成新的，旧红条就是假话。纯动作成功（createTag 等，不发取数）不碰它（ADR-0012 的两级划分）。
  *
  * 列表滚动位置（R2-02）的 `lastListScrollTop` / `restoredListScrollTop` / `listScrollTouched` 是列表域的
  * **模块内**值：刻意不进 state、不触发渲染；`rememberListScrollTop` 与选中共享同一个 300ms 去抖写手，
@@ -982,8 +984,8 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
   // 按边界表，它们只碰 tags 与条目的 tagIds，共享 get / set / rpc 三样。
   const tagActions = createTagActions({
     get, set, rpc: deps.rpc, log: deps.log, persistView,
-    // 动作尾巴上的重取不清 loadError（见 list-actions 的 preserveLoadError 注释）。
-    reload: () => listActions.load('overview', { preserveLoadError: true }), notify,
+    // 动作尾巴上的重取与用户发起的取数同一个落点：成功落地即清 loadError（见 applyOverview）。
+    reload: () => listActions.load('overview'), notify,
   })
 
   // 搜索域工厂放在最后：与标签域同形（const，不是 let | undefined），调用点不必写 ?. ——
@@ -1013,12 +1015,12 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
   // OPML 域放在最后（const，与搜索/标签同形）。
   const opmlActions = createOpmlActions({
     set, rpc: deps.rpc, saveFile: deps.saveFile,
-    reload: () => listActions.load('overview', { preserveLoadError: true }), notify,
+    reload: () => listActions.load('overview'), notify,
   })
 
   const folderActions = createFolderActions({
     get, set, rpc: deps.rpc, applyFolders,
-    reload: () => listActions.load('overview', { preserveLoadError: true }),
+    reload: () => listActions.load('overview'),
     persistView,
     notify,
   })
@@ -1030,7 +1032,7 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
   })
 
   const feedActions = createFeedActions({
-    get, set, rpc: deps.rpc, reload: () => listActions.load('overview', { preserveLoadError: true }), persistView, notify,
+    get, set, rpc: deps.rpc, reload: () => listActions.load('overview'), persistView, notify,
   })
 
   // 设置域（R11 01）：只读快照 + 视图开关。写路径是 02 票的 saveSettings。
@@ -1058,7 +1060,7 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
   const sourcePackActions = createSourcePackActions({
     get, set, rpc: deps.rpc, now: deps.now, notify,
     // 导入所选走宿主 opmlImport 写完订阅后，订阅列表必须重取（与 opml-actions.importOpml 一致）。
-    reload: () => listActions.load('overview', { preserveLoadError: true }),
+    reload: () => listActions.load('overview'),
   })
 
   /**

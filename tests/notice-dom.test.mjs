@@ -420,6 +420,37 @@ test('N6 DOM 关闭按钮只移除该条，失败通知同样可关闭', skip, a
   }
 })
 
+test('N6b 关闭顶部一条：离场残影留在原槽位，后面的通知在动画期间不跳位', skip, async () => {
+  const h = await mount({ items: [{ id: 'a1', feedId: 'f1', title: 'A' }] })
+  try {
+    h.store.clearNotices()
+    await h.waitFor(() => h.$$('[data-rss-notice]').length === 0, { label: '挂载通知离场' })
+    h.store.notify('success', '第一条')
+    h.store.notify('info', '第二条')
+    await h.settle()
+    const [first, second] = h.store.get().notices
+    assert.ok(first !== undefined && second !== undefined, '前置：两条通知都已入队')
+
+    h.$('[data-rss-notice-close="' + first.id + '"]').click()
+    // 不等 settle：慢机器上 150ms 的退场动画可能已经结束，这里只等残影上屏。
+    await h.waitFor(() => h.$('[data-rss-notice-leaving]') !== null, { label: '首条进入退场动画' })
+    const children = [...h.$('[data-rss-notices]').children]
+    // jsdom 没有布局引擎（getClientRects 是桩），量不了 y 坐标；DOM 顺序就是「槽位不变」的等价判据：
+    // 残影仍排首位，第二条就不会在动画期间上移。
+    assert.equal(children.length, 2, '一条活着的 + 一条残影')
+    assert.equal(children[0].getAttribute('data-rss-notice'), String(first.id), '残影必须留在原槽位（首位）')
+    assert.ok(children[0].hasAttribute('data-rss-notice-leaving'), '首位是离场副本')
+    assert.equal(children[0].getAttribute('aria-hidden'), 'true', '残影对读屏隐藏')
+    assert.equal(children[0].querySelector('button'), null, '残影不可交互')
+    assert.equal(children[1].getAttribute('data-rss-notice'), String(second.id), '第二条仍在残影之后，不跳位')
+
+    await h.waitFor(() => h.$$('[data-rss-notice]').length === 1, { label: '残影 150ms 后离场' })
+    assert.equal(liveNotices(h)[0]?.getAttribute('data-rss-notice'), String(second.id), '离场后第二条仍在')
+  } finally {
+    h.cleanup()
+  }
+})
+
 test('N13 设置页通知停留时长：1–60 秒、默认 10、改动生效并落盘、越界红字不落盘', skip, async () => {
   const prefs = { value: undefined, writes: [] }
   const h = await mount({ prefs })
