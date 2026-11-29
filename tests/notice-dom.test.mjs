@@ -1,0 +1,490 @@
+/**
+ * FR-03 01：通知浮层的 DOM 层验收（N1 / N4–N6 / N13–N16）。
+ *
+ * 为什么必须用真实 React + jsdom：本票一半的承诺是接线 —— pointerenter / focusin 暂停、
+ * × 只关一条、消失时焦点归还面板根、设置页改完立即生效。假 React 夹具忽略依赖数组、
+ * 也没有真正的事件冒泡与 activeElement，这些一条都表达不了。
+ *
+ * 装配沿 tests/settings-page-dom.test.mjs 的 loadStack/mount 样板：jsdom 与 react/react-dom
+ * 从 dsh checkout 解析，缺依赖则整组跳过；只桩本票会碰到的端点。
+ * 时钟走 store 的依赖接缝（deps.now / setTimeout / clearTimeout）：通知时长可以用毫秒级
+ * 推进来断言，不让每个 judge 真等 1 秒。退出动画用真实 150ms（组件内部 window.setTimeout），
+ * 测试只等它结束，不等通知时长。
+ */
+import { test, afterEach } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync, existsSync, readdirSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import vm from 'node:vm'
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
+const BUNDLE = join(ROOT, 'lib', 'client.js')
+const require_ = createRequire(join(ROOT, 'package.json'))
+
+function checkoutRoot() {
+  const home = process.env['HOME'] ?? ''
+  const candidates = [
+    process.env['DSH_CHECKOUT'],
+    join(home, 'dsh-harness'),
+    join(home, 'dsh'),
+    join(home, '.dsh', 'dsh-harness'),
+    join(home, 'deepseek-harness'),
+  ]
+  return candidates.find((candidate) => candidate !== undefined && existsSync(join(candidate, 'node_modules', '.pnpm')))
+}
+
+function pnpmPackage(checkout, prefix) {
+  const store = join(checkout, 'node_modules', '.pnpm')
+  const dir = readdirSync(store).find((entry) => entry.startsWith(prefix + '@'))
+  return dir === undefined ? undefined : join(store, dir, 'node_modules', prefix)
+}
+
+function loadStack() {
+  const checkout = checkoutRoot()
+  if (checkout === undefined) return undefined
+  try {
+    const jsdomPath = require_.resolve('jsdom', { paths: [checkout] })
+    const reactPath = pnpmPackage(checkout, 'react')
+    const reactDomPath = pnpmPackage(checkout, 'react-dom')
+    if (reactPath === undefined || reactDomPath === undefined) return undefined
+    return { JSDOM: require_(jsdomPath).JSDOM, reactPath, reactDomPath }
+  } catch (error) {
+    console.warn('[notice-dom] 真实 React/jsdom 装配失败，跳过本组测试：', error instanceof Error ? error.message : error)
+    return undefined
+  }
+}
+
+const STACK = loadStack()
+const skip = STACK === undefined ? { skip: '环境缺真实 React/jsdom（见本文件顶部说明）' } : {}
+
+const TUNABLE_DEFAULTS = {
+  refreshFeedsPerRound: 20,
+  refreshConcurrency: 5,
+  minRefreshIntervalMs: 600000,
+  cleanupAfterDays: 30,
+  rsshubBase: '',
+  translateProvider: '',
+  translateModel: '',
+  translateEffort: '',
+  translateNoticeAck: false,
+}
+
+const liveCleanups = []
+const NOTICE_EXIT_MS = 150
+
+async function waitFor(predicate, { timeout = 2000, interval = 5, label = '条件' } = {}) {
+  const deadline = Date.now() + timeout
+  for (;;) {
+    if (await predicate()) return
+    if (Date.now() >= deadline) throw new Error('等待超时（' + timeout + 'ms）：' + label)
+    await new Promise((resolve) => setTimeout(resolve, interval))
+  }
+}
+
+/** 捕获式假时钟：与 notices.test.mjs 同形；只由 store 的依赖接缝使用。 */
+function fakeClock() {
+  let now = 0
+  let seq = 0
+  const jobs = new Map()
+  return {
+    now: () => now,
+    setTimeout(handler, ms) {
+      seq += 1
+      jobs.set(seq, { id: seq, handler, ms, due: now + ms })
+      return seq
+    },
+    clearTimeout(handle) { jobs.delete(handle) },
+    advance(ms) {
+      const target = now + ms
+      for (;;) {
+        const due = [...jobs.values()].filter((job) => job.due <= target).sort((a, b) => a.due - b.due)
+        if (due.length === 0) break
+        const job = due[0]
+        jobs.delete(job.id)
+        now = job.due
+        job.handler()
+      }
+      now = target
+    },
+    pending() { return [...jobs.values()].map((job) => ({ ms: job.ms, due: job.due })) },
+    size() { return jobs.size },
+  }
+}
+
+/**
+ * 起一个 DOM 环境 + 渲染真实 Reader。只保留本票需要的桩：
+ * overview / settings / 视图记忆 / 标读（j 只选中，不标读，但 A 的确认框不写库）。
+ */
+async function mount({ items = [], prefs = { value: undefined, writes: [] }, settings } = {}) {
+  const { JSDOM } = STACK
+  const globalSnapshot = {}
+  for (const key of ['window', 'document', 'HTMLElement', 'Element', 'Node', 'KeyboardEvent', 'PointerEvent', 'MouseEvent', 'ResizeObserver', 'fetch']) {
+    globalSnapshot[key] = globalThis[key]
+  }
+  const dom = new JSDOM('<!DOCTYPE html><html><body><div id="root"></div></body></html>', { pretendToBeVisual: true })
+  const win = dom.window
+  globalThis.window = win
+  globalThis.document = win.document
+  globalThis.HTMLElement = win.HTMLElement
+  globalThis.Element = win.Element
+  globalThis.Node = win.Node
+  globalThis.KeyboardEvent = win.KeyboardEvent
+  globalThis.PointerEvent = win.PointerEvent
+  globalThis.MouseEvent = win.MouseEvent
+  // jsdom 无布局引擎：getClientRects 恒为空 ⇒ keyboard-routing 的「面板可见」守卫会直接 return。
+  win.Element.prototype.getClientRects = function () { return [{}] }
+  class ResizeObserverStub { observe() {} unobserve() {} disconnect() {} }
+  globalThis.ResizeObserver = ResizeObserverStub
+  win.ResizeObserver = ResizeObserverStub
+
+  const React = require_(STACK.reactPath)
+  const jsxRuntime = require_(join(STACK.reactPath, 'jsx-runtime'))
+  const createRoot = require_(join(STACK.reactDomPath, 'client')).createRoot
+
+  const storedItems = [...items]
+  const overviewNow = () => ({
+    feeds: [{ id: 'f1', title: '源一' }],
+    items: storedItems, folders: [], tags: [], unread: 0,
+    perFeedUnread: { f1: 0 }, refreshed: false,
+  })
+  const settingsState = settings ?? { effective: { ...TUNABLE_DEFAULTS }, defaults: { ...TUNABLE_DEFAULTS } }
+  const rsshubState = { instances: [], hiddenNamespaces: [], hideNsfw: true }
+  const ok = (value) => ({ ok: true, status: 200, json: async () => ({ ok: true, value }) })
+  const failEnvelope = (error) => ({ ok: true, status: 200, json: async () => ({ ok: false, error }) })
+  const requests = []
+  let pendingFetches = 0
+  const fetchStub = async (_url, init) => {
+    const body = JSON.parse(init.body)
+    requests.push({ endpoint: body.endpoint, payload: body.payload })
+    if (body.endpoint === 'settings') return ok({ settings: settingsState })
+    if (body.endpoint === 'rsshubSettings') return ok({ rsshub: rsshubState })
+    if (body.endpoint === 'translateInfo') return ok({ available: false, reason: 'no-model' })
+    if (body.endpoint === 'viewPreferences') return ok({ preferences: prefs.value })
+    if (body.endpoint === 'saveViewPreferences') {
+      prefs.value = body.payload?.preferences
+      prefs.writes.push(body.payload?.preferences)
+      return ok({ preferences: prefs.value })
+    }
+    if (body.endpoint === 'markRead' || body.endpoint === 'unmarkRead') {
+      const ids = Array.isArray(body.payload?.itemIds) ? body.payload.itemIds : []
+      for (const id of ids) {
+        const entry = storedItems.find((candidate) => candidate.id === id)
+        if (entry !== undefined) entry.readAt = body.endpoint === 'markRead' ? '2026-11-22T00:00:00.000Z' : undefined
+      }
+      return ok({ ...overviewNow(), changed: ids.length })
+    }
+    if (body.endpoint === 'overview' || body.endpoint === 'refresh') return ok(overviewNow())
+    if (body.endpoint === 'duplicateHints') return ok({ hints: [] })
+    return failEnvelope({ code: 'unknown-endpoint', message: '桩未实现 ' + body.endpoint, details: {} })
+  }
+  const trackedFetch = async (...args) => {
+    pendingFetches += 1
+    try { return await fetchStub(...args) } finally { pendingFetches -= 1 }
+  }
+  globalThis.fetch = trackedFetch
+  win.fetch = trackedFetch
+
+  const clock = fakeClock()
+  const nextTask = () => new Promise((resolve) => setTimeout(resolve, 0))
+  const settle = async ({ timeout = 2000 } = {}) => {
+    const deadline = Date.now() + timeout
+    let quiet = 0
+    while (Date.now() < deadline) {
+      await nextTask()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      if (pendingFetches > 0) { quiet = 0; continue }
+      quiet += 1
+      if (quiet >= 2) return
+    }
+    throw new Error('等界面稳定超时（' + timeout + 'ms）：在飞请求 ' + pendingFetches + ' 个')
+  }
+
+  let captured = null
+  win.__ModuleLoader__ = { load: (entry) => { captured = entry } }
+  vm.runInThisContext(readFileSync(BUNDLE, 'utf8'), { filename: 'client.js' })
+  assert.ok(captured !== null, 'bundle 没有调用 window.__ModuleLoader__.load')
+  const requireFn = (specifier) => {
+    if (specifier === 'react') return React
+    if (specifier === 'react/jsx-runtime') return jsxRuntime
+    throw new Error('未预期的外部依赖：' + specifier)
+  }
+  const exportsObj = captured.factory(requireFn)
+  const store = exportsObj.createReaderStore({
+    now: clock.now,
+    setTimeout: clock.setTimeout,
+    clearTimeout: clock.clearTimeout,
+  })
+  const reactRoot = createRoot(win.document.getElementById('root'))
+  reactRoot.render(React.createElement(exportsObj.createReader(store)))
+  await waitFor(() => win.document.getElementById('root').childNodes.length > 0, { label: 'Reader 首次上屏' })
+  await settle()
+
+  const press = (key, shiftKey = false) => {
+    const event = new win.KeyboardEvent('keydown', { key, shiftKey, bubbles: true, cancelable: true })
+    win.document.dispatchEvent(event)
+    return event.defaultPrevented
+  }
+  const cleanup = () => {
+    try { reactRoot.unmount() } catch (error) { console.warn('[notice-dom] 卸载失败：', error) }
+    dom.window.close()
+    for (const key of Object.keys(globalSnapshot)) {
+      try { globalThis[key] = globalSnapshot[key] } catch (error) { console.warn('[notice-dom] 全局还原失败：', key, error) }
+    }
+  }
+  liveCleanups.push(cleanup)
+  const $ = (selector) => win.document.querySelector(selector)
+  const $$ = (selector) => [...win.document.querySelectorAll(selector)]
+  return { win, store, clock, requests, press, settle, waitFor, cleanup, $, $$, prefs }
+}
+
+/** 把受控 input 的值设进去并派发 React 认的 input 事件（原生 setter 绕过 React 的 value tracker）。 */
+function setControlValue(win, element, value) {
+  const setter = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, 'value')?.set
+  if (setter === undefined) throw new Error('找不到 INPUT 的 value setter')
+  setter.call(element, value)
+  element.dispatchEvent(new win.Event('input', { bubbles: true }))
+}
+
+/** 进入设置页并等它上屏。 */
+async function openSettings(h) {
+  h.$('[data-rss-settings-open]').click()
+  await h.waitFor(() => h.$('[data-rss-settings-page]') !== null, { label: '设置页上屏' })
+  await h.settle()
+}
+
+/** 只查询「活着」的通知：离场动画的副本还挂在 DOM 上 150ms，但不再是队列成员。 */
+function liveNotices(h) {
+  return h.$$('[data-rss-notice]:not([data-rss-notice-leaving])')
+}
+
+async function notifyMany(h, entries) {
+  for (const [level, message] of entries) h.store.notify(level, message)
+  await h.settle()
+}
+
+afterEach(() => {
+  while (liveCleanups.length > 0) {
+    try { liveCleanups.pop()() } catch (error) { console.warn('[notice-dom] 收尾失败：', error) }
+  }
+})
+
+test('N1 三档通知：data-rss-notice-level 正确，每条除关闭按钮外没有 button', skip, async () => {
+  const h = await mount({ items: [{ id: 'a1', feedId: 'f1', title: 'A' }] })
+  try {
+    await notifyMany(h, [['success', '成功文案'], ['info', '信息文案'], ['error', '失败文案']])
+    const nodes = liveNotices(h)
+    assert.equal(nodes.length, 3, '三档各渲染一条')
+    assert.deepEqual(nodes.map((node) => node.getAttribute('data-rss-notice-level')), ['success', 'info', 'error'])
+    assert.deepEqual(nodes.map((node) => node.querySelector('[data-rss-notice-message]').textContent),
+      ['成功文案', '信息文案', '失败文案'], '文案走 data-rss-notice-message')
+    for (const node of nodes) {
+      const buttons = [...node.querySelectorAll('button')]
+      assert.equal(buttons.length, 1, 'N1：通知内除关闭按钮外不许有 button')
+      assert.ok(buttons[0].hasAttribute('data-rss-notice-close'), '唯一按钮必须是关闭按钮')
+    }
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('N4 DOM 通知到点自动消失（短时长）', skip, async () => {
+  const h = await mount({ items: [{ id: 'a1', feedId: 'f1', title: 'A' }] })
+  try {
+    h.store.setNoticeDurationMs(1_000)
+    await h.settle()
+    await notifyMany(h, [['success', '会消失']])
+    assert.equal(liveNotices(h).length, 1)
+    assert.deepEqual(h.clock.pending().map((job) => job.ms), [1000], '前置：1 秒通知定时器已武装')
+
+    h.clock.advance(1000)
+    await h.settle()
+    assert.equal(h.store.get().notices.length, 0, 'store 队列到点清空')
+    await h.waitFor(() => liveNotices(h).length === 0, { label: '通知节点从 DOM 消失（含 150ms 离场）' })
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('N5 DOM 悬停暂停计时，离开后按剩余时间消失', skip, async () => {
+  const h = await mount({ items: [{ id: 'a1', feedId: 'f1', title: 'A' }] })
+  try {
+    h.store.setNoticeDurationMs(1_000)
+    await h.settle()
+    await notifyMany(h, [['success', '悬停我']])
+    const notice = liveNotices(h)[0]
+    assert.ok(notice !== undefined)
+
+    // jsdom 有 PointerEvent；React 的 onPointerEnter 由 pointerover/pointerout 派生。
+    notice.dispatchEvent(new h.win.PointerEvent('pointerover', { bubbles: true, relatedTarget: null }))
+    await h.settle()
+    assert.equal(h.clock.pending().length, 0, '悬停必须清掉该条的定时器')
+
+    h.clock.advance(5_000)
+    await h.settle()
+    assert.equal(h.store.get().notices.length, 1, '悬停超过原时长后仍在')
+    assert.equal(liveNotices(h).length, 1)
+
+    notice.dispatchEvent(new h.win.PointerEvent('pointerout', { bubbles: true, relatedTarget: null }))
+    await h.settle()
+    assert.deepEqual(h.clock.pending().map((job) => job.ms), [1000], '离开后按剩余 1000ms 重排')
+    h.clock.advance(1000)
+    await h.settle()
+    assert.equal(h.store.get().notices.length, 0, '剩余时间到点后消失')
+
+    // focusin / focusout 同一语义：键盘用户聚焦关闭按钮时暂停
+    await notifyMany(h, [['info', '聚焦我']])
+    const close = h.$('[data-rss-notice-close]')
+    close.focus()
+    await h.settle()
+    assert.equal(h.win.document.activeElement, close)
+    assert.equal(h.clock.pending().length, 0, 'focusin 也必须暂停计时')
+    h.clock.advance(5_000)
+    await h.settle()
+    assert.equal(h.store.get().notices.length, 1, '聚焦超过原时长后仍在')
+    h.$('[data-dsh-rss-reader]').focus()
+    await h.settle()
+    assert.equal(h.clock.pending().length, 1, 'focusout 后恢复计时')
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('N6 DOM 关闭按钮只移除该条，失败通知同样可关闭', skip, async () => {
+  const h = await mount({ items: [{ id: 'a1', feedId: 'f1', title: 'A' }] })
+  try {
+    await notifyMany(h, [['success', '成功一'], ['error', '失败二']])
+    const [first] = h.store.get().notices
+    h.$('[data-rss-notice-close="' + first.id + '"]').click()
+    await h.settle()
+    assert.deepEqual(h.store.get().notices.map((notice) => notice.message), ['失败二'], '只移除被点的那条')
+    assert.deepEqual(liveNotices(h).map((node) => node.querySelector('[data-rss-notice-message]').textContent), ['失败二'])
+
+    const errorClose = h.$('[data-rss-notice-close="' + h.store.get().notices[0].id + '"]')
+    assert.equal(errorClose.getAttribute('aria-label'), '关闭通知', 'N15：关闭按钮必须有无障碍名')
+    errorClose.click()
+    await h.settle()
+    assert.equal(h.store.get().notices.length, 0, '失败通知也可以手动关闭')
+    await h.waitFor(() => liveNotices(h).length === 0, { label: '两条通知都从 DOM 离场' })
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('N13 设置页通知停留时长：1–60 秒、默认 10、改动生效并落盘、越界红字不落盘', skip, async () => {
+  const prefs = { value: undefined, writes: [] }
+  const h = await mount({ prefs })
+  try {
+    await openSettings(h)
+    const row = h.$('[data-rss-setting="noticeDurationMs"]')
+    assert.ok(row !== null, '「显示」区必须有通知停留时长行')
+    assert.equal(row.querySelector('.dsh-rss-settings-label').textContent, '通知停留时长')
+    assert.match(row.textContent, /悬停或聚焦时暂停计时/, '帮助文案是验收项')
+    const input = row.querySelector('[data-rss-notice-duration]')
+    assert.ok(input !== null, '必须有小号视图偏好数值输入（不复用 settings.json 的 NumberSettingRow）')
+    assert.equal(input.value, '10', '默认 10 秒')
+    assert.equal(h.store.get().noticeDurationMs, 10_000)
+
+    input.focus()
+    setControlValue(h.win, input, '5')
+    input.blur()
+    await h.settle()
+    assert.equal(h.store.get().noticeDurationMs, 5_000, '改后立即生效')
+    assert.equal(prefs.value.noticeDurationMs, 5_000, '必须落进视图偏好')
+    assert.equal(prefs.writes.at(-1).noticeDurationMs, 5_000, '整份写必须带 noticeDurationMs')
+    assert.equal(h.requests.filter((entry) => entry.endpoint === 'saveSettings').length, 0,
+      '通知时长走视图偏好，不许写 settings.json')
+
+    const writesBefore = prefs.writes.length
+    for (const bad of ['0', '61', '1.5', 'abc', '']) {
+      input.focus()
+      setControlValue(h.win, input, bad)
+      input.blur()
+      await h.waitFor(() => h.$('[data-rss-notice-duration-error]') !== null, { label: bad + ' 的就地红字' })
+      assert.equal(input.value, bad, '越界输入必须保留，方便改：' + JSON.stringify(bad))
+      assert.equal(prefs.writes.length, writesBefore, '越界不落盘：' + JSON.stringify(bad))
+      assert.equal(h.store.get().noticeDurationMs, 5_000, '越界不许改生效值：' + JSON.stringify(bad))
+    }
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('N14 通知容器：主栏内绝对定位、顶部居中、pointer-events:none、z-index 5 且帮助/确认框在上层', skip, async () => {
+  const h = await mount({ items: [{ id: 'a1', feedId: 'f1', title: 'A' }] })
+  try {
+    await notifyMany(h, [['success', '定位']])
+    const container = h.$('[data-rss-notices]')
+    const notice = liveNotices(h)[0]
+    const main = container.parentElement
+    assert.ok(main.hasAttribute('data-rss-main-column'), '浮层必须挂在左栏右侧的主栏容器里')
+    assert.notEqual(main, h.$('[data-dsh-rss-reader]'), '定位基准是内容区，不是整个面板')
+    assert.equal(main.style.position, 'relative', '主栏容器必须 position:relative')
+    assert.equal(container.style.position, 'absolute', '容器绝对定位，不推动布局')
+    assert.equal(container.style.pointerEvents, 'none', '容器不挡下方按钮')
+    assert.equal(notice.style.pointerEvents, 'auto', '每条通知自身可交互')
+    assert.equal(container.style.zIndex, '5', 'z-index 5')
+    assert.equal(container.style.left, '50%', '顶部居中：left 50%')
+    assert.match(container.style.transform, /translateX\(-50%\)/, '顶部居中：translateX(-50%)')
+    // 帮助浮窗（6）/ 确认框（7）在样式表里都必须压过通知（5）。
+    // max-width 必须留在样式表里：写在 inline style 会压过 @container，窄面板保护就永远不生效。
+    const styleText = h.win.document.querySelector('style').textContent
+    assert.match(styleText, /\.dsh-rss-notices\s*\{[^}]*max-width:min\(560px, calc\(100% - 32px\)\)/,
+      '宽面板上限 560px，且窄面板保留 32px 边距')
+    assert.match(styleText, /\.dsh-rss-help\s*\{[^}]*z-index:6/, '帮助浮窗必须仍在通知之上')
+    assert.match(styleText, /\.dsh-rss-confirm\s*\{[^}]*z-index:7/, '确认框必须仍在通知之上')
+    assert.match(styleText, /@container[^{]*\{[^}]*\.dsh-rss-notices\s*\{[^}]*calc\(100% - 140px\)/,
+      '窄面板必须收窄到 calc(100% - 140px)，避免盖住失败横幅右侧按钮')
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('N15 无障碍：error=alert、success/info=status、关闭按钮有名、reduced-motion 无动画', skip, async () => {
+  const h = await mount({ items: [{ id: 'a1', feedId: 'f1', title: 'A' }] })
+  try {
+    await notifyMany(h, [['success', '成功'], ['info', '信息'], ['error', '失败']])
+    const nodes = liveNotices(h)
+    const roleOf = (level) => nodes.find((node) => node.getAttribute('data-rss-notice-level') === level).getAttribute('role')
+    assert.equal(roleOf('error'), 'alert', 'error 用 assertive 的 role=alert')
+    assert.equal(roleOf('success'), 'status', 'success 用 polite 的 role=status')
+    assert.equal(roleOf('info'), 'status', 'info 用 polite 的 role=status')
+    for (const node of nodes) {
+      assert.equal(node.querySelector('button').getAttribute('aria-label'), '关闭通知')
+    }
+    const styleText = h.win.document.querySelector('style').textContent
+    assert.match(styleText, /\.dsh-rss-notice\s*\{[^}]*animation:dsh-rss-notice-in 150ms/, '进入动画 150ms')
+    assert.match(styleText, /\.dsh-rss-notice--leaving\s*\{[^}]*animation:dsh-rss-notice-out 150ms/, '退出动画 150ms')
+    assert.match(styleText, /@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.dsh-rss-notice\s*\{\s*animation:none;?/,
+      'reduced-motion 下通知无动画')
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('N16 通知消失时焦点归还面板根，随后 j / A 仍生效', skip, async () => {
+  const h = await mount({
+    items: [{ id: 'a1', feedId: 'f1', title: 'A' }, { id: 'a2', feedId: 'f1', title: 'B' }],
+  })
+  try {
+    await notifyMany(h, [['error', '我要被关掉']])
+    const root = h.$('[data-dsh-rss-reader]')
+    const close = h.$('[data-rss-notice-close]')
+    close.focus()
+    assert.equal(h.win.document.activeElement, close, '前置：焦点在通知的关闭按钮上')
+    close.click()
+    await h.settle()
+    assert.equal(h.win.document.activeElement, root, 'N16：移除时焦点必须归还面板根，不许掉到 body')
+
+    const before = h.store.get().selectedId
+    h.press('j')
+    await h.settle()
+    assert.notEqual(h.store.get().selectedId, before, '之后按 j 仍能移动选中')
+    h.press('A')
+    await h.settle()
+    assert.ok(h.$('[data-rss-markall-confirm]') !== null, '之后按 A 仍能打开标读确认框')
+  } finally {
+    h.cleanup()
+  }
+})

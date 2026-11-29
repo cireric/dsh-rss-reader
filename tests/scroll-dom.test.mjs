@@ -3428,7 +3428,7 @@ function readingPositionItems() {
 function viewMemory(overrides = {}) {
   return {
     navSelection: { kind: 'virtual' }, filter: 'all', navVisible: true,
-    reading: DEFAULT_READING_PREFERENCES, ...overrides,
+    reading: DEFAULT_READING_PREFERENCES, noticeDurationMs: 10_000, ...overrides,
   }
 }
 
