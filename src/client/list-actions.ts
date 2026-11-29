@@ -718,40 +718,45 @@ export function createListActions(host: ListActionHost) {
   }
 
   /**
-   * 单源刷新的回包判定（FR-02 §3.6）。
+   * 单源刷新的回包判定（FR-02 §3.6 → FR-03 §5.4）。
    *
    * 服务端的 `refresh.outcome` 优先于 `feeds`：被节流 / 并入在途时**没有真的发起抓取**，
    * 所以不能拿目标源的 `lastFailure` 去伪造「刷新失败」，也不能给「已刷新」。
+   *
+   * 自 FR-03 05 起回包结果改走统一通知：常驻结果行与它的状态字段已删除，
+   * 界面只剩失败横幅 + 冷却倒计时。**节流是唯一不弹通知的分支（D12）**：它只是解释
+   * 「为什么没抓」，倒计时已经说明了，再弹一条 10 秒浮层反而多一层噪音。
    */
   const applyFeedRefreshOutcome = (feedId: string, overview: Overview, requestedAt: number): void => {
     const run = overview.refresh
     if (run?.outcome === 'in-flight') {
-      set({ feedRefreshResult: { feedId, ok: false, message: '已有一轮刷新在跑，本次未刷新' } })
+      // 在途 / 未就绪 / 已退订都是「被解释的未执行」，不是失败：info。
+      notify('info', '已有一轮刷新在跑，本次未刷新')
       return
     }
     if (run?.outcome === 'throttled') {
-      // 节流不是失败：只按回包给出的剩余时间设冷却。清掉旧结果，避免「已刷新」留在屏幕上。
-      set({ feedRefreshResult: undefined })
+      // D12：节流不弹通知，只按回包给出的剩余时间设冷却（行内「还需等 Ns」已经说明）。
       setFeedRefreshNextAt(feedId, now() + (run.waitMs ?? 0))
       return
     }
     if (run?.outcome === 'not-ready') {
-      set({ feedRefreshResult: { feedId, ok: false, message: '插件尚未就绪，本次未刷新' } })
+      notify('info', '插件尚未就绪，本次未刷新')
       return
     }
     const feed = overview.feeds.find((entry) => entry.id === feedId)
     if (feed === undefined) {
-      // 目标在请求前被退订（§3.7 的竞态）：这是行内结果，不是整面板错误。
-      set({ feedRefreshResult: { feedId, ok: false, message: '该源已不在订阅里' } })
+      // 目标在请求前被退订（§3.7 的竞态）：竞态不是失败，info，不升红。
+      notify('info', '该源已不在订阅里')
       return
     }
     // 「真发起了请求」才算消耗冷却：缺失目标时 attempted 0，抓都没抓。
     setFeedRefreshNextAt(feedId, requestedAt + FEED_REFRESH_COOLDOWN_MS)
-    set({
-      feedRefreshResult: feed.lastFailure === undefined
-        ? { feedId, ok: true, message: '「' + feed.title + '」已刷新' }
-        : { feedId, ok: false, message: '「' + feed.title + '」刷新失败：' + feed.lastFailure },
-    })
+    if (feed.lastFailure === undefined) {
+      notify('success', '「' + feed.title + '」已刷新')
+    } else {
+      // 成功 / 仍失败两条都带标题（D9：原结果行文案原样搬运）。
+      notify('error', '「' + feed.title + '」刷新失败：' + feed.lastFailure)
+    }
   }
 
   /** 当前浏览范围 → 请求体片段。load 与 refreshFeed 共用同一份构造，不写第二份（FR-02）。 */
@@ -870,11 +875,11 @@ export function createListActions(host: ListActionHost) {
       }
     } catch (failure) {
       if (singleFeed) {
-        // not-found 是「目标在请求前被退订」的正常竞态：写行内结果，不把整面板打红。
+        // not-found 是「目标在请求前被退订」的正常竞态：与回包缺目标同一句 info，不把整面板打红。
         if (failure instanceof RpcError && failure.code === 'not-found') {
-          set({ feedRefreshResult: { feedId: refreshFeedId, ok: false, message: failure.rawMessage } })
+          notify('info', failure.rawMessage)
         } else {
-          // 通道异常走错误通知（FR-03 04）；不伪造一个「刷新失败」的行内结果。
+          // 通道异常走 error 通知（FR-03 04）；不伪造一个「刷新失败」的结论。
           notify('error', failure instanceof Error ? failure.message : String(failure))
         }
         return
@@ -890,7 +895,7 @@ export function createListActions(host: ListActionHost) {
   }
 
   /**
-   * 单源刷新（FR-02）：只抓一个源，结果与冷却都落在行内状态。
+   * 单源刷新（FR-02）：只抓一个源，结果走通知（FR-03 05），冷却落行内状态。
    *
    * 不复用 load('refresh') 的全局分支 —— 那条会置 `loading` 并写轮转轮口径的通知（FR-03 02）。
    * 回包仍走同一份 applyOverview（load 的 options 分支），不复制落地逻辑。

@@ -576,14 +576,30 @@ test('R8b 04 空态三种文案分开：目录为空 / 筛选无命中 / 实例�
     filtered.cleanup()
   }
 
+  let failing = true
   const broken = await mount({
-    catalog: () => ({ error: { code: 'catalog-unavailable', message: '拉取路由表失败：连接超时', details: {} } }),
+    catalog: () => failing
+      ? { error: { code: 'catalog-unavailable', message: '拉取路由表失败：连接超时', details: {} } }
+      : { value: catalogPage() },
   })
   try {
+    // 挂载时的轮转轮信息通知与本例无关：清掉再断言「取数失败不弹通知」。
+    broken.store.clearNotices()
     await openExploreFromFeeds(broken)
     const errorText = broken.$('[data-rss-explore-error]')?.textContent ?? ''
     assert.match(errorText, /连接超时/, '不可达必须原样展示宿主 message，不是空列表')
+    assert.equal(broken.store.get().explore.loadError, 'catalog-unavailable: 拉取路由表失败：连接超时',
+      '目录取数失败写常驻 loadError')
+    assert.equal(broken.store.get().notices.length, 0, '取数失败不弹通知（ADR-0012）')
     assert.equal(broken.$('[data-rss-explore-empty]') ?? null, null, '错误态不许伪装成空列表')
+
+    // 同类取数下一次成功 ⇒ 清空 loadError（不靠下一次无关动作）。
+    failing = false
+    broken.store.setExploreQuery({ q: '恢复' })
+    await broken.waitFor(() => broken.store.get().explore?.loading === false
+      && broken.store.get().explore?.loadError === undefined, { label: '目录重取成功' })
+    await broken.settle()
+    assert.equal(broken.$('[data-rss-explore-error]') ?? null, null, '取数成功后常驻红字消失')
   } finally {
     broken.cleanup()
   }
@@ -756,6 +772,43 @@ test('R8b 04 添加失败：走错误通知显示原因，不给「已添加」�
     await h.waitFor(() => (h.$('[data-rss-notice-level="error"]')?.textContent ?? '').includes('不是可订阅的源'), { label: '错误通知' })
     assert.equal(h.$('[data-rss-explore-added]') ?? null, null, '失败时不许出现「已添加」回执')
     assert.equal(h.store.get().view, 'explore', '失败后仍停在探索视图（可以改了再试）')
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('N10 探索续页失败：loadError 常驻、已加载行保留；续页成功清空', skip, async () => {
+  let failing = true
+  const second = [{ ...BRANCHES, path: '/releases/:user/:repo', name: '仓库 Releases' }]
+  const h = await mount({
+    catalog: (payload) => payload?.cursor === 'C1'
+      ? (failing
+          ? { error: { code: 'catalog-unavailable', message: '续页请求失败', details: {} } }
+          : { value: catalogPage(second, { matched: 4 }) })
+      : { value: catalogPage(undefined, { matched: 4, nextCursor: 'C1' }) },
+  })
+  try {
+    h.store.clearNotices()
+    await openExploreFromFeeds(h)
+    const before = h.$$('[data-rss-explore-row]').length
+    assert.ok(before > 0, '前置：第一页有行')
+
+    h.$('[data-rss-explore-more]').click()
+    await h.waitFor(() => h.store.get().explore?.loadingMore === false
+      && h.store.get().explore?.loadError !== undefined, { label: '续页失败落地' })
+    await h.settle()
+    assert.equal(h.$('[data-rss-explore-error]')?.textContent, 'catalog-unavailable: 续页请求失败',
+      '续页失败写常驻 loadError')
+    assert.equal(h.$$('[data-rss-explore-row]').length, before, '续页失败不许清空已加载行')
+    assert.equal(h.store.get().notices.length, 0, '续页取数失败不弹通知')
+
+    failing = false
+    h.$('[data-rss-explore-more]').click()
+    await h.waitFor(() => h.store.get().explore?.loadingMore === false
+      && h.store.get().explore?.loadError === undefined, { label: '续页成功' })
+    await h.settle()
+    assert.equal(h.$('[data-rss-explore-error]') ?? null, null, '续页成功清掉常驻红字')
+    assert.equal(h.$$('[data-rss-explore-row]').length, before + 1, '续页成功追加新行')
   } finally {
     h.cleanup()
   }

@@ -47,7 +47,7 @@ function emptyExplore(): ExploreState {
     matched: undefined,
     loading: true,
     loadingMore: false,
-    error: undefined,
+    loadError: undefined,
     nextCursor: undefined,
     selected: undefined,
     draft: {},
@@ -103,7 +103,7 @@ export function createExploreActions(host: ExploreActionHost) {
     set({
       explore: {
         ...explore, items: [], nextCursor: undefined, matched: undefined,
-        loading: true, loadingMore: false, error: undefined,
+        loading: true, loadingMore: false,
       },
     })
     try {
@@ -126,18 +126,19 @@ export function createExploreActions(host: ExploreActionHost) {
           matched: page.matched,
           nextCursor: page.nextCursor,
           loading: false,
-          error: undefined,
+          // 同类取数成功：清掉上一次的常驻失败说明（ADR-0012）。
+          loadError: undefined,
         },
       })
     } catch (failure) {
       if (version !== pageVersion) return
       const current = get().explore
       if (current === undefined) return
-      // 目录失败不是「空列表」：错误原样留在视图里（catalog-unavailable / not-configured 的 message）。
+      // 目录失败不是「空列表」：错误原样留在视图里，不弹通知（catalog-unavailable / not-configured 的 message）。
       set({
         explore: {
           ...current, items: [], loading: false,
-          error: failure instanceof Error ? failure.message : String(failure),
+          loadError: failure instanceof Error ? failure.message : String(failure),
         },
       })
     }
@@ -187,7 +188,7 @@ export function createExploreActions(host: ExploreActionHost) {
       set({ onlyRunnable: nextOnlyRunnable })
       persistView()
     }
-    set({ explore: { ...next, items: [], nextCursor: undefined, matched: undefined, loading: true, error: undefined } })
+    set({ explore: { ...next, items: [], nextCursor: undefined, matched: undefined, loading: true } })
     void fetchFirstPage()
   }
 
@@ -248,6 +249,8 @@ export function createExploreActions(host: ExploreActionHost) {
           matched: page.matched,
           nextCursor: page.nextCursor,
           loadingMore: false,
+          // 续页成功也是同类取数成功：与首屏一样清掉常驻 loadError。
+          loadError: undefined,
         },
       })
     } catch (failure) {
@@ -257,7 +260,7 @@ export function createExploreActions(host: ExploreActionHost) {
       set({
         explore: {
           ...current, loadingMore: false,
-          error: failure instanceof Error ? failure.message : String(failure),
+          loadError: failure instanceof Error ? failure.message : String(failure),
         },
       })
     }
@@ -286,7 +289,6 @@ export function createExploreActions(host: ExploreActionHost) {
         builtUrl: undefined,
         building: false,
         receipt: undefined,
-        error: undefined,
       },
     })
   }

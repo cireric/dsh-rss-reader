@@ -6218,7 +6218,7 @@ test('FR-02 A8：失败横幅只为 lastFailure 的源渲染「刷新」按钮�
   assert.match(rows[0].textContent, /HTTP 502/, '最近错误要逐源显示')
 })
 
-test('FR-02 A9：点击「刷新」请求体带 refreshFeedId 与当前范围/窗口；仍失败时结果行带 lastFailure', skip, async () => {
+test('FR-02 A9：点击「刷新」请求体带 refreshFeedId 与当前范围/窗口；仍失败时发 error 通知（结果行已删）', skip, async () => {
   const h = await mountReader({
     items: [item({ id: 'a1', feedId: 'a' }), item({ id: 'b1', feedId: 'b' })],
     feeds: [
@@ -6250,10 +6250,12 @@ test('FR-02 A9：点击「刷新」请求体带 refreshFeedId 与当前范围/�
   assert.equal(typeof sent[0].payload.from, 'string', '载荷复用当前窗口（from）')
   assert.equal(typeof sent[0].payload.to, 'string', '载荷复用当前窗口（to）')
 
-  const result = h.win.document.querySelector('[data-rss-feed-refresh-result]')
-  assert.ok(result, '结果行必须在横幅下方出现')
-  assert.equal(result.textContent.trim(), '「源 A」刷新失败：HTTP 502',
-    '仍失败时文案逐字带「刷新失败：<lastFailure>」')
+  const notice = h.store.get().notices.at(-1)
+  assert.equal(notice?.level, 'error', 'N11：仍失败必须发 error 通知')
+  assert.equal(notice?.message, '「源 A」刷新失败：HTTP 502',
+    'N11：仍失败时通知文案逐字带「刷新失败：<lastFailure>」')
+  assert.equal(h.win.document.querySelector('[data-rss-feed-refresh-result]'), null,
+    'N11：常驻结果行已删除，只留通知')
 })
 
 test('FR-02 A10：被节流时按钮旁「还需等 Ns」，到期后按钮恢复可点', skip, async () => {
@@ -6284,6 +6286,7 @@ test('FR-02 A10：被节流时按钮旁「还需等 Ns」，到期后按钮恢�
 
   buttonOf().click()
   await h.settle()
+  assert.equal(h.store.get().notices.length, 0, 'N11 / D12：节流不弹通知，只靠倒计时说明')
   assert.equal(timers.pending().length, 1, '冷却期只留一个每秒 tick 的定时器')
   const wait = h.win.document.querySelector('[data-rss-feed-refresh-wait="a"]')
   assert.ok(wait, '冷却期必须显示等待文案')
@@ -6302,7 +6305,7 @@ test('FR-02 A10：被节流时按钮旁「还需等 Ns」，到期后按钮恢�
   assert.equal(timers.pending().length, 0, '到期后定时器必须停掉，不许空转')
 })
 
-test('FR-02 A11：成功后目标源从横幅消失，结果行仍保留', skip, async () => {
+test('FR-02 A11：成功后目标源从横幅消失，success 通知保留且结果行已删', skip, async () => {
   const h = await mountReader({
     items: [item({ id: 'a1', feedId: 'a' }), item({ id: 'b1', feedId: 'b' })],
     feeds: [
@@ -6326,12 +6329,14 @@ test('FR-02 A11：成功后目标源从横幅消失，结果行仍保留', skip,
 
   assert.equal(h.win.document.querySelector('[data-rss-feed-refresh-row="a"]'), null,
     '成功后目标源必须从失败横幅消失')
-  const result = h.win.document.querySelector('[data-rss-feed-refresh-result]')
-  assert.ok(result, '结果行独立于失败行：横幅没了它还在')
-  assert.equal(result.textContent.trim(), '「源 A」已刷新')
+  const notice = h.store.get().notices.at(-1)
+  assert.equal(notice?.level, 'success', 'N11：成功走 success 通知')
+  assert.equal(notice?.message, '「源 A」已刷新', 'N11：成功通知独立于失败行：横幅没了通知还在')
+  assert.equal(h.win.document.querySelector('[data-rss-feed-refresh-result]'), null,
+    'N11：结果行必须从界面消失')
 })
 
-test('FR-02 A13：请求期间按钮「刷新中…」且禁用；in-flight 回包文案「已有一轮刷新在跑，本次未刷新」', skip, async () => {
+test('FR-02 A13：请求期间按钮「刷新中…」且禁用；in-flight 回包发 info 通知「已有一轮刷新在跑，本次未刷新」', skip, async () => {
   let release
   const gate = new Promise((resolve) => { release = resolve })
   const h = await mountReader({
@@ -6355,9 +6360,11 @@ test('FR-02 A13：请求期间按钮「刷新中…」且禁用；in-flight 回�
 
   release()
   await h.settle()
-  const result = h.win.document.querySelector('[data-rss-feed-refresh-result]')
-  assert.ok(result)
-  assert.equal(result.textContent.trim(), '已有一轮刷新在跑，本次未刷新')
+  const notice = h.store.get().notices.at(-1)
+  assert.equal(notice?.level, 'info', 'N11：在途是解释不是失败，走 info')
+  assert.equal(notice?.message, '已有一轮刷新在跑，本次未刷新')
+  assert.equal(h.win.document.querySelector('[data-rss-feed-refresh-result]'), null,
+    'N11：结果行已删除')
   assert.equal(buttonOf().textContent.trim(), '刷新', '回包后按钮恢复文案')
   assert.equal(buttonOf().disabled, false)
 })

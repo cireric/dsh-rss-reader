@@ -3841,13 +3841,13 @@ export const MUTATIONS = [
     judgeTests: ['FR-02 A8：失败横幅只为 lastFailure 的源渲染「刷新」按钮，健康源没有；按钮不在列表行里'],
     from: 'const failing = state.feeds.filter((feed) => feed.lastFailure);',
     to: 'const failing = state.feeds;' },
-  // 结果行不看 lastFailure：仍失败的源也显示「已刷新」，用户会以为抓成功了。
-  // A9 的「刷新失败：HTTP 502」会翻红。
+  // 结果不看 lastFailure：仍失败的源也发「已刷新」通知，用户会以为抓成功了。
+  // N11 的「仍失败发 error 通知」会翻红；结果行已由 FR-03 05 删除，判据迁到通知级别与文案。
   { id: 'client-刷新结果不看 lastFailure', file: 'lib/client.js',
-    judges: ['scroll-dom.test.mjs'],
-    judgeTests: ['FR-02 A9：点击「刷新」请求体带 refreshFeedId 与当前范围/窗口；仍失败时结果行带 lastFailure'],
-    from: 'set({ feedRefreshResult: feed.lastFailure === void 0 ? {',
-    to: 'set({ feedRefreshResult: true ? {' },
+    judges: ['client-bundle.test.mjs'],
+    judgeTests: ['N11 / FR-02 A9（store）：仍失败发 error 通知；回包缺目标源发 info 通知且无冷却'],
+    from: 'if (feed.lastFailure === void 0) notify("success", "「" + feed.title + "」已刷新");',
+    to: 'if (true) notify("success", "「" + feed.title + "」已刷新");' },
 
   // ── FR-03 01 通知队列与浮层（2026-11-29）────────────────────────────────────
   // 上限从 3 改成 4：连发 4 条时第 1 条不再被丢，N2/N3 的「只剩 3 条且最旧消失」当场翻红。
@@ -3933,4 +3933,31 @@ export const MUTATIONS = [
     judgeTests: ['N9 DOM 设置页保存失败：只有行内红字，不出现任何通知'],
     from: 'log("warn", "[rss-reader] 保存设置失败", failure);',
     to: 'notify("error", "保存设置失败：" + message); log("warn", "[rss-reader] 保存设置失败", failure);' },
+
+  // ── FR-03 05 视图级通知与 FR-02 结果行收口（2026-11-29）──────────────────────
+  // 节流也弹通知：D12 明确「节流不弹、只倒计时」，多这一条 10 秒浮层会把「为什么没抓」
+  // 从行内说明变成噪音。N11 的 store 用例与 A10 的 DOM 用例都会看到 notices 非空。
+  { id: 'client-节流也弹通知', file: 'lib/client.js',
+    judges: ['client-bundle.test.mjs', 'scroll-dom.test.mjs'],
+    judgeTests: [
+      'N11 / FR-02 A10（store）：throttled 只按回包 waitMs 写冷却，不弹任何通知',
+      'FR-02 A10：被节流时按钮旁「还需等 Ns」，到期后按钮恢复可点',
+    ],
+    from: 'setFeedRefreshNextAt(feedId, now() + (run.waitMs ?? 0));',
+    to: 'notify("info", "本轮刷新被节流"); setFeedRefreshNextAt(feedId, now() + (run.waitMs ?? 0));' },
+  // 结果行仍保留：FR-03 05 已删除常驻结果行（成功 / 失败只走通知）。在失败横幅后重新塞回
+  // 旧的结果行节点，A11 的 `[data-rss-feed-refresh-result]` 必须为 null 会当场翻红。
+  // 注入点选 tagTarget 之前的 children 数组元素位置 —— from 在构建产物里恰好一次。
+  { id: 'client-结果行仍保留', file: 'lib/client.js',
+    judges: ['scroll-dom.test.mjs'],
+    judgeTests: ['FR-02 A11：成功后目标源从横幅消失，success 通知保留且结果行已删'],
+    from: '(state.view === "list" || state.view === "article") && tagTarget !== void 0 &&',
+    to: '/* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", { "data-rss-feed-refresh-result": "", role: "status", children: "「源 A」已刷新" }), (state.view === "list" || state.view === "article") && tagTarget !== void 0 &&' },
+  // 源包错误同时发通知：清单取数失败应只写常驻 loadError；再补一条 error 通知就把
+  // 「这页为什么空着」塞进 10 秒浮层。N10 的 store 用例（notices 计数 0）会翻红。
+  { id: 'client-源包错误同时发通知', file: 'lib/client.js',
+    judges: ['source-pack-client.test.mjs'],
+    judgeTests: ['N10 源包清单取数失败：loadError 常驻、不弹通知；同类取数成功清空'],
+    from: 'const state = get().sourcePack;\n\t\t\t\t\tif (state === void 0) return;\n\t\t\t\t\tset({ sourcePack: {\n\t\t\t\t\t\t...state,\n\t\t\t\t\t\tloading: false,\n\t\t\t\t\t\tloadError: failure instanceof Error ? failure.message : String(failure)',
+    to: 'const state = get().sourcePack;\n\t\t\t\t\tif (state === void 0) return;\n\t\t\t\t\tnotify("error", failure instanceof Error ? failure.message : String(failure));\n\t\t\t\t\tset({ sourcePack: {\n\t\t\t\t\t\t...state,\n\t\t\t\t\t\tloading: false,\n\t\t\t\t\t\tloadError: failure instanceof Error ? failure.message : String(failure)' },
 ]
