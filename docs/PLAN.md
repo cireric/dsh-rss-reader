@@ -8,8 +8,9 @@
 
 ## 当前
 
-**已裁定（2026-11-29）：先完成功能，再发版。** FR-01 已合入 `main`（`704a085`）；`package.json` 仍是 `0.3.0`，
-发版动作推迟到阶段 3 收口。远端 `origin/main` 与 `v0.3.0` tag 之间的差距在阶段 3 一次性补齐。
+**已裁定（2026-11-29）：先完成功能，再发版。** FR-01（`704a085`）与 FR-02（`b8933e9`）已合入 `main`，
+`main` 已 push（`d3eb838`，与 `origin/main` 同点）；`package.json` 仍是 `0.3.0`，发版动作推迟到阶段 3 收口。
+`origin/main` 与 `v0.3.0` tag 之间差 64 个提交，在阶段 3 一次性补齐。
 
 ## 阶段路线
 
@@ -19,12 +20,8 @@
 
 | # | 项 | 规模 | 状态 | 入口 |
 |---|---|---|---|---|
-| 1 | FR-02 单源刷新：失败源行内「刷新」 | 中（刷新链路高风险区） | **进行中**（spec 已立 [fr-02-single-feed-refresh](../.scratch/fr-02-single-feed-refresh/spec.md)，2026-11-29） | spec §3–§9 |
-| 2 | FR-03 统一提示/通知：顶部浮动 toast，成功绿 / 失败红，默认 10s 可配 | 中（纯客户端，跨 10+ 文件） | **已拍板做**（2026-11-29），FR-02 收口后启动 | [draft.md §4e](../.scratch/optimization-backlog/draft.md) |
-| 3 | GUI 走查六项（R11/R8a/R8b/R15/FR-01/R9）：人工过一遍，结论回填 feature-status | 半小时，无代码 | **已裁定本轮做**（2026-11-29） | feature-status 各行「没覆盖到的」 |
-
-**FR-02 的两个设计问题已拍板（2026-11-29）**：节流改为单源独立、按源 30s 冷却，单源轮不盖
-`lastCompletedAt`；在途不排队，回 `in-flight` + 按钮禁用。详细行为见 spec §3。
+| 1 | FR-03 统一通知：顶部 toast（宿主同款），默认 10s 可配 | 中（纯客户端，跨 10+ 文件） | **进行中**（spec 已定稿 [fr-03-unified-notices](../.scratch/fr-03-unified-notices/spec.md)，2026-11-29；视觉 B、已拆 6 票） | [draft.md §4e](../.scratch/optimization-backlog/draft.md) |
+| 2 | GUI 走查六项（R11/R8a/R8b/R15/FR-01/R9）：人工过一遍，结论回填 feature-status | 半小时，无代码 | **已裁定本轮做**（2026-11-29） | feature-status 各行「没覆盖到的」 |
 
 ### 阶段 2 —— 工程质量（功能全部收口后）
 
