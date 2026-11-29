@@ -19,15 +19,12 @@
 
 | # | 项 | 规模 | 状态 | 入口 |
 |---|---|---|---|---|
-| 1 | FR-02 单源刷新：失败源行内「立刻重试」 | 中（刷新链路高风险区） | **已拍板做，单独立项**（2026-11-28） | [draft.md §4d](../.scratch/optimization-backlog/draft.md) |
-| 2 | GUI 走查六项（R11/R8a/R8b/R15/FR-01/R9）：人工过一遍，结论回填 feature-status | 半小时，无代码 | **已裁定本轮做**（2026-11-29） | feature-status 各行「没覆盖到的」 |
+| 1 | FR-02 单源刷新：失败源行内「刷新」 | 中（刷新链路高风险区） | **进行中**（spec 已立 [fr-02-single-feed-refresh](../.scratch/fr-02-single-feed-refresh/spec.md)，2026-11-29） | spec §3–§9 |
+| 2 | FR-03 统一提示/通知：顶部浮动 toast，成功绿 / 失败红，默认 10s 可配 | 中（纯客户端，跨 10+ 文件） | **已拍板做**（2026-11-29），FR-02 收口后启动 | [draft.md §4e](../.scratch/optimization-backlog/draft.md) |
+| 3 | GUI 走查六项（R11/R8a/R8b/R15/FR-01/R9）：人工过一遍，结论回填 feature-status | 半小时，无代码 | **已裁定本轮做**（2026-11-29） | feature-status 各行「没覆盖到的」 |
 
-**开 FR-02 前必须先答的两个设计问题**（2026-11-29 源码核对发现，draft 未覆盖，写 spec 时拍板）：
-
-- 节流分支在轮转选择**之前**（`lifecycle.ts` 的 refreshNow）：单源重试撞上节流时是直接「被节流零请求」，
-  还是给手动重试 force 语义绕过？——**已拍板（2026-11-29 grilling Q5）：不绕节流，`waitMs` 显示在重试按钮旁（「还需等 12s」），到点后再点即发。**
-- 在途合并与完成时钟：全量刷新在飞时单源请求怎么并入；单源轮完成后是否也盖 `lastCompletedAt`
-  （会推迟下一轮全量的节流时钟）。——**仍待写 FR-02 spec 时拍板。**
+**FR-02 的两个设计问题已拍板（2026-11-29）**：节流改为单源独立、按源 30s 冷却，单源轮不盖
+`lastCompletedAt`；在途不排队，回 `in-flight` + 按钮禁用。详细行为见 spec §3。
 
 ### 阶段 2 —— 工程质量（功能全部收口后）
 
@@ -44,7 +41,7 @@ CI 环境里从未验证过 tsdown 从哪来 —— workflow 第一块可能翻�
 
 | # | 动作 | 说明 |
 |---|---|---|
-| 1 | 定版本号：R15（端点 37→42 + config 新字段）+ FR-01 + TR-03 + FR-02 均为新增能力 ⇒ **0.4.0**（semver minor） | CHANGELOG「未发布」段转正 |
+| 1 | 定版本号：R15（端点 37→42 + config 新字段）+ FR-01 + TR-03 + FR-02 + FR-03 均为新增能力 ⇒ **0.4.0**（semver minor） | CHANGELOG「未发布」段转正 |
 | 2 | tag `v0.4.0` + 推送 main 与 tag | 一次性补齐远端差距 |
 | 3 | 发布前真机三步 | AGENTS.md 的三步不走省 |
 | 4 | 更新 `docs/feature-status.md` 头部（版本、commit、状态词） | 防再漂 |
