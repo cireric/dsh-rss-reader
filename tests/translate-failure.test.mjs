@@ -435,9 +435,9 @@ test('R7 优化 按钮状态机：无译文→译；缺块→继续翻译（只�
     await h.waitFor(() => translationOf(h)?.status === 'done' && translationOf(h)?.failures.size === 1,
       { label: '首批失败收尾' })
     await h.settle()
-    // 只译成 1/2：按钮必须是「继续翻译（还剩 1/2）」，不是「重译」。
+    // 只译成 1/2：按钮必须是「继续翻译（1/2）」，不是「重译」。
     assert.equal(button().getAttribute('data-rss-translate-state'), 'continue')
-    assert.match(button().textContent, /^继续翻译（还剩 1\/2）$/)
+    assert.match(button().textContent, /^继续翻译（1\/2）$/)
     assert.equal(translationOf(h).blocks.size, 1)
     assert.equal(translationOf(h).total, 2)
 

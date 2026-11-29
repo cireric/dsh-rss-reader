@@ -8,6 +8,7 @@
 import type { TranslateBatchResult } from '../shared.js'
 import { blockIndexOfTranslateId, translateBlockIdOf, translatableTextOf, type TranslateRequestItem } from '../translate-blocks.js'
 import { isTranslateFailureReason, type TranslateFailureReason } from '../translate-copy.js'
+import { addBatchUsage, translateUsageDeltaOf, type TranslateUsageDelta } from '../translate-usage.js'
 import { RpcError } from './rpc-error.js'
 import type { TranslationEntry } from './translate-state.js'
 
@@ -40,6 +41,16 @@ export function translatedBlocksOf(
 }
 
 /**
+ * 失败批真实的用量增量（TR-03 拍板 A）。
+ *
+ * 只在 `translate-failed` 信封上读：bad-request / 通道错误没有模型调用，也就没有花费。
+ * 调用点不必再各写一遍 details → usage 的两层解包。
+ */
+export function usageDeltaOfFailure(failure: unknown): TranslateUsageDelta {
+  return translateUsageDeltaOf(batchFailureDetailsOf(failure))
+}
+
+/**
  * 从 rpc 失败里取四类原因之一（R7 05）。
  *
  * 只认 `RpcError` + `code === 'translate-failed'` + details.reason 属于四类枚举：
@@ -48,10 +59,22 @@ export function translatedBlocksOf(
  * 按整篇失败处理：那些错误继续跑下一批只会重复撞同一面墙。
  */
 export function batchFailureReasonOf(failure: unknown): TranslateFailureReason | undefined {
+  const details = batchFailureDetailsOf(failure)
+  if (details === undefined) return undefined
+  const record = details as { readonly reason?: unknown }
+  return isTranslateFailureReason(record.reason) ? record.reason : undefined
+}
+
+/**
+ * 失败信封的 details（认不出 / 非四类模型失败 ⇒ undefined）。
+ *
+ * reason 与 usage 都从这一处读：TR-03 起 details 多了可选的 usage / durationMs
+ * （拍板 A，失败批也是真实花费），两处各写一遍 `instanceof RpcError` 迟早漂移。
+ */
+export function batchFailureDetailsOf(failure: unknown): object | undefined {
   if (!(failure instanceof RpcError) || failure.code !== 'translate-failed') return undefined
   if (typeof failure.details !== 'object' || failure.details === null) return undefined
-  const details = failure.details as { readonly reason?: unknown }
-  return isTranslateFailureReason(details.reason) ? details.reason : undefined
+  return failure.details
 }
 
 /** 回包 model 只在非空字符串时采信；空 / 缺字段等于「这次不知道是谁译的」，保留上一个值。 */
@@ -104,6 +127,8 @@ export function appliedEntryOf(
     blocks: nextBlocks,
     models: nextModels,
     failures: nextFailures,
+    // TR-03：这一批真实花掉的用量与墙钟一起累加（回包没带就只计批数）。
+    usage: addBatchUsage(entry.usage, translateUsageDeltaOf(result)),
     status: 'running',
     ...(resultModel === undefined ? {} : { model: resultModel }),
   }

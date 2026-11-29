@@ -18,6 +18,7 @@ import {
   type TranslateModelView,
   type TranslateProviderView,
   type TranslateRoute,
+  type TranslateUsage,
 } from './shared.js'
 import { applyBatch, blockIndexOfTranslateId, type TranslateRequestItem } from './translate-blocks.js'
 import {
@@ -26,6 +27,7 @@ import {
   type TargetLanguage,
   type TranslateFailureReason,
 } from './translate-copy.js'
+import { parseTranslateUsage, type TranslateUsageDelta } from './translate-usage.js'
 
 /** 单批默认 deadline（spec §4.7 / D15）：60 秒。 */
 export const TRANSLATE_DEADLINE_MS = 60_000
@@ -61,6 +63,14 @@ export interface TranslateLlmChunk {
   readonly text?: string
   readonly reason?: unknown
   readonly block?: unknown
+  /**
+   * `type: 'usage'` 块里的宿主 `TokenUsage`（TR-03）。
+   *
+   * 声明成 unknown 而不是 TranslateUsage：这里是**外部输入**，形状由 parseTranslateUsage
+   * 裁决；直接按可信类型接进来，等于把「适配器可能给负数 / 字符串」这件事藏到类型里。
+   * `src/index.ts` 的 llm 适配零改动 —— 它本来就原样转发流。
+   */
+  readonly usage?: unknown
 }
 
 /**
@@ -435,9 +445,23 @@ function promiseWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<
   })
 }
 
-/** 模型侧失败统一信封：四类原因由 details.reason 区分，HTTP 层仍是 200。 */
-function translateFailure(reason: TranslateFailureReason): RpcResult<TranslateBatchResult> {
-  return fail('translate-failed', TRANSLATE_FAILURE_TEXT[reason], { reason })
+/**
+ * 模型侧失败统一信封：四类原因由 details.reason 区分，HTTP 层仍是 200。
+ *
+ * TR-03 拍板 A：流已结束的失败批（truncated / empty / error-finish）把这一批的用量与墙钟
+ * 一起带进 details —— 截断批按 D15 预算可达 64k tokens，是单批最贵的形态，失败就抹掉花费
+ * 会让显示数系统性低估真实支出。timeout 中途 abort 的流没走完，自然没有。
+ * details 是可选自由字段，错误码与顶层文案不动，老客户端忽略它。
+ */
+function translateFailure(
+  reason: TranslateFailureReason,
+  extra: TranslateUsageDelta = {},
+): RpcResult<TranslateBatchResult> {
+  return fail('translate-failed', TRANSLATE_FAILURE_TEXT[reason], {
+    reason,
+    ...(extra.usage === undefined ? {} : { usage: extra.usage }),
+    ...(extra.durationMs === undefined ? {} : { durationMs: extra.durationMs }),
+  })
 }
 
 /** 从模型输出里剥离 ```json 围栏（真实模型偶尔会加；不剥就会被当成空输出）。 */
@@ -460,11 +484,14 @@ export async function translateBatch(
     readonly services: TranslateServices
     readonly selection?: TranslateRouteSelection
     readonly deadlineMs?: number
+    /** 测试接缝：本批墙钟计时用的时钟，默认 Date.now。 */
+    readonly now?: () => number
   },
 ): Promise<RpcResult<TranslateBatchResult>> {
   // deadline 必须先于路由解析启动（2026-11-26 评审修复）：`listProviders` / `listModels`
   // 属于外部目录读取，挂住时旧实现会在 `await resolveTranslateRoute` 上无限等，60s 承诺失效。
   const controller = new AbortController()
+  const now = options.now ?? Date.now
   let timedOut = false
   let iterator: AsyncIterator<TranslateLlmChunk> | undefined
   const timer = setTimeout(() => { timedOut = true; controller.abort() }, options.deadlineMs ?? TRANSLATE_DEADLINE_MS)
@@ -484,6 +511,8 @@ export async function translateBatch(
     const { system, user, requested } = buildPrompt(input)
     const chars = requested.reduce((sum, item) => sum + item.text.length, 0)
       + (input.title === undefined || input.title === null ? 0 : input.title.length)
+    // 墙钟只从发起 stream 起算：路由探测与确认框等待不算「模型用时」（TR-03 §4.1）。
+    const startedAt = now()
     const stream = llm.stream({
       provider: route.provider,
       model: route.model,
@@ -495,6 +524,7 @@ export async function translateBatch(
     })
     const chunks: TranslateLlmChunk[] = []
     let finishKind: string | undefined
+    let usage: TranslateUsage | undefined
     iterator = stream[Symbol.asyncIterator]()
     for (;;) {
       const next = await nextWithAbort(iterator, controller.signal)
@@ -503,23 +533,34 @@ export async function translateBatch(
       const chunk = next.value
       chunks.push(chunk)
       if (chunk.type === 'finish') finishKind = finishKindOf(chunk.reason)
+      // 适配器约定在 finish 前发一条 usage；取**最后一条形状合法**的（多段流可能发多条）。
+      // 形状不合法当作没有 —— 认不出就报未知，不编造（AGENTS「不编造数据」）。
+      if (chunk.type === 'usage') {
+        const parsed = parseTranslateUsage(chunk.usage)
+        if (parsed !== undefined) usage = parsed
+      }
     }
     if (controller.signal.aborted || timedOut) return translateFailure('timeout')
-    if (finishKind === 'max-tokens') return translateFailure('truncated')
-    if (finishKind === 'error' || finishKind === 'aborted') return translateFailure('unavailable')
+    // 流真的走完了才量时长：timeout 是中途 abort 出来的，墙钟里大半是 deadline，不是模型用时。
+    const batchUsage: TranslateUsageDelta = {
+      ...(usage === undefined ? {} : { usage }),
+      durationMs: Math.max(0, now() - startedAt),
+    }
+    if (finishKind === 'max-tokens') return translateFailure('truncated', batchUsage)
+    if (finishKind === 'error' || finishKind === 'aborted') return translateFailure('unavailable', batchUsage)
 
     const text = textOfChunks(chunks)
-    if (text.trim() === '') return translateFailure('empty')
+    if (text.trim() === '') return translateFailure('empty', batchUsage)
     let parsed: unknown
     try {
       parsed = JSON.parse(jsonPayloadOf(text))
     } catch {
-      return translateFailure('empty')
+      return translateFailure('empty', batchUsage)
     }
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return translateFailure('empty')
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return translateFailure('empty', batchUsage)
     const record = parsed as { readonly title?: unknown; readonly items?: unknown }
     const applied = applyBatch(requested, record)
-    if (!applied.ok) return translateFailure('empty')
+    if (!applied.ok) return translateFailure('empty', batchUsage)
 
     const items: TranslateItem[] = []
     for (const item of input.items) {
@@ -533,6 +574,7 @@ export async function translateBatch(
       model: route.model,
       ...(applied.title === undefined ? {} : { title: applied.title }),
       items,
+      ...batchUsage,
     })
   } catch {
     if (controller.signal.aborted || timedOut) return translateFailure('timeout')

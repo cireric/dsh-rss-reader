@@ -29,7 +29,8 @@ import {
   type TranslateGeometry,
   type TranslateRequestItem,
 } from '../translate-blocks.js'
-import { appliedEntryOf, batchFailureReasonOf, requestItemsOf } from './translate-entry.js'
+import { addBatchUsage, EMPTY_TRANSLATE_USAGE, translateUsageDeltaOf, type TranslateUsageDelta } from '../translate-usage.js'
+import { appliedEntryOf, batchFailureReasonOf, requestItemsOf, usageDeltaOfFailure } from './translate-entry.js'
 import { hasTranslations, nextTranslationMode, type TranslationEntry, type TranslationMode } from './translate-state.js'
 import type { ReaderState, ReaderStoreDeps } from './store.js'
 
@@ -318,6 +319,7 @@ export function createTranslateActions(host: TranslateActionHost) {
         blocks: new Map(),
         models: new Map(),
         failures: new Map(),
+        usage: EMPTY_TRANSLATE_USAGE,
         total: plan.totalBlocks,
         status: 'running',
       }
@@ -326,6 +328,8 @@ export function createTranslateActions(host: TranslateActionHost) {
         blocks: new Map(resumeEntry.blocks),
         models: new Map(resumeEntry.models),
         failures: new Map(),
+        // 继续翻译 = 同一篇的后续批次：用量接着这一条累加，不因重新入场清零（TR-03 §4.2）。
+        usage: resumeEntry.usage,
         total: plan.totalBlocks,
         status: 'running',
         ...(resumeEntry.model === undefined ? {} : { model: resumeEntry.model }),
@@ -347,15 +351,22 @@ export function createTranslateActions(host: TranslateActionHost) {
      *
      * 失败块放进 `settled` 是关键：它们没进 `blocks`，若不让 pickBatch 跳过，下一轮会
      * 立刻重新选中同一批，用户会看到「同一批无限重试」，而「其余批继续」永远轮不到。
+     *
+     * TR-03 拍板 A：失败批的用量照累（truncated / empty / error-finish 的流已结束，
+     * 花费可知），否则连续失败重试时显示数会低估真实支出。
      */
-    const failBatch = (batch: readonly number[], reason: TranslateFailureReason): boolean => {
+    const failBatch = (
+      batch: readonly number[],
+      reason: TranslateFailureReason,
+      delta: TranslateUsageDelta = {},
+    ): boolean => {
       consecutiveFailures += 1
       const failures = new Map(entry.failures)
       failures.set(batch[0] ?? 0, {
         indices: [...batch],
         reason,
       })
-      entry = { ...entry, failures, status: 'running' }
+      entry = { ...entry, failures, usage: addBatchUsage(entry.usage, delta), status: 'running' }
       storeEntry(entry)
       for (const index of batch) settled.add(index)
       if (consecutiveFailures < TRANSLATE_MAX_CONSECUTIVE_FAILURES) return false
@@ -396,7 +407,15 @@ export function createTranslateActions(host: TranslateActionHost) {
         // 排队 / 在途期间被同 key 的新场次取代：旧场次一个字都不许写。
         if (!ownsSession(session)) return
         // 被停止 / 换条目：这一批没有产出可保留的译文，只把状态如实留在 stopped，不再记失败。
-        if (stoppedNow()) { markStopped(session); return }
+        // 但请求已经发出去了 —— 失败信封带回的用量照累（TR-03：低估比高估危险）。
+        const failureDelta = usageDeltaOfFailure(outcome.failure)
+        if (stoppedNow()) {
+          if (failureDelta.usage !== undefined || failureDelta.durationMs !== undefined) {
+            storeEntry({ ...entry, usage: addBatchUsage(entry.usage, failureDelta) })
+          }
+          markStopped(session)
+          return
+        }
         const reason = batchFailureReasonOf(outcome.failure)
         log('warn', '[rss-reader] 翻译请求失败', outcome.failure)
         if (reason === undefined) {
@@ -407,7 +426,7 @@ export function createTranslateActions(host: TranslateActionHost) {
           if (active?.token === session.token) active = undefined
           return
         }
-        if (failBatch(batch, reason)) return
+        if (failBatch(batch, reason, failureDelta)) return
         // 失败记录写回后若已被中止：如实标停，别把 running 留在界面上（评审修复 A3）。
         if (stoppedNow()) { markStopped(session); return }
         batch = nextBatch()
@@ -421,7 +440,8 @@ export function createTranslateActions(host: TranslateActionHost) {
       })
       if (nextEntry === undefined) {
         // 回包结构不可用（id 不属于本批 / 重复 / 字段类型错）：按「没有返回可用译文」记批失败。
-        if (failBatch(batch, 'empty')) return
+        // 但这一批模型确实跑了：usage / durationMs 只要带回来就照累。
+        if (failBatch(batch, 'empty', translateUsageDeltaOf(outcome.result))) return
         if (stoppedNow()) { markStopped(session); return }
         batch = nextBatch()
         continue
@@ -517,9 +537,14 @@ export function createTranslateActions(host: TranslateActionHost) {
         if (latest === undefined) return
         // 重试仍失败：原因可能变了（例如上次 timeout、这次 truncated），按最新回包更新标签。
         // 失败记录只保留 indices / reason；标题已不在客户端发送范围（2026-11-26）。
+        // 重试也是一次真实模型调用：带回的用量照累（TR-03 拍板 A）。
         const failures = new Map(latest.failures)
         failures.set(headIndex, { indices: record.indices, reason })
-        storeEntry({ ...latest, failures })
+        storeEntry({
+          ...latest,
+          failures,
+          usage: addBatchUsage(latest.usage, usageDeltaOfFailure(outcome.failure)),
+        })
         return
       }
 
@@ -531,7 +556,7 @@ export function createTranslateActions(host: TranslateActionHost) {
       if (nextEntry === undefined) {
         const failures = new Map(latest.failures)
         failures.set(headIndex, { indices: record.indices, reason: 'empty' })
-        storeEntry({ ...latest, failures })
+        storeEntry({ ...latest, failures, usage: addBatchUsage(latest.usage, translateUsageDeltaOf(outcome.result)) })
         return
       }
       // 所有失败批都补齐且 total 到齐才升 done；否则保持原状态（不把 stopped / failed 谎报成完成）。
@@ -675,7 +700,7 @@ export function createTranslateActions(host: TranslateActionHost) {
   }
 
   /**
-   * 「继续翻译（还剩 N/M）」：以现有进度续跑，已成功块不重发（spec §4.1 / D19）。
+   * 「继续翻译（N/M）」：以现有进度续跑，已成功块不重发（spec §4.1 / D19）。
    *
    * 缺块可能来自停止、批失败或空回包，状态可能是 stopped / done / failed —— 判据只看
    * 「还剩多少块」，不再绑定某一种 status（2026-11-26 用户拍板：继续要补没译成的块）。

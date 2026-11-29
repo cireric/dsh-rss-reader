@@ -3203,8 +3203,9 @@ test('正文失败回退：订阅源摘要够门槛时显示来源标注、原�
   )
   assert.equal(h.win.document.querySelector('[data-rss-reading-minutes]'), null,
     '回退段落不许参与阅读时长估算：该位置不该出现任何分钟数')
-  assert.ok([...h.win.document.querySelectorAll('a')].some((element) => (element.textContent ?? '').includes('打开原站')),
-    '「打开原站」照常保留')
+  // 2026-11-29 P3 文案压缩：工具栏上的链接从「打开原站 ↗」缩成「原站 ↗」（title 里仍是完整说法）。
+  assert.ok([...h.win.document.querySelectorAll('a')].some((element) => (element.textContent ?? '').includes('原站')),
+    '「原站」链接照常保留')
   const retry = [...h.win.document.querySelectorAll('button')]
     .find((element) => (element.textContent ?? '').trim() === '重试抓取')
   assert.ok(retry !== undefined, '回退态必须有「重试抓取」按钮')

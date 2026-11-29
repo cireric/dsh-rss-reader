@@ -636,7 +636,7 @@ export function ArticleView({ article, item, onBack, onRetry, scrollAttr, canPre
    * 几何不进 props / state：滚动位置随时在变，只有点击瞬间的视口才是「第一批翻哪些」的依据。
    */
   onTranslate: (geometry: TranslateGeometry | undefined) => void
-  /** 「继续翻译（还剩 N/M）」：以现有进度续跑，已译块不重发（R7 06 / D19）。 */
+  /** 「继续翻译（N/M）」：以现有进度续跑，已译块不重发（R7 06 / D19）。 */
   onContinueTranslate: (geometry: TranslateGeometry | undefined) => void
   /** 「重译」：清空该 key 的译文后整篇重发（R7 06 / D19），不绑快捷键。 */
   onRetranslate: (geometry: TranslateGeometry | undefined) => void
@@ -1022,7 +1022,7 @@ export function ArticleView({ article, item, onBack, onRetry, scrollAttr, canPre
             <button type="button" className="dsh-rss-btn" disabled={!canNext}
               title="下一条（j）" onClick={onNext}>↓ 下一条</button>
             {link !== undefined && link !== '' && (
-              <a className="dsh-rss-btn dsh-rss-btn--ghost" href={link} target="_blank" rel="noreferrer">打开原站 ↗</a>
+              <a className="dsh-rss-btn dsh-rss-btn--ghost" href={link} target="_blank" rel="noreferrer" title="在新标签页打开原站">原站 ↗</a>
             )}
             <TranslateToolbar
               blocks={article?.blocks}

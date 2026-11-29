@@ -79,6 +79,13 @@ export function TranslateToolbar(props: TranslateToolbarProps): ReactNode {
   const buttonText = textOf(state, remaining, translation?.total ?? 0)
   const buttonTitle = titleOf(state, empty)
   const effectiveMode: TranslationMode = hasTranslations(translation) ? translationMode : 'original'
+  /**
+   * 进度与用量合成**一个**不可拆的 flex 项（2026-11-29 布局修复）：
+   * 分开两个兄弟项时，窄栏里用量会自己掉到下一行、原文/Aa 再掉一行 —— 三行。
+   * 合成后它们要么同排、要么整组换行，最多两行。
+   */
+  const showProgress = translation !== undefined && translation.total > 0 && state !== 'continue'
+  const showUsage = translation !== undefined && translation.usage.batches > 0
 
   return (
     <>
@@ -116,9 +123,27 @@ export function TranslateToolbar(props: TranslateToolbarProps): ReactNode {
             onTranslate(geometry)
           }}>{buttonText}</button>
       )}
-      {translation !== undefined && translation.total > 0 && (
-        <span data-rss-translate-progress className="dsh-rss-meta" role="status">
-          {TRANSLATE_LABEL_TEXT.progress(Math.min(translation.blocks.size, translation.total), translation.total)}
+      {(showProgress || showUsage) && (
+        <span data-rss-translate-status className="dsh-rss-translate-status">
+          {/*
+           * 进度在「继续翻译（N/M）」态**不渲染**：按钮文案已经带着同一组数字，
+           * 再显示一遍只是多占 ~75px（2026-11-29 P2）。
+           */}
+          {showProgress && (
+            <span data-rss-translate-progress className="dsh-rss-meta" role="status">
+              {TRANSLATE_LABEL_TEXT.progress(Math.min(translation.blocks.size, translation.total), translation.total)}
+            </span>
+          )}
+          {/*
+           * 整篇累计用量（TR-03 §4.2）：挂在进度旁的同一 meta 状态区，读屏器播报进度时一并读到。
+           * 零个已结算批（首批在飞）⇒ 不渲染；有已结算批但没有一份 usage ⇒「用量未知」（不显示 0）。
+           */}
+          {showUsage && (
+            <span data-rss-translate-usage className="dsh-rss-meta" role="status"
+              aria-label={TRANSLATE_LABEL_TEXT.usageLabel(translation.usage)}>
+              {TRANSLATE_LABEL_TEXT.usage(translation.usage)}
+            </span>
+          )}
         </span>
       )}
       {/*

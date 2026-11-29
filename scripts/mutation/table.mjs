@@ -3516,6 +3516,44 @@ export const MUTATIONS = [
     from: 'if (state.settings?.effective.translateNoticeAck !== true) {',
     to: 'if (false) {' },
 
+  // ── TR-03 翻译用量（2026-11-29）─────────────────────────────────────────
+  // 采集器恒返 undefined：宿主不再读流里的 usage 块 ⇒ 回包（含失败信封）永远没有用量，
+  // 界面永远停在「用量未知」。判据是 host 契约用例里「流里的 usage 进成功回包」。
+  // from 照构建产物 lib/translate.js 的实际字节写，独立实测 OCCURRENCES=1。
+  { id: 'translate-usage不读流', file: 'lib/translate.js',
+    judges: ['translate-endpoint.test.mjs'],
+    judgeTests: ['TR-03 用量透传：流里的 usage 进成功回包，只留输入的四个消费字段'],
+    from: "            if (chunk.type === 'usage') {\n                const parsed = parseTranslateUsage(chunk.usage);\n                if (parsed !== undefined)\n                    usage = parsed;\n            }",
+    to: "            if (chunk.type === 'usage') {\n                const parsed = parseTranslateUsage(chunk.usage);\n                if (parsed !== undefined)\n                    usage = void 0;\n            }" },
+  // 客户端忽略成功回包里的 usage：数字永远是 0 / 未知 —— 用户看不到这次翻译花了多少。
+  // 判据是 DOM 用例「两批相加」的累计行（两批的真实数字只会在累加后同时出现）。
+  { id: 'client-用量不累计', file: 'lib/client.js',
+    judges: ['translate-progress.test.mjs', 'translate-abort.test.mjs'],
+    judgeTests: ['TR-03 用量行：两批相加，缓存括注分列输入数，用时四舍五入到整数秒'],
+    from: '\t\t\t\tusage: addBatchUsage(entry.usage, translateUsageDeltaOf(result)),',
+    to: '\t\t\t\tusage: entry.usage,' },
+  // 「重译」沿用旧条目的累计用量：第二场在旧数字上继续加，重译花费被第一次污染。
+  // 判据是 DOM 用例「重译清零」——重译那一场只回 7/7，加起来还在就说明没清零。
+  { id: 'client-用量重译不清零', file: 'lib/client.js',
+    judges: ['translate-abort.test.mjs'],
+    judgeTests: ['TR-03 重译清零：新一场从零累计，不被上一场的数字污染'],
+    from: '\t\t\t\t\tfailures: /* @__PURE__ */ new Map(),\n\t\t\t\t\tusage: EMPTY_TRANSLATE_USAGE,',
+    to: '\t\t\t\t\tusage: prior?.usage ?? EMPTY_TRANSLATE_USAGE,\n\t\t\t\t\tfailures: /* @__PURE__ */ new Map(),' },
+  // 缓存数并进输入数、括注整段消失：数字还在（只是变大），只有钉**文案结构**的断言能抓到。
+  // 判据是 DOM 用例里逐字的「输入 12345（缓存 9800）· 输出 2210 · 38 秒」。
+  { id: 'client-用量合并缓存', file: 'lib/client.js',
+    judges: ['translate-progress.test.mjs'],
+    judgeTests: ['TR-03 用量行：两批相加，缓存括注分列输入数，用时四舍五入到整数秒', 'TR-03 缓存写：cacheWrite>0 另加括注；缓存两项皆零时整段括注省略'],
+    from: '\t\t\t\treturn parts.input + "↑" + parts.cache + " " + parts.output + "↓ " + parts.seconds + "s";',
+    to: '\t\t\t\treturn (parts.input + totals.cacheReadTokens + totals.cacheWriteTokens) + "↑ " + parts.output + "↓ " + parts.seconds + "s";' },
+  // 截断批的失败信封丢掉 usage：最贵的那类失败（D15 预算可达 64k）从累计里消失，
+  // 连续失败重试时显示数系统性低估真实支出（拍板 A）。
+  { id: 'translate-截断批丢usage', file: 'lib/translate.js',
+    judges: ['translate-endpoint.test.mjs'],
+    judgeTests: ['TR-03 失败批用量（拍板 A）：truncated / empty 的 details 带 usage，timeout 不带'],
+    from: "return translateFailure('truncated', batchUsage);",
+    to: "return translateFailure('truncated');" },
+
   // ── R15 04：目录投影修正（2026-11-27）────────────────────────────────────
   // 把 `requireConfig` 的三态推导改回布尔读：实例的真实类型是 `false | ConfigItem[]`
   //（spec §1.3 实测 180 条非空），数组永远不等于 `true` ⇒ 全部落成 none，

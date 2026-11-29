@@ -19,9 +19,8 @@
 
 | # | 项 | 规模 | 状态 | 入口 |
 |---|---|---|---|---|
-| 1 | TR-03 翻译用量可见：读出宿主流里被丢弃的 `usage` 块并显示 | 小–中 | **进行中**（spec 已立 [tr-03-translate-usage](../.scratch/tr-03-translate-usage/spec.md)，已拆 3 票：首通路 / 生命周期 / 真机收口；失败批用量拍板 A——计入，成本可见性无盲区） | spec §4–§5 |
-| 2 | FR-02 单源刷新：失败源行内「立刻重试」 | 中（刷新链路高风险区） | **已拍板做，单独立项**（2026-11-28） | [draft.md §4d](../.scratch/optimization-backlog/draft.md) |
-| 3 | GUI 走查六项（R11/R8a/R8b/R15/FR-01/R9）：人工过一遍，结论回填 feature-status | 半小时，无代码 | **已裁定本轮做**（2026-11-29） | feature-status 各行「没覆盖到的」 |
+| 1 | FR-02 单源刷新：失败源行内「立刻重试」 | 中（刷新链路高风险区） | **已拍板做，单独立项**（2026-11-28） | [draft.md §4d](../.scratch/optimization-backlog/draft.md) |
+| 2 | GUI 走查六项（R11/R8a/R8b/R15/FR-01/R9）：人工过一遍，结论回填 feature-status | 半小时，无代码 | **已裁定本轮做**（2026-11-29） | feature-status 各行「没覆盖到的」 |
 
 **开 FR-02 前必须先答的两个设计问题**（2026-11-29 源码核对发现，draft 未覆盖，写 spec 时拍板）：
 
@@ -29,12 +28,6 @@
   还是给手动重试 force 语义绕过？——**已拍板（2026-11-29 grilling Q5）：不绕节流，`waitMs` 显示在重试按钮旁（「还需等 12s」），到点后再点即发。**
 - 在途合并与完成时钟：全量刷新在飞时单源请求怎么并入；单源轮完成后是否也盖 `lastCompletedAt`
   （会推迟下一轮全量的节流时钟）。——**仍待写 FR-02 spec 时拍板。**
-
-**TR-03 已立 spec**（[`.scratch/tr-03-translate-usage/spec.md`](../.scratch/tr-03-translate-usage/spec.md)，
-2026-11-29 grilling 拍板）：整篇累计一行（输入含缓存括注 / 输出 / 用时）挂工具栏进度区；
-不换算金额、不合并缓存进输入数（宿主 `TokenUsage` 是 DISJOINT 口径：`inputTokens` 只算未缓存输入，
-三块价位不同）；失败批不贡献用量；重译清零、换篇消失；验收含一步真机真实翻译。
-详细行为规范、验收与 4 条变异以 spec 为准。
 
 ### 阶段 2 —— 工程质量（功能全部收口后）
 

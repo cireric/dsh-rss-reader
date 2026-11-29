@@ -8,6 +8,7 @@
  * 这里不放任何 React / DOM / RPC 逻辑，只放「一条译文是什么、有没有可用译文、下一个显示态」。
  */
 import type { TranslateFailureReason } from '../translate-copy.js'
+import type { TranslateUsageTotals } from '../translate-usage.js'
 
 /**
  * 一个失败批的可见信息（R7 05 / spec §4.7）。
@@ -43,6 +44,11 @@ export interface TranslationEntry {
    * 只有连续 3 批失败才写 `status: 'failed'`（spec §4.7）。
    */
   readonly failures: ReadonlyMap<number, TranslationBatchFailure>
+  /**
+   * 整篇累计用量（TR-03）：与 blocks / models 同生命周期 —— 继续翻译在原条目上累加，
+   * 重译建新条目即归零，换篇 / 刷新面板随条目一起消失。失败批也计入（拍板 A）。
+   */
+  readonly usage: TranslateUsageTotals
   total: number
   /**
    * 最近一次非空回包的模型。保留它是为了兼容既有测试 / 遥测；界面展示请用 `models`

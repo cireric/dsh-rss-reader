@@ -640,11 +640,29 @@ export interface TranslateItem {
   readonly text: string
 }
 
+/**
+ * 一次模型调用的 token 计量（TR-03）：宿主 `TokenUsage` 的**消费子集**。
+ *
+ * 只留界面上真的分列显示的四项：`totalTokens` / `reasoningTokens` 对「这篇花了多少」
+ * 没有增量信息，进类型面只会让人以为要显示它们。缓存读 / 写与输入是三个价位，
+ * 分开记、分开显示 —— 合并即误导（TR-03 §4.1）。
+ */
+export interface TranslateUsage {
+  readonly inputTokens: number
+  readonly outputTokens: number
+  readonly cacheReadTokens?: number
+  readonly cacheWriteTokens?: number
+}
+
 /** `translateBatch` 的成功回包：model 取响应回包里的值（不信客户端）。 */
 export interface TranslateBatchResult {
   readonly model: string
   readonly title?: string
   readonly items: TranslateItem[]
+  /** 本批用量；流里没读到合法 usage 时**缺席**（不编零值）。 */
+  readonly usage?: TranslateUsage
+  /** 本批模型调用墙钟时长（发起 stream 到 finish，不含路由探测与确认框等待）。 */
+  readonly durationMs?: number
 }
 
 /**

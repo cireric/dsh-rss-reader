@@ -9,7 +9,7 @@ import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { createDispatch } from '../lib/endpoints.js'
 import { Config } from '../lib/config.js'
-import { invalidateTranslateInfoCache, maxTokensFor } from '../lib/translate.js'
+import { invalidateTranslateInfoCache, maxTokensFor, translateBatch } from '../lib/translate.js'
 
 // 30s 探测缓存是模块级状态：每个用例必须从干净缓存开始，否则前一个用例的 route 会遮住
 // “路由解析挂起”这类用例（2026-11-26 评审新增）。
@@ -94,11 +94,14 @@ test('正常返回：模型流拼成 JSON 后按 b 下标还原，回包带 mode
   const dispatch = dispatchWith({ services: { llm, agentDefaultModel: route() } })
   const result = await dispatch('translateBatch', PAYLOAD)
   assert.equal(result.ok, true, JSON.stringify(result))
+  // TR-03 起回包多了 durationMs（真实墙钟）；其余字段逐个钉住，避免整份 deepEqual 把新字段当成噪声。
   assert.deepEqual(result.value, {
     model: 'm',
     title: '你好',
     items: [{ id: 'b0', text: '你好世界' }, { id: 'b2', text: '世界' }],
+    durationMs: result.value.durationMs,
   })
+  assert.equal(typeof result.value.durationMs, 'number')
   assert.equal(llm.calls.length, 1)
   assert.equal(llm.calls[0].provider, 'p')
   assert.equal(llm.calls[0].model, 'm')
@@ -216,4 +219,123 @@ test('system 被适配器丢弃也能工作：指令与请求 JSON 都在 user �
   assert.match(user, /You are a translation engine/, '指令必须不依赖 system 也能到达模型')
   assert.match(user, /Return only a JSON object/)
   assert.match(user, /"items":\[\{"id":"b0","text":"Hello"\}\]/, '请求 JSON 必须原样在 user 里')
+})
+
+// ─── TR-03 翻译用量：宿主侧从 LLM 流读出 usage，经回包 / 失败信封透传 ───
+
+/** 一块宿主 usage（照 `TokenUsage` 的真实形状多给两个**必须被忽略**的字段）。 */
+function usageChunk(inputTokens, outputTokens, cache = {}) {
+  return {
+    type: 'usage',
+    usage: {
+      inputTokens,
+      outputTokens,
+      totalTokens: inputTokens + outputTokens,
+      reasoningTokens: 0,
+      ...cache,
+    },
+  }
+}
+
+/** 文本块 + 结尾 finish；usage 由调用方插在 finish 之前（适配器约定）。 */
+function chunksWithUsage(text, usage) {
+  const chunks = textChunks(text)
+  return [...chunks.slice(0, -1), ...(usage === undefined ? [] : [usage]), chunks[chunks.length - 1]]
+}
+
+test('TR-03 用量透传：流里的 usage 进成功回包，只留输入的四个消费字段', async () => {
+  const reply = JSON.stringify({ items: [{ id: 'b0', text: '你好' }, { id: 'b2', text: '世界' }] })
+  const llm = fakeLlm(chunksWithUsage(reply, usageChunk(8230, 1540, { cacheReadTokens: 6100, cacheWriteTokens: 12 })))
+  const dispatch = dispatchWith({ services: { llm, agentDefaultModel: route() } })
+  const result = await dispatch('translateBatch', PAYLOAD)
+  assert.equal(result.ok, true, JSON.stringify(result))
+  // totalTokens / reasoningTokens 不进类型面：界面上没有它们的位置。
+  assert.deepEqual(result.value.usage, {
+    inputTokens: 8230,
+    outputTokens: 1540,
+    cacheReadTokens: 6100,
+    cacheWriteTokens: 12,
+  })
+  assert.equal(typeof result.value.durationMs, 'number')
+  assert.ok(result.value.durationMs >= 0, 'durationMs 是真实测量的非负数')
+  // 「存在且为正」由受控时钟那条用例钉住（见文件末尾的 234ms 用例）。
+})
+
+test('TR-03 多块流：取最后一条形状合法的 usage，非法块不覆盖已有的', async () => {
+  const reply = JSON.stringify({ items: [{ id: 'b0', text: '你好' }, { id: 'b2', text: '世界' }] })
+  const llm = fakeLlm([
+    ...textChunks(reply).slice(0, -1),
+    usageChunk(1, 2),
+    usageChunk(10, 20),
+    // 适配器给了负数：整份不认，但**不能**因此把上一条合法值抹掉。
+    { type: 'usage', usage: { inputTokens: -1, outputTokens: 5 } },
+    { type: 'finish', reason: { kind: 'stop' } },
+  ])
+  const dispatch = dispatchWith({ services: { llm, agentDefaultModel: route() } })
+  const result = await dispatch('translateBatch', PAYLOAD)
+  assert.equal(result.ok, true, JSON.stringify(result))
+  assert.deepEqual(result.value.usage, { inputTokens: 10, outputTokens: 20 })
+})
+
+test('TR-03 形状非法 ⇒ usage 缺席（不编零值）', async () => {
+  const reply = JSON.stringify({ items: [{ id: 'b0', text: '你好' }, { id: 'b2', text: '世界' }] })
+  for (const bad of [
+    { type: 'usage', usage: { inputTokens: '12', outputTokens: 3 } },
+    { type: 'usage', usage: { inputTokens: 12 } },
+    // spec §4.1：「字段非非负有限数」⇒ 没有 usage。负数与 Infinity 各来一条。
+    { type: 'usage', usage: { inputTokens: -1, outputTokens: 5 } },
+    { type: 'usage', usage: { inputTokens: 12, outputTokens: Infinity } },
+    { type: 'usage', usage: null },
+    { type: 'usage' },
+  ]) {
+    const llm = fakeLlm(chunksWithUsage(reply, bad))
+    const dispatch = dispatchWith({ services: { llm, agentDefaultModel: route() } })
+    const result = await dispatch('translateBatch', PAYLOAD)
+    assert.equal(result.ok, true, JSON.stringify(bad) + ' ' + JSON.stringify(result))
+    assert.equal('usage' in result.value, false, JSON.stringify(bad))
+  }
+})
+
+test('TR-03 失败批用量（拍板 A）：truncated / empty 的 details 带 usage，timeout 不带', async () => {
+  // truncated：流已结束、usage 已到手 —— 这是单批最贵的形态（D15 预算可达 64k）。
+  const truncatedLlm = fakeLlm([
+    { type: 'text-delta', index: 0, text: '{"items":[{"id":"b0","text":"你好' },
+    usageChunk(6000, 64000, { cacheReadTokens: 5000 }),
+    { type: 'finish', reason: { kind: 'max-tokens' } },
+  ])
+  const truncated = await dispatchWith({ services: { llm: truncatedLlm, agentDefaultModel: route() } })('translateBatch', PAYLOAD)
+  assert.equal(truncated.ok, false)
+  assert.equal(truncated.error.details.reason, 'truncated')
+  assert.deepEqual(truncated.error.details.usage, { inputTokens: 6000, outputTokens: 64000, cacheReadTokens: 5000 })
+  assert.equal(typeof truncated.error.details.durationMs, 'number')
+  assert.equal(truncated.error.message, '输出被截断（达到输出上限）', '错误码与顶层文案不动')
+
+  // empty：流走完但译文为空 —— 同样已经花掉。
+  const emptyLlm = fakeLlm([usageChunk(100, 0), { type: 'finish', reason: { kind: 'stop' } }])
+  const empty = await dispatchWith({ services: { llm: emptyLlm, agentDefaultModel: route() } })('translateBatch', PAYLOAD)
+  assert.equal(empty.error.details.reason, 'empty')
+  assert.deepEqual(empty.error.details.usage, { inputTokens: 100, outputTokens: 0 })
+
+  // timeout：中途 abort，流没走完 —— 没有 usage，也不该编一个 durationMs。
+  const hangingLlm = fakeLlm([], { never: true })
+  const timeout = await dispatchWith({ services: { llm: hangingLlm, agentDefaultModel: route() }, deadlineMs: 20 })('translateBatch', PAYLOAD)
+  assert.equal(timeout.error.details.reason, 'timeout')
+  assert.equal('usage' in timeout.error.details, false)
+  assert.equal('durationMs' in timeout.error.details, false)
+})
+
+test('TR-03 durationMs：从发起 stream 到 finish 的墙钟，受控时钟钉（不含路由探测）', async () => {
+  const reply = JSON.stringify({ items: [{ id: 'b0', text: '你好' }, { id: 'b2', text: '世界' }] })
+  const ticks = [1000, 1234]
+  const result = await translateBatch(PAYLOAD, {
+    services: {
+      llm: fakeLlm(textChunks(reply)),
+      sessionController: { modelCatalog: async () => ({ default: { provider: 'p', model: 'm' } }) },
+      agentDefaultModel: route(),
+    },
+    now: () => ticks.shift() ?? 1234,
+  })
+  assert.equal(result.ok, true, JSON.stringify(result))
+  assert.equal(result.value.durationMs, 234)
+  assert.ok(result.value.durationMs > 0, 'spec §5：durationMs 存在且为正')
 })

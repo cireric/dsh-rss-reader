@@ -221,3 +221,170 @@ test('R7 04 切条目中止：在途那批跑完后不再发新批', skip, async
     h.cleanup()
   }
 })
+
+// ─── TR-03 翻译用量：整篇累计一行的显示与文案结构 ───
+
+/** 一批成功回包：译文照旧，另带这一批的 usage / durationMs（模拟宿主回包）。 */
+function usageSuccessOf(payload, { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, durationMs }) {
+  return {
+    value: {
+      model: 'fake/m',
+      items: payload.items.map((item) => ({ id: item.id, text: '译:' + item.text })),
+      usage: {
+        inputTokens,
+        outputTokens,
+        ...(cacheReadTokens === undefined ? {} : { cacheReadTokens }),
+        ...(cacheWriteTokens === undefined ? {} : { cacheWriteTokens }),
+      },
+      durationMs,
+    },
+  }
+}
+
+const USAGE = '[data-rss-translate-usage]'
+
+test('TR-03 用量行：两批相加，缓存括注分列输入数，用时四舍五入到整数秒', skip, async () => {
+  const blocks = [
+    { kind: 'p', text: '第一段' },
+    { kind: 'p', text: '第二段' },
+    { kind: 'p', text: '第三段' },
+  ]
+  let batch = 0
+  const h = await mount({
+    items: [itemOf('a')],
+    articles: { a: articleOf('a', blocks) },
+    translateBatch: async (payload) => {
+      batch += 1
+      return batch === 1
+        ? usageSuccessOf(payload, { inputTokens: 8230, outputTokens: 1540, cacheReadTokens: 6100, durationMs: 12000 })
+        : usageSuccessOf(payload, { inputTokens: 4115, outputTokens: 670, cacheReadTokens: 3700, durationMs: 26400 })
+    },
+  })
+  try {
+    await openArticle(h, 'a')
+    stubViewport(h) // 只有 b0 在视口内 ⇒ 两块一批：先 b0，再 b1+b2
+    h.$('[data-rss-translate]').click()
+    await waitDone(h)
+    const line = h.$(USAGE)
+    assert.ok(line !== null, '至少一批带回 usage 就必须显示累计行')
+    assert.equal(line.textContent, '12345↑（缓存 9800） 2210↓ 38s',
+      '输入数只算未缓存输入（8230+4115），缓存单独括注；不把缓存并进输入数')
+    // 视觉上用箭头省宽度，读屏器必须听到完整说法（user story 12）。
+    assert.equal(line.getAttribute('aria-label'), '输入 12345（缓存 9800）· 输出 2210 · 38 秒')
+    // 显示位置：与进度同一状态区（读屏器播报进度时一并读到），不新开浮层。
+    // 两者还在**同一个不可拆的 flex 组**里：窄栏里要么同排、要么整组换行（2026-11-29 布局修复）。
+    assert.equal(line.parentElement, h.$('[data-rss-translate-status]'), '用量与进度必须同组')
+    assert.equal(h.$('[data-rss-translate-status]').children.length, 2, '组里同时有进度与用量')
+    assert.equal(line.getAttribute('role'), 'status')
+    assert.ok(
+      (h.$('[data-rss-translate-progress]').compareDocumentPosition(line) & h.win.Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+      '用量行紧跟在进度之后',
+    )
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('TR-03 缓存写：cacheWrite>0 另加括注；缓存两项皆零时整段括注省略', skip, async () => {
+  const one = [{ kind: 'p', text: '一段' }]
+  const writes = await mount({
+    items: [itemOf('a')],
+    articles: { a: articleOf('a', one) },
+    translateBatch: async (payload) => usageSuccessOf(payload, {
+      inputTokens: 500, outputTokens: 20, cacheReadTokens: 0, cacheWriteTokens: 25, durationMs: 2000,
+    }),
+  })
+  try {
+    await openArticle(writes, 'a')
+    writes.$('[data-rss-translate]').click()
+    await waitDone(writes)
+    assert.equal(writes.$(USAGE).textContent, '500↑（缓存写 25） 20↓ 2s')
+  } finally {
+    writes.cleanup()
+  }
+
+  const none = await mount({
+    items: [itemOf('a')],
+    articles: { a: articleOf('a', one) },
+    translateBatch: async (payload) => usageSuccessOf(payload, {
+      inputTokens: 500, outputTokens: 20, cacheReadTokens: 0, cacheWriteTokens: 0, durationMs: 2000,
+    }),
+  })
+  try {
+    await openArticle(none, 'a')
+    none.$('[data-rss-translate]').click()
+    await waitDone(none)
+    assert.equal(none.$(USAGE).textContent, '500↑ 20↓ 2s', '零缓存不显示「（缓存 0）」')
+  } finally {
+    none.cleanup()
+  }
+})
+
+test('TR-03 未知态：模型不回 usage 时显示「用量未知 · N 秒」，不是 0', skip, async () => {
+  const h = await mount({
+    items: [itemOf('a')],
+    articles: { a: articleOf('a', [{ kind: 'p', text: '一段' }]) },
+    // 只回墙钟、不回 usage：用时是 host 自测的，不该因为模型不回 usage 就一起消失。
+    translateBatch: async (payload) => ({
+      value: {
+        model: 'fake/m',
+        items: payload.items.map((item) => ({ id: item.id, text: '译:' + item.text })),
+        durationMs: 5000,
+      },
+    }),
+  })
+  try {
+    await openArticle(h, 'a')
+    h.$('[data-rss-translate]').click()
+    await waitDone(h)
+    assert.equal(h.$(USAGE).textContent, '用量未知 · 5s')
+    assert.equal(/输入|输出/.test(h.$(USAGE).textContent), false, '没有数据不等于没有花费：不许显示 0')
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('TR-03 首批在飞：只显示进度，不显示 token 部分', skip, async () => {
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  const h = await mount({
+    items: [itemOf('a')],
+    articles: { a: articleOf('a', [{ kind: 'p', text: '一段' }]) },
+    translateBatch: async (payload) => {
+      await gate
+      return usageSuccessOf(payload, { inputTokens: 100, outputTokens: 10, durationMs: 1000 })
+    },
+  })
+  try {
+    await openArticle(h, 'a')
+    h.$('[data-rss-translate]').click()
+    await h.waitFor(() => h.calls('translateBatch').length === 1, { label: '首批在途' })
+    assert.ok(h.$('[data-rss-translate-progress]') !== null, '进度照常显示')
+    assert.equal(h.$(USAGE), null, '零个已结算批时不显示用量（还没有可累计的数）')
+    release()
+    await waitDone(h)
+    assert.equal(h.$(USAGE).textContent, '100↑ 10↓ 1s')
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('TR-03 首批就超时：只报「用量未知」，不许声称「0 秒」', skip, async () => {
+  const h = await mount({
+    items: [itemOf('a')],
+    articles: { a: articleOf('a', [{ kind: 'p', text: '一段' }]) },
+    // 超时：流没走完，既没有 usage 也没有墙钟（宿主只对跑完的流计时）。
+    translateBatch: async () => ({
+      error: { code: 'translate-failed', message: '超时（60s）', details: { reason: 'timeout' } },
+    }),
+  })
+  try {
+    await openArticle(h, 'a')
+    h.$('[data-rss-translate]').click()
+    await h.waitFor(() => translationOf(h)?.status === 'done', { label: '超时后本轮结束' })
+    await h.settle()
+    assert.equal(h.$(USAGE).textContent, '用量未知', '没有数据就不编一个 0 秒的测量值')
+  } finally {
+    h.cleanup()
+  }
+})

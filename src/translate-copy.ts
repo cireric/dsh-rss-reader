@@ -8,6 +8,7 @@
  * 零 node 依赖：客户端与宿主都要 import（client bundle 不许出现 node: 说明符）。
  */
 import type { TranslateInfo } from './shared.js'
+import type { TranslateUsageTotals } from './translate-usage.js'
 
 /** 支持的目标语言（spec §5.4 / D4）。`instruction` 是 prompt 里用的英文语言名。 */
 export const TARGET_LANGUAGES = [
@@ -66,7 +67,7 @@ export const TRANSLATE_BUTTON_TEXT = {
   translate: '译',
   stop: '停止',
   retranslate: '重译',
-  continue: (remaining: number, total: number): string => '继续翻译（还剩 ' + remaining + '/' + total + '）',
+  continue: (remaining: number, total: number): string => '继续翻译（' + remaining + '/' + total + '）',
   /** 批级失败处的重试（R7 05）：只有一个按钮，点它重发整批。 */
   retry: '重试',
 } as const
@@ -83,6 +84,22 @@ export const TRANSLATE_FAILURE_UI = {
   stopped: (reason: TranslateFailureReason): string => '翻译已停止：' + TRANSLATE_FAILURE_TEXT[reason],
 } as const
 
+/** 用量文案的共用分母：视觉式（短）与读屏式（完整）都从这里取，别各算一遍秒数与括注。 */
+function usagePartsOf(totals: TranslateUsageTotals): {
+  readonly seconds: number
+  readonly cache: string
+  readonly input: number
+  readonly output: number
+} {
+  return {
+    seconds: Math.round(totals.durationMs / 1000),
+    cache: (totals.cacheReadTokens > 0 ? '（缓存 ' + totals.cacheReadTokens + '）' : '')
+      + (totals.cacheWriteTokens > 0 ? '（缓存写 ' + totals.cacheWriteTokens + '）' : ''),
+    input: totals.inputTokens,
+    output: totals.outputTokens,
+  }
+}
+
 /** 标签文案（03/05 直接复用）。 */
 export const TRANSLATE_LABEL_TEXT = {
   tableNotTranslated: '表格未翻译',
@@ -90,6 +107,32 @@ export const TRANSLATE_LABEL_TEXT = {
   translatedFrom: (model: string): string => '译自 ' + model,
   /** 进度（spec §4.8）：X = 已完成批里的块数，Y = 全篇可翻块数（不含超长块）。 */
   progress: (done: number, total: number): string => '已译 ' + done + '/' + total + ' 块',
+  /**
+   * 整篇累计用量（TR-03 §4.2）：`3124↑（缓存 2600） 7736↓ 92s`。
+   *
+   * `↑` = 输入、`↓` = 输出（2026-11-29 P3 文案压缩）：两组中文标签换成箭头，
+   * 一条工具栏能省 ~50px —— 这一行要和返回 / 翻页 / 语言 / 按钮 / 进度挤同一排。
+   * 缓存**不并进输入数**：`inputTokens` 只算未缓存输入，与缓存读 / 写是三个价位，
+   * 合并后用户会把缓存价当全价。`reported` 为 false 时显示「用量未知」而不是 0 ——
+   * 没有数据不等于没有花费。用时是 host 自测的模型墙钟，四舍五入到整数秒。
+   */
+  usage: (totals: TranslateUsageTotals): string => {
+    const parts = usagePartsOf(totals)
+    // 没有一份 usage 时，若连墙钟都是 0（首批就超时 / abort，流没走完），只报「未知」——
+    // 显示「0s」等于声称量到了一次零耗时调用。
+    if (!totals.reported) return parts.seconds > 0 ? '用量未知 · ' + parts.seconds + 's' : '用量未知'
+    return parts.input + '↑' + parts.cache + ' ' + parts.output + '↓ ' + parts.seconds + 's'
+  },
+  /**
+   * 同一组数字的**读屏式**（完整中文说法）：视觉上用箭头省宽度，但箭头念出来是「上箭头」，
+   * 视障用户（user story 12）听到的必须是「输入 / 输出 / 秒」。
+   */
+  usageLabel: (totals: TranslateUsageTotals): string => {
+    const parts = usagePartsOf(totals)
+    if (!totals.reported) return parts.seconds > 0 ? '用量未知 · ' + parts.seconds + ' 秒' : '用量未知'
+    const input = '输入 ' + parts.input + parts.cache
+    return input + (parts.cache === '' ? ' · ' : '· ') + '输出 ' + parts.output + ' · ' + parts.seconds + ' 秒'
+  },
 } as const
 
 /**

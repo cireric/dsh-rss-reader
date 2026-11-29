@@ -143,6 +143,16 @@ const STYLE = `
 .dsh-rss-translate-language { font:inherit; font-size:12px; padding:1px 4px; border-radius:4px;
   color:inherit; background:var(--rss-bg); border:1px solid var(--rss-line); max-width:100%; }
 .dsh-rss-actions { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+/* 正文工具栏（2026-11-29 布局修复）：按钮组可压缩到 0 宽后再在内部换行，
+   这样「返回列表」永远不会被挤到自己一行（三行变两行的前提）。
+   只作用在正文导航行，列表工具栏的 .dsh-rss-actions 不受影响。 */
+.dsh-rss-article-nav .dsh-rss-actions { flex:1 1 0; min-width:0; gap:4px; }
+/* 进度 + 用量是一个不可拆的 flex 项：要么同排，要么整组换到下一行。
+   order:1 让它排在所有控件（含原文 / Aa）之后 —— 一行放不下时掉下去的是**状态行**，
+   而不是把 Aa 挤成孤儿（2026-11-29 真机复查：先前 Aa 独占第二行、返回列表悬在两行中间）。 */
+.dsh-rss-translate-status { display:inline-flex; align-items:center; gap:6px; white-space:nowrap; min-width:0; order:1; }
+/* 状态行掉到第二行时，返回按钮跟第一行对齐，不要在两行之间垂直居中。 */
+.dsh-rss-article-nav > button { align-self:flex-start; }
 .dsh-rss-settings { position:relative; }
 .dsh-rss-settings > summary::-webkit-details-marker { display:none; }
 .dsh-rss-settings-panel { position:absolute; z-index:4; inset-inline-end:0; top:calc(100% + 6px);
