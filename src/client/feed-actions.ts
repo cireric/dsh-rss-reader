@@ -2,7 +2,7 @@
  * 订阅源动作（阶段 4b 票据 05 的第四切片，收口）。
  *
  * discover / addFeed / removeFeed / clearDiscovery / moveFeedOrder 五个动作。写入的是 discovery / feedsBusy /
- * importReport / notice / error —— **不直接写 feeds**（订阅的真相在宿主，写完靠 host.reload 重取）。
+ * importReport / 通知队列 / error —— **不直接写 feeds**（订阅的真相在宿主，写完靠 host.reload 重取）。
  *
  * R3-03 增加 moveFeedOrder：排序同样是宿主的真相，客户端只发「整份目标顺序」，
  * 成功后 reload 取回宿主快照——**不做乐观重排**（否则宿主拒绝时会留下屏幕新、文件旧的形态）。
@@ -10,6 +10,7 @@
  */
 import type { BackfillReport, DiscoveryResult, OpmlImportResult, ProbeResult } from '../shared.js'
 import { rsshubNamespaceOf } from '../rsshub-source.js'
+import type { NoticeLevel } from './notices.js'
 import type { ReaderStoreDeps, ReaderState } from './store.js'
 
 export interface FeedActionHost {
@@ -19,6 +20,8 @@ export interface FeedActionHost {
   reload: () => Promise<void>
   /** 退订掉当前选中的源之后要把回落后的导航记下来（否则重开面板又回到一个已不存在的源）。 */
   persistView: () => void
+  /** 统一通知队列（FR-03 02）：成功/信息事件不再写 `state.notice`。 */
+  notify: (level: NoticeLevel, message: string) => void
 }
 
 /**
@@ -42,7 +45,7 @@ export type AddFeedActionResult =
   | { readonly ok: false; readonly message: string }
 
 export function createFeedActions(host: FeedActionHost) {
-  const { get, set, rpc, reload, persistView } = host
+  const { get, set, rpc, reload, persistView, notify } = host
   /**
    * 排序在途标记：**刻意不进 state**。
    *
@@ -153,7 +156,7 @@ export function createFeedActions(host: FeedActionHost) {
         // 选中项不是它、但键盘光标停在它上面：光标同样不许指着一个已不存在的源。
         set({ navCursor: { kind: 'filter', filter: get().filter } })
       }
-      set({ notice: '已退订（连带删除 ' + result.items + ' 条条目）' })
+      notify('success', '已退订（连带删除 ' + result.items + ' 条条目）')
       await reload()
     } catch (failure) {
       set({ error: failure instanceof Error ? failure.message : String(failure) })

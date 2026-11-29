@@ -214,7 +214,7 @@ test('N17 通知生命周期：切视图保留、flushViewMemory 清空队列与
   assert.equal(clock.size(), 0, '面板卸载清掉全部通知定时器')
 })
 
-test('首个真实入口：新建文件夹成功走 notify，不再写旧 state.notice', async () => {
+test('首个真实入口：新建文件夹成功走 notify，旧 state.notice 已删除', async () => {
   const clock = fakeClock()
   const store = exports.createReaderStore({
     rpc: async (endpoint, payload) => {
@@ -238,7 +238,7 @@ test('首个真实入口：新建文件夹成功走 notify，不再写旧 state.
   assert.equal(notices.length, 1, '成功必须入通知队列')
   assert.equal(notices[0].level, 'success')
   assert.equal(notices[0].message, '已创建文件夹「工作」', '文案原样搬运（名字 trim 后的原文案）')
-  assert.equal(store.get().notice, undefined, '新入口不许再写旧 state.notice（双轨只留给未迁移写入点）')
+  assert.equal('notice' in store.get(), false, '旧 state.notice 字段已删除（全量机器判据见 typecheck）')
   assert.equal(store.get().folders[0].name, '工作', '目录回包照旧落到 state')
 })
 

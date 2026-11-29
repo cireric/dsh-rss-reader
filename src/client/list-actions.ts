@@ -29,6 +29,7 @@ import { RpcError } from './rpc-error.js'
 import { selectionExists } from './nav-model.js'
 import { relativeTime } from './relative-time.js'
 import { displayWindowRequestOf, type DisplayWindowRequest } from './window-control.js'
+import type { NoticeLevel } from './notices.js'
 import type { Filter, MarkAllRange, ReaderState, ReaderStoreDeps } from './store.js'
 
 /** 「全部标记已读」的撤销窗口（跟着 undo 状态走，所以在列表域这一侧）。 */
@@ -72,6 +73,8 @@ export interface ListActionHost {
   refreshDuplicateHints: () => void
   /** 诊断输出（阅读进度保存失败只记录，不弹错）。 */
   log: ReaderStoreDeps['log']
+  /** 统一通知队列（FR-03 02）：轮转刷新结果与清理结果不再写 `state.notice`。 */
+  notify: (level: NoticeLevel, message: string) => void
   /** 现在几点（毫秒）：readAt 时间戳与「全部标已读」的范围阈值都用它。 */
   now: () => number
   /** 撤销窗口的定时器（与 store 的 deps 同一份，测试可以捕获而不真排程）。 */
@@ -84,7 +87,7 @@ export interface ListActionHost {
 export function createListActions(host: ListActionHost) {
   const {
     get, set, rpc, persistView, rememberSelection, search, nextListVersion, currentListVersion, viewMemory,
-    refreshDuplicateHints, log, now, setTimeout, clearTimeout, open,
+    refreshDuplicateHints, log, now, setTimeout, clearTimeout, open, notify,
   } = host
 
   /**
@@ -852,17 +855,15 @@ export function createListActions(host: ListActionHost) {
         const run = overview.refresh
         // 「本轮尝试 X/Y」只在这一轮**真的发起**时才说。被节流 / 并入在途各有各的说法：
         // 把它们说成「本轮 0/Y」会让人以为订阅全挂了（M4 02 的验收项：不能显示成新一轮）。
-        set({
-          notice: run === undefined
-            ? (overview.refreshed === true ? '本轮订阅源抓取已结束' + stamp : '本次未发起新抓取' + stamp)
-            : run.outcome === 'ran'
-              ? '本轮尝试 ' + run.attempted + '/' + run.total + ' 个源' + stamp
-              : run.outcome === 'throttled'
-                ? '本轮未发起抓取：距上次完成不足最小间隔' + (run.waitMs === undefined ? '' : '，还需等 ' + Math.ceil(run.waitMs / 1000) + ' 秒') + stamp
-                : run.outcome === 'in-flight'
-                  ? '已有一轮刷新在跑，本次并入等它结束（没有发起新一轮）'
-                  : '插件尚未就绪，本次未刷新',
-        })
+        notify('info', run === undefined
+          ? (overview.refreshed === true ? '本轮订阅源抓取已结束' + stamp : '本次未发起新抓取' + stamp)
+          : run.outcome === 'ran'
+            ? '本轮尝试 ' + run.attempted + '/' + run.total + ' 个源' + stamp
+            : run.outcome === 'throttled'
+              ? '本轮未发起抓取：距上次完成不足最小间隔' + (run.waitMs === undefined ? '' : '，还需等 ' + Math.ceil(run.waitMs / 1000) + ' 秒') + stamp
+              : run.outcome === 'in-flight'
+                ? '已有一轮刷新在跑，本次并入等它结束（没有发起新一轮）'
+                : '插件尚未就绪，本次未刷新')
       }
     } catch (failure) {
       if (singleFeed) {
@@ -886,7 +887,7 @@ export function createListActions(host: ListActionHost) {
   /**
    * 单源刷新（FR-02）：只抓一个源，结果与冷却都落在行内状态。
    *
-   * 不复用 load('refresh') 的全局分支 —— 那条会置 `loading` 并写 `notice`（轮转轮口径）。
+   * 不复用 load('refresh') 的全局分支 —— 那条会置 `loading` 并写轮转轮口径的通知（FR-03 02）。
    * 回包仍走同一份 applyOverview（load 的 options 分支），不复制落地逻辑。
    */
   const refreshFeed = async (feedId: string): Promise<void> => {
@@ -1071,14 +1072,14 @@ export function createListActions(host: ListActionHost) {
    * 绝不能是两套实现（GLOSSARY「裁决者只有一个」）。这里刻意不重载 overview、不改列表：
    * 预演之后数据没变，重载只会制造一次无意义的取数；确认框也由设置页决定，不在这里弹。
    *
-   * 0 条时就地把「没有可清理的条目」交给全局 notice：这是**用户动作的结果**，与后续
+   * 0 条时就地把「没有可清理的条目」交给通知队列（info）：这是**用户动作的结果**，与后续
    * 是否执行无关。失败走全局 error 并返回 undefined —— 调用方只按计数决定弹不弹框。
    */
   const cleanupPreview = async (): Promise<CleanupResult | undefined> => {
     try {
       const result = await rpc<CleanupResult>('cleanup', { ...windowRequest().payload, dryRun: true })
       if (result.deleted === 0) {
-        set({ notice: '没有可清理的条目（只清「已读且未星标」且早于阈值的旧条目）' })
+        notify('info', '没有可清理的条目（只清「已读且未星标」且早于阈值的旧条目）')
       }
       return result
     } catch (failure) {
@@ -1101,11 +1102,11 @@ export function createListActions(host: ListActionHost) {
       // cleanup 不走账目镜像（它回包里的账不落地，随后整份重载 overview），但窗口必须从同一个
       // 构造器来 —— 否则清理之后的左栏角标会被这次写端点打回全量（spec 决策 15）。
       const result = await rpc<CleanupResult>('cleanup', windowRequest().payload)
-      set({
-        notice: result.deleted === 0
-          ? '没有可清理的条目（只清「已读且未星标」且早于阈值的旧条目）'
-          : '已清理 ' + result.deleted + ' 条旧条目，释放约 ' + Math.round(result.freedChars / 1024) + ' KB',
-      })
+      if (result.deleted === 0) {
+        notify('info', '没有可清理的条目（只清「已读且未星标」且早于阈值的旧条目）')
+      } else {
+        notify('success', '已清理 ' + result.deleted + ' 条旧条目，释放约 ' + Math.round(result.freedChars / 1024) + ' KB')
+      }
       await load('overview')
     } catch (failure) {
       set({ error: failure instanceof Error ? failure.message : String(failure) })

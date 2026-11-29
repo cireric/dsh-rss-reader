@@ -854,19 +854,19 @@ test('未读计数可隐藏（规格不变量 8）：默认显示，隐藏只动
 test('M4 02：刷新提示区分「本轮尝试 X/Y」与「被节流 / 并入在途」，后两者不许显示成新一轮', async () => {
   const ran = await driveStore({ items: [item()], refreshRun: { outcome: 'ran', attempted: 1, total: 3 } })
   await ran.store.load('refresh')
-  assert.match(ran.store.get().notice, /本轮尝试 1\/3 个源/, '真抓了才给 X/Y')
+  assert.match(ran.store.get().notices.at(-1)?.message ?? '', /本轮尝试 1\/3 个源/, '真抓了才给 X/Y')
 
   const throttled = await driveStore({ items: [item()], refreshRun: { outcome: 'throttled', attempted: 0, total: 3, waitMs: 125000 } })
   await throttled.store.load('refresh')
-  const throttledNotice = throttled.store.get().notice
+  const throttledNotice = throttled.store.get().notices.at(-1)?.message ?? ''
   assert.match(throttledNotice, /未发起抓取/, '被节流要说清「没抓」')
   assert.match(throttledNotice, /还需等 125 秒/, '要说清还要等多久（否则只表现为「点了没反应」）')
   assert.doesNotMatch(throttledNotice, /本轮尝试/, '被节流不许显示成新一轮：0/3 会让人以为订阅全挂了')
 
   const inFlight = await driveStore({ items: [item()], refreshRun: { outcome: 'in-flight', attempted: 0, total: 3 } })
   await inFlight.store.load('refresh')
-  assert.match(inFlight.store.get().notice, /并入/, '并入在途要说清没有发起新一轮')
-  assert.doesNotMatch(inFlight.store.get().notice, /本轮尝试/)
+  assert.match(inFlight.store.get().notices.at(-1)?.message ?? '', /并入/, '并入在途要说清没有发起新一轮')
+  assert.doesNotMatch(inFlight.store.get().notices.at(-1)?.message ?? '', /本轮尝试/)
 })
 
 
@@ -1090,7 +1090,7 @@ test('R6 01：产物里**灯箱图**的 props 也带同一个 referrer 策略（
 
 /* ──────────────── FR-02：单源刷新（客户端 store 侧） ──────────────── */
 
-test('FR-02 A9（store）：refreshFeed 载荷带 refreshFeedId，行内请求不进全局 loading，成功写结果与 30s 冷却，不写 notice', async () => {
+test('FR-02 A9（store）：refreshFeed 载荷带 refreshFeedId，行内请求不进全局 loading，成功写结果与 30s 冷却，不写全局通知', async () => {
   const failingFeeds = [
     { id: 'a', title: '源 A', lastFailure: 'HTTP 502', failureCount: 2 },
     { id: 'b', title: '源 B' },
@@ -1136,7 +1136,7 @@ test('FR-02 A9（store）：refreshFeed 载荷带 refreshFeedId，行内请求�
   assert.equal(store.get().feedRefreshNextAt['a'], 1000 + 30000,
     '成功 = 请求发出时刻 + FEED_REFRESH_COOLDOWN_MS（不是回包时刻）')
   assert.deepEqual({ ...store.get().feedRefreshBusy }, {}, '完成后必须清掉在途标记')
-  assert.equal(store.get().notice, undefined, '单源刷新不许写轮转轮口径的全局 notice')
+  assert.equal(store.get().notices.length, 0, '单源刷新不许写轮转轮口径的全局通知')
   assert.equal(store.get().error, undefined)
 })
 
@@ -1162,7 +1162,7 @@ test('FR-02 A9（store）：仍失败时结果行带 lastFailure；回包缺目�
   assert.equal(still.store.get().feedRefreshResult?.ok, false)
   assert.equal(still.store.get().feedRefreshResult?.message, '「源 A」刷新失败：HTTP 502')
   assert.equal(still.store.get().feedRefreshNextAt['a'], 2000 + 30000, '真发起了请求就算仍然失败也要冷却')
-  assert.equal(still.store.get().notice, undefined)
+  assert.equal(still.store.get().notices.length, 0)
 
   const missing = await driveStore({
     items: [item({ feedId: 'a' })],
@@ -1202,7 +1202,7 @@ test('FR-02 A10（store）：throttled 只按回包 waitMs 写冷却，不写「
   await store.refreshFeed('a')
   assert.equal(store.get().feedRefreshNextAt['a'], 7000 + 5000, '被节流按 now + waitMs 写冷却')
   assert.equal(store.get().feedRefreshResult, undefined, '节流既不是成功也不是刷新失败')
-  assert.equal(store.get().notice, undefined, '单源刷新不写全局 notice')
+  assert.equal(store.get().notices.length, 0, '单源刷新不写全局通知')
   assert.equal(store.get().error, undefined)
 })
 
@@ -1221,7 +1221,7 @@ test('FR-02 A9（store）：端点回 not-found 时写行内结果，不写全�
   assert.equal(store.get().feedRefreshResult?.ok, false)
   assert.equal(store.get().feedRefreshResult?.message, '该源已不在订阅里')
   assert.equal(store.get().error, undefined, 'not-found 是行内结果，不是整面板错误')
-  assert.equal(store.get().notice, undefined)
+  assert.equal(store.get().notices.length, 0)
 })
 
 test('FR-02 A13（store）：in-flight 回包写「已有一轮刷新在跑，本次未刷新」且不算成功', async () => {
@@ -1242,5 +1242,5 @@ test('FR-02 A13（store）：in-flight 回包写「已有一轮刷新在跑，�
   assert.equal(store.get().feedRefreshResult?.ok, false)
   assert.equal(store.get().feedRefreshResult?.message, '已有一轮刷新在跑，本次未刷新')
   assert.equal(store.get().feedRefreshNextAt['a'], undefined, '没发起请求就没有冷却')
-  assert.equal(store.get().notice, undefined)
+  assert.equal(store.get().notices.length, 0)
 })
