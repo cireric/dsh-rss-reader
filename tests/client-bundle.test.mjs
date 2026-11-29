@@ -141,7 +141,10 @@ function loadClientBundle() {
  * 「接线」上（按键没接上、动作漏了副作用），不是算法上。这一层让「按 v 打开时是否
  * 真的调了 markRead」这类问题变成可断言的，而不是靠读代码确认。
  */
-async function driveStore({ items = [], article, hostTruth, failEndpoints = [], shouldFail, refreshRun } = {}) {
+async function driveStore({
+  items = [], article, hostTruth, failEndpoints = [], shouldFail, refreshRun,
+  feeds, refreshReply, now: nowOverride, timers,
+} = {}) {
   const { exports, sandbox, opened, undoWindowTimers } = loadClientBundle()
   const endpoints = []
   // calls 是加法式的：给「请求体本身也要断言」的用例用（例如 markRead 的 skipKept）
@@ -164,8 +167,14 @@ async function driveStore({ items = [], article, hostTruth, failEndpoints = [], 
         if (shouldFail.when === undefined || shouldFail.when(calls) === true) throw new Error('injected')
         return new Promise((_resolve, reject) => { held.push({ reject }) })
       }
+      // FR-02：单源刷新的回包按用例定制（成功 / 仍失败 / 目标缺失 / 节流 / 在途），
+      // 不改默认的 overview 形状；返回 undefined 时继续走下面的通用桩。
+      if (endpoint === 'refresh' && refreshReply !== undefined) {
+        const custom = await refreshReply(payload, calls)
+        if (custom !== undefined) return custom
+      }
       if (endpoint === 'overview' || endpoint === 'refresh') {
-        const stub = overviewStub(items)
+        const stub = overviewStub(items, feeds)
         return refreshRun === undefined ? stub : { ...stub, refresh: refreshRun, refreshed: refreshRun.outcome === 'ran' }
       }
       if (endpoint === 'article') return article ?? { itemId: payload.itemId, cached: false, paragraphs: ['正文'] }
@@ -193,11 +202,16 @@ async function driveStore({ items = [], article, hostTruth, failEndpoints = [], 
   const store = exports.createReaderStore({
     rpc,
     open: (url) => opened.push(url),
-    setTimeout: (fn, ms, ...rest) => sandbox.setTimeout(fn, ms, ...rest),
-    clearTimeout: (handle) => sandbox.clearTimeout(handle),
+    ...(nowOverride === undefined ? {} : { now: nowOverride }),
+    ...(timers === undefined
+      ? {
+          setTimeout: (fn, ms, ...rest) => sandbox.setTimeout(fn, ms, ...rest),
+          clearTimeout: (handle) => sandbox.clearTimeout(handle),
+        }
+      : { setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout }),
   })
   await store.load('overview')
-  return { store, endpoints, calls, opened, sandbox, undoWindowTimers }
+  return { store, endpoints, calls, opened, sandbox, undoWindowTimers, exports }
 }
 
 /**
@@ -1072,4 +1086,160 @@ test('R6 01：产物里**灯箱图**的 props 也带同一个 referrer 策略（
   // 而「灯箱漏写」就又没人守了 —— 用「正文标记不在这处」把两处钉开。
   assert.ok(!lightboxSite.includes('ARTICLE_IMAGE_MAX_HEIGHT'),
     '灯箱图那处不该带正文的限高常量 —— 两处定位标记混在一起时，「灯箱漏写 referrerPolicy」会没有守门人')
+})
+
+/* ──────────────── FR-02：单源刷新（客户端 store 侧） ──────────────── */
+
+test('FR-02 A9（store）：refreshFeed 载荷带 refreshFeedId，行内请求不进全局 loading，成功写结果与 30s 冷却，不写 notice', async () => {
+  const failingFeeds = [
+    { id: 'a', title: '源 A', lastFailure: 'HTTP 502', failureCount: 2 },
+    { id: 'b', title: '源 B' },
+  ]
+  const healthyFeeds = [
+    { id: 'a', title: '源 A', failureCount: 0 },
+    { id: 'b', title: '源 B' },
+  ]
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  let clock = 1000
+  const { store, calls } = await driveStore({
+    items: [item({ feedId: 'a' })],
+    feeds: failingFeeds,
+    // 冷却起算点是「请求发出时刻」，不是回包时刻：回包前把钟拨到 5000，下一行会揭穿用错时间的实现。
+    now: () => clock,
+    timers: { setTimeout: () => 0, clearTimeout: () => {} },
+    refreshReply: async (payload) => {
+      if (payload?.refreshFeedId === undefined) return undefined
+      clock = 5000
+      await gate
+      return {
+        ...overviewStub([item({ feedId: 'a' })], healthyFeeds),
+        refresh: { outcome: 'ran', attempted: 1, total: 2 },
+      }
+    },
+  })
+
+  const pending = store.refreshFeed('a')
+  // 单源刷新是行内动作：loading 一旦置真，横幅里所有按钮都会被「全量在飞」规则禁用，
+  // 那样「刷 A 时 B 还能刷」就是假的。
+  assert.equal(store.get().loading, false, '单源刷新不得进入整面板 loading')
+  assert.equal(store.get().feedRefreshBusy, 'a', '请求在飞时本行要能画「刷新中…」')
+  release()
+  await pending
+
+  const request = calls.find((entry) => entry.endpoint === 'refresh' && entry.payload?.refreshFeedId === 'a')
+  assert.ok(request, '点击必须真的走 refresh 端点并带 refreshFeedId')
+  assert.equal(store.get().feedRefreshResult?.feedId, 'a')
+  assert.equal(store.get().feedRefreshResult?.ok, true)
+  assert.equal(store.get().feedRefreshResult?.message, '「源 A」已刷新')
+  assert.equal(store.get().feedRefreshNextAt['a'], 1000 + 30000,
+    '成功 = 请求发出时刻 + FEED_REFRESH_COOLDOWN_MS（不是回包时刻）')
+  assert.equal(store.get().feedRefreshBusy, undefined, '完成后必须清掉在途标记')
+  assert.equal(store.get().notice, undefined, '单源刷新不许写轮转轮口径的全局 notice')
+  assert.equal(store.get().error, undefined)
+})
+
+test('FR-02 A9（store）：仍失败时结果行带 lastFailure；回包缺目标源写「该源已不在订阅里」', async () => {
+  const feeds = [
+    { id: 'a', title: '源 A', lastFailure: 'HTTP 502', failureCount: 2 },
+    { id: 'b', title: '源 B' },
+  ]
+  const still = await driveStore({
+    items: [item({ feedId: 'a' })],
+    feeds,
+    now: () => 2000,
+    timers: { setTimeout: () => 0, clearTimeout: () => {} },
+    refreshReply: async (payload) => payload?.refreshFeedId === undefined
+      ? undefined
+      : {
+          ...overviewStub([item({ feedId: 'a' })], feeds),
+          refresh: { outcome: 'ran', attempted: 1, total: 2 },
+        },
+  })
+  await still.store.refreshFeed('a')
+  assert.equal(still.store.get().feedRefreshResult?.feedId, 'a')
+  assert.equal(still.store.get().feedRefreshResult?.ok, false)
+  assert.equal(still.store.get().feedRefreshResult?.message, '「源 A」刷新失败：HTTP 502')
+  assert.equal(still.store.get().feedRefreshNextAt['a'], 2000 + 30000, '真发起了请求就算仍然失败也要冷却')
+  assert.equal(still.store.get().notice, undefined)
+
+  const missing = await driveStore({
+    items: [item({ feedId: 'a' })],
+    feeds,
+    refreshReply: async (payload) => payload?.refreshFeedId === undefined
+      ? undefined
+      : {
+          ...overviewStub([], [{ id: 'b', title: '源 B' }]),
+          refresh: { outcome: 'ran', attempted: 0, total: 2 },
+        },
+  })
+  await missing.store.refreshFeed('a')
+  assert.equal(missing.store.get().feedRefreshResult?.feedId, 'a')
+  assert.equal(missing.store.get().feedRefreshResult?.ok, false)
+  assert.equal(missing.store.get().feedRefreshResult?.message, '该源已不在订阅里')
+  assert.equal(missing.store.get().feedRefreshNextAt['a'], undefined, '没抓到任何东西就不该给一个假冷却')
+})
+
+test('FR-02 A10（store）：throttled 只按回包 waitMs 写冷却，不写「刷新失败」也不写「已刷新」', async () => {
+  const feeds = [
+    { id: 'a', title: '源 A', lastFailure: 'HTTP 502' },
+    { id: 'b', title: '源 B' },
+  ]
+  const { store } = await driveStore({
+    items: [item({ feedId: 'a' })],
+    feeds,
+    now: () => 7000,
+    timers: { setTimeout: () => 0, clearTimeout: () => {} },
+    refreshReply: async (payload) => payload?.refreshFeedId === undefined
+      ? undefined
+      : {
+          ...overviewStub([item({ feedId: 'a' })], feeds),
+          refreshed: false,
+          refresh: { outcome: 'throttled', attempted: 0, total: 2, waitMs: 5000 },
+        },
+  })
+  await store.refreshFeed('a')
+  assert.equal(store.get().feedRefreshNextAt['a'], 7000 + 5000, '被节流按 now + waitMs 写冷却')
+  assert.equal(store.get().feedRefreshResult, undefined, '节流既不是成功也不是刷新失败')
+  assert.equal(store.get().notice, undefined, '单源刷新不写全局 notice')
+  assert.equal(store.get().error, undefined)
+})
+
+test('FR-02 A9（store）：端点回 not-found 时写行内结果，不写全局 error', async () => {
+  const feeds = [{ id: 'a', title: '源 A', lastFailure: 'HTTP 502' }]
+  const { store, exports } = await driveStore({
+    items: [item({ feedId: 'a' })],
+    feeds,
+    refreshReply: async (payload) => {
+      if (payload?.refreshFeedId === undefined) return undefined
+      throw new exports.RpcError('not-found', '该源已不在订阅里', {})
+    },
+  })
+  await store.refreshFeed('a')
+  assert.equal(store.get().feedRefreshResult?.feedId, 'a')
+  assert.equal(store.get().feedRefreshResult?.ok, false)
+  assert.equal(store.get().feedRefreshResult?.message, '该源已不在订阅里')
+  assert.equal(store.get().error, undefined, 'not-found 是行内结果，不是整面板错误')
+  assert.equal(store.get().notice, undefined)
+})
+
+test('FR-02 A13（store）：in-flight 回包写「已有一轮刷新在跑，本次未刷新」且不算成功', async () => {
+  const feeds = [{ id: 'a', title: '源 A', lastFailure: 'HTTP 502' }]
+  const { store } = await driveStore({
+    items: [item({ feedId: 'a' })],
+    feeds,
+    refreshReply: async (payload) => payload?.refreshFeedId === undefined
+      ? undefined
+      : {
+          ...overviewStub([item({ feedId: 'a' })], feeds),
+          refreshed: false,
+          refresh: { outcome: 'in-flight', attempted: 0, total: 1 },
+        },
+  })
+  await store.refreshFeed('a')
+  assert.equal(store.get().feedRefreshResult?.feedId, 'a')
+  assert.equal(store.get().feedRefreshResult?.ok, false)
+  assert.equal(store.get().feedRefreshResult?.message, '已有一轮刷新在跑，本次未刷新')
+  assert.equal(store.get().feedRefreshNextAt['a'], undefined, '没发起请求就没有冷却')
+  assert.equal(store.get().notice, undefined)
 })

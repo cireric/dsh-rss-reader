@@ -12,11 +12,19 @@
 export class RpcError extends Error {
   readonly code: string
   readonly details: object
+  /**
+   * 信封里的 message 原文（不带 `code: ` 前缀）。
+   *
+   * `Error.message` 为了兼容既有日志仍是 `code: message`；但界面上要展示的是宿主给的
+   * 那句话本身（FR-02 的 not-found 行内结果），再拼一个 `not-found:` 是客户端自造的噪音。
+   */
+  readonly rawMessage: string
 
   constructor(code: string, message: string, details: object) {
     super(code + ': ' + message)
     this.name = 'RpcError'
     this.code = code
     this.details = details
+    this.rawMessage = message
   }
 }

@@ -143,7 +143,7 @@ function overviewStub(items, feeds, folders, accountItems = items, tags = []) {
 /** 本轮 mountReader 的收尾函数登记表：afterEach 统一清（消灭未决 handle ⇒ 变异不再拖死套件）。 */
 const liveCleanups = []
 
-async function mountReader({ items = [], feeds, folders, tags = [], article, holdArticle, holdOverview = false, search, folderApi, overviewApi, markReadGate, duplicates, timers, now, badge = false, prefs = { value: undefined, writes: [] }, store: existingStore } = {}) {
+async function mountReader({ items = [], feeds, folders, tags = [], article, holdArticle, holdOverview = false, search, folderApi, overviewApi, refreshApi, markReadGate, duplicates, timers, now, badge = false, prefs = { value: undefined, writes: [] }, store: existingStore } = {}) {
   const { JSDOM } = STACK
   // P3（gate 调优轮）：挂载前拍全局快照，cleanup 时还原 —— 此前每个 mount 都把
   // window/document/fetch/ResizeObserver 覆盖成新 JSDOM 的桩且从不还原，跨用例的桩污染面
@@ -290,6 +290,12 @@ async function mountReader({ items = [], feeds, folders, tags = [], article, hol
     // 全是 undefined。这是夹具没守住契约，不是代码该容忍的形状。
     if (body.endpoint === 'overview' || body.endpoint === 'refresh') {
       if (overviewGate !== undefined) await overviewGate
+      // FR-02：单源刷新的回包按用例接管（成功 / 仍失败 / 节流 / 在途 / 挂起）。
+      // 返回 undefined 时落回默认桩，「挂载时那次 refresh」不受影响。
+      if (body.endpoint === 'refresh' && refreshApi !== undefined) {
+        const custom = await refreshApi(body, { items, serverFeeds, serverFolders, overviewStub })
+        if (custom !== undefined) return ok(custom)
+      }
       // R1-03：用例可以整包接管 overview 回包（在途续页要控制「先扣住、后放行」的顺序）。
       if (overviewApi !== undefined) {
         const custom = await overviewApi(body, {
@@ -6169,4 +6175,177 @@ test('FR-01 分界线：搜索态不画', skip, async () => {
   await h.settle()
   assert.ok(h.store.get().search !== undefined, '前置：已进入搜索态')
   assert.equal(dividerOf(h), null, '搜索结果是一份命中列表，不是阅读流')
+})
+
+/* ──────────────── FR-02：失败横幅逐源「刷新」、冷却倒计时与结果行 ──────────────── */
+
+test('FR-02 A8：失败横幅只为 lastFailure 的源渲染「刷新」按钮，健康源没有；按钮不在列表行里', skip, async () => {
+  const h = await mountReader({
+    items: [item({ id: 'a1', feedId: 'a' }), item({ id: 'b1', feedId: 'b' })],
+    feeds: [
+      { id: 'a', title: '源 A', lastFailure: 'HTTP 502' },
+      { id: 'b', title: '源 B' },
+    ],
+  })
+  await h.store.load('overview')
+  await h.settle()
+  const doc = h.win.document
+
+  const rows = [...doc.querySelectorAll('[data-rss-feed-refresh-row]')]
+  assert.deepEqual(rows.map((row) => row.getAttribute('data-rss-feed-refresh-row')), ['a'],
+    '只为失败源渲染行；健康源不许出现')
+  const buttons = [...doc.querySelectorAll('[data-rss-feed-refresh]')]
+  assert.equal(buttons.length, 1, '健康源不许渲染「刷新」按钮')
+  const button = buttons[0]
+  assert.equal(button.getAttribute('data-rss-feed-refresh'), 'a')
+  assert.equal(button.getAttribute('type'), 'button', '必须是原生 button type=button')
+  assert.equal(button.textContent.trim(), '刷新')
+  assert.equal(button.getAttribute('title'), '只刷新这个源（不受每轮 K 个限制）')
+  assert.equal(button.closest('[data-rss-row]'), null, '按钮不许进入列表行（否则 j/k 行序会变）')
+  assert.equal(doc.querySelectorAll('[data-rss-row]').length, 2, 'j/k 行数不因横幅变化')
+  assert.match(rows[0].textContent, /源 A/)
+  assert.match(rows[0].textContent, /次数未知/, 'failureCount 缺失写「次数未知」，不许补 0')
+  assert.match(rows[0].textContent, /HTTP 502/, '最近错误要逐源显示')
+})
+
+test('FR-02 A9：点击「刷新」请求体带 refreshFeedId 与当前范围/窗口；仍失败时结果行带 lastFailure', skip, async () => {
+  const h = await mountReader({
+    items: [item({ id: 'a1', feedId: 'a' }), item({ id: 'b1', feedId: 'b' })],
+    feeds: [
+      { id: 'a', title: '源 A', lastFailure: 'HTTP 502', failureCount: 2 },
+      { id: 'b', title: '源 B' },
+    ],
+    refreshApi: async (body, ctx) => {
+      if (body.payload?.refreshFeedId === undefined) return undefined
+      return {
+        ...ctx.overviewStub(ctx.items, ctx.serverFeeds, ctx.serverFolders),
+        refresh: { outcome: 'ran', attempted: 1, total: 2 },
+      }
+    },
+  })
+  await h.store.load('overview')
+  await h.settle()
+  // 当前浏览范围 = 源 A，窗口 = 近 3 天：单源刷新仍要带上它们（回包页面落在同一范围/窗口）。
+  h.store.selectNav({ kind: 'feed', feedId: 'a' })
+  await h.store.setWindow('3d')
+  await h.settle()
+
+  h.win.document.querySelector('[data-rss-feed-refresh="a"]').click()
+  await h.settle()
+
+  const sent = h.requests.filter((request) => request.endpoint === 'refresh'
+    && request.payload?.refreshFeedId === 'a')
+  assert.equal(sent.length, 1, '点击必须真的发出一笔单源刷新请求')
+  assert.equal(sent[0].payload.feedId, 'a', '载荷复用当前浏览范围')
+  assert.equal(typeof sent[0].payload.from, 'string', '载荷复用当前窗口（from）')
+  assert.equal(typeof sent[0].payload.to, 'string', '载荷复用当前窗口（to）')
+
+  const result = h.win.document.querySelector('[data-rss-feed-refresh-result]')
+  assert.ok(result, '结果行必须在横幅下方出现')
+  assert.equal(result.textContent.trim(), '「源 A」刷新失败：HTTP 502',
+    '仍失败时文案逐字带「刷新失败：<lastFailure>」')
+})
+
+test('FR-02 A10：被节流时按钮旁「还需等 Ns」，到期后按钮恢复可点', skip, async () => {
+  // 刻意用一个**不等于**真实 Date.now 的时钟：倒计时必须跟 store 的 deps.now 同源，
+  // 否则冻结时钟的测试会看到「状态说还剩 5s、界面按真实时间算成负数」的两套表。
+  let clock = 1_700_000_000_000
+  const timers = fakeTimers()
+  const h = await mountReader({
+    items: [item({ id: 'a1', feedId: 'a' })],
+    feeds: [{ id: 'a', title: '源 A', lastFailure: 'HTTP 502' }],
+    now: () => clock,
+    timers,
+    refreshApi: async (body, ctx) => {
+      if (body.payload?.refreshFeedId === undefined) return undefined
+      return {
+        ...ctx.overviewStub(ctx.items, ctx.serverFeeds, ctx.serverFolders),
+        refreshed: false,
+        refresh: { outcome: 'throttled', attempted: 0, total: 1, waitMs: 5000 },
+      }
+    },
+  })
+  await h.settle()
+  const buttonOf = () => h.win.document.querySelector('[data-rss-feed-refresh="a"]')
+  assert.ok(buttonOf(), '前置：失败源有刷新按钮')
+  assert.equal(timers.pending().length, 0, '没有待冷却的源时不许留定时器')
+
+  buttonOf().click()
+  await h.settle()
+  assert.equal(timers.pending().length, 1, '冷却期只留一个每秒 tick 的定时器')
+  const wait = h.win.document.querySelector('[data-rss-feed-refresh-wait="a"]')
+  assert.ok(wait, '冷却期必须显示等待文案')
+  assert.match(wait.textContent, /还需等 5s/, '文案逐字「还需等 Ns」')
+  assert.equal(buttonOf().disabled, true, '冷却期内按钮禁用')
+
+  // 每秒 tick：5 次推进到 waitMs 到期
+  for (let i = 0; i < 5; i += 1) {
+    clock += 1000
+    timers.runAll()
+    await h.settle()
+  }
+  assert.equal(h.win.document.querySelector('[data-rss-feed-refresh-wait="a"]'), null,
+    '到期后等待文案消失')
+  assert.equal(buttonOf().disabled, false, '到期后按钮恢复可点')
+  assert.equal(timers.pending().length, 0, '到期后定时器必须停掉，不许空转')
+})
+
+test('FR-02 A11：成功后目标源从横幅消失，结果行仍保留', skip, async () => {
+  const h = await mountReader({
+    items: [item({ id: 'a1', feedId: 'a' }), item({ id: 'b1', feedId: 'b' })],
+    feeds: [
+      { id: 'a', title: '源 A', lastFailure: 'HTTP 502', failureCount: 2 },
+      { id: 'b', title: '源 B' },
+    ],
+    refreshApi: async (body, ctx) => {
+      if (body.payload?.refreshFeedId === undefined) return undefined
+      const feed = ctx.serverFeeds.find((entry) => entry.id === body.payload.refreshFeedId)
+      feed.lastFailure = undefined
+      feed.failureCount = 0
+      return {
+        ...ctx.overviewStub(ctx.items, ctx.serverFeeds, ctx.serverFolders),
+        refresh: { outcome: 'ran', attempted: 1, total: 2 },
+      }
+    },
+  })
+  await h.settle()
+  h.win.document.querySelector('[data-rss-feed-refresh="a"]').click()
+  await h.settle()
+
+  assert.equal(h.win.document.querySelector('[data-rss-feed-refresh-row="a"]'), null,
+    '成功后目标源必须从失败横幅消失')
+  const result = h.win.document.querySelector('[data-rss-feed-refresh-result]')
+  assert.ok(result, '结果行独立于失败行：横幅没了它还在')
+  assert.equal(result.textContent.trim(), '「源 A」已刷新')
+})
+
+test('FR-02 A13：请求期间按钮「刷新中…」且禁用；in-flight 回包文案「已有一轮刷新在跑，本次未刷新」', skip, async () => {
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  const h = await mountReader({
+    items: [item({ id: 'a1', feedId: 'a' })],
+    feeds: [{ id: 'a', title: '源 A', lastFailure: 'HTTP 502' }],
+    refreshApi: async (body, ctx) => {
+      if (body.payload?.refreshFeedId === undefined) return undefined
+      await gate
+      return {
+        ...ctx.overviewStub(ctx.items, ctx.serverFeeds, ctx.serverFolders),
+        refreshed: false,
+        refresh: { outcome: 'in-flight', attempted: 0, total: 1 },
+      }
+    },
+  })
+  await h.settle()
+  const buttonOf = () => h.win.document.querySelector('[data-rss-feed-refresh="a"]')
+  buttonOf().click()
+  await h.waitFor(() => buttonOf()?.textContent.trim() === '刷新中…', { label: '按钮进入刷新中' })
+  assert.equal(buttonOf().disabled, true, '本行请求在飞时按钮禁用')
+
+  release()
+  await h.settle()
+  const result = h.win.document.querySelector('[data-rss-feed-refresh-result]')
+  assert.ok(result)
+  assert.equal(result.textContent.trim(), '已有一轮刷新在跑，本次未刷新')
+  assert.equal(buttonOf().textContent.trim(), '刷新', '回包后按钮恢复文案')
+  assert.equal(buttonOf().disabled, false)
 })

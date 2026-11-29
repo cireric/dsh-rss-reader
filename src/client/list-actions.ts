@@ -20,11 +20,12 @@
  * 与当前档位不一致的过期回包。feeds / tags 只读，**唯一例外**是 overview 整份落地（applyOverview
  * 与 load 的搜索分支按宿主快照原样写回目录，已在边界表登记）。
  */
-import { httpUrlOrEmpty, type ArticlePayload, type CleanupResult, type ItemView, type Overview } from '../shared.js'
+import { FEED_REFRESH_COOLDOWN_MS, httpUrlOrEmpty, type ArticlePayload, type CleanupResult, type ItemView, type Overview } from '../shared.js'
 import type { UnreadAccount } from '../unread.js'
 import { recencyOf } from '../cursor.js'
 import type { DisplayWindowRange } from '../display-window.js'
 import { createAccountMirror } from './account-mirror.js'
+import { RpcError } from './rpc-error.js'
 import { selectionExists } from './nav-model.js'
 import { relativeTime } from './relative-time.js'
 import { displayWindowRequestOf, type DisplayWindowRequest } from './window-control.js'
@@ -677,17 +678,104 @@ export function createListActions(host: ListActionHost) {
     if (!stillThere) relocateSelection()
   }
 
+  /**
+   * 单源刷新的冷却倒计时（FR-02 §3.8）。
+   *
+   * 只有一个定时器：有冷却项就排下一跳（最多 1s），到期项从 map 里剔除；没有任何待冷却项时
+   * 不留定时器。每秒的 set 既清账也驱动「还需等 Ns」重渲染 —— 文案要一秒一跳，必须有状态变化。
+   */
+  let feedRefreshTimer: unknown
+  const clearFeedRefreshCountdown = (): void => {
+    if (feedRefreshTimer === undefined) return
+    clearTimeout(feedRefreshTimer)
+    feedRefreshTimer = undefined
+  }
+  const armFeedRefreshCountdown = (): void => {
+    clearFeedRefreshCountdown()
+    const entries = Object.values(get().feedRefreshNextAt)
+    if (entries.length === 0) return
+    const delay = Math.min(Math.max(Math.min(...entries) - now(), 0), 1000)
+    feedRefreshTimer = setTimeout(() => {
+      feedRefreshTimer = undefined
+      const current = now()
+      const kept: Record<string, number> = {}
+      for (const [feedId, at] of Object.entries(get().feedRefreshNextAt)) {
+        if (at > current) kept[feedId] = at
+      }
+      set({ feedRefreshNextAt: kept })
+      armFeedRefreshCountdown()
+    }, delay)
+  }
+  const setFeedRefreshNextAt = (feedId: string, nextAt: number): void => {
+    set({ feedRefreshNextAt: { ...get().feedRefreshNextAt, [feedId]: nextAt } })
+    armFeedRefreshCountdown()
+  }
+
+  /**
+   * 单源刷新的回包判定（FR-02 §3.6）。
+   *
+   * 服务端的 `refresh.outcome` 优先于 `feeds`：被节流 / 并入在途时**没有真的发起抓取**，
+   * 所以不能拿目标源的 `lastFailure` 去伪造「刷新失败」，也不能给「已刷新」。
+   */
+  const applyFeedRefreshOutcome = (feedId: string, overview: Overview, requestedAt: number): void => {
+    const run = overview.refresh
+    if (run?.outcome === 'in-flight') {
+      set({ feedRefreshResult: { feedId, ok: false, message: '已有一轮刷新在跑，本次未刷新' } })
+      return
+    }
+    if (run?.outcome === 'throttled') {
+      // 节流不是失败：只按回包给出的剩余时间设冷却。清掉旧结果，避免「已刷新」留在屏幕上。
+      set({ feedRefreshResult: undefined })
+      setFeedRefreshNextAt(feedId, now() + (run.waitMs ?? 0))
+      return
+    }
+    if (run?.outcome === 'not-ready') {
+      set({ feedRefreshResult: { feedId, ok: false, message: '插件尚未就绪，本次未刷新' } })
+      return
+    }
+    const feed = overview.feeds.find((entry) => entry.id === feedId)
+    if (feed === undefined) {
+      // 目标在请求前被退订（§3.7 的竞态）：这是行内结果，不是整面板错误。
+      set({ feedRefreshResult: { feedId, ok: false, message: '该源已不在订阅里' } })
+      return
+    }
+    // 「真发起了请求」才算消耗冷却：缺失目标时 attempted 0，抓都没抓。
+    setFeedRefreshNextAt(feedId, requestedAt + FEED_REFRESH_COOLDOWN_MS)
+    set({
+      feedRefreshResult: feed.lastFailure === undefined
+        ? { feedId, ok: true, message: '「' + feed.title + '」已刷新' }
+        : { feedId, ok: false, message: '「' + feed.title + '」刷新失败：' + feed.lastFailure },
+    })
+  }
+
+  /** 当前浏览范围 → 请求体片段。load 与 refreshFeed 共用同一份构造，不写第二份（FR-02）。 */
+  const scopePayloadOf = (): { feedId: string } | { folder: string } | { tagId: string } | undefined => {
+    const selection = get().navSelection
+    if (selection.kind === 'feed') return { feedId: selection.feedId }
+    if (selection.kind === 'folder') return { folder: selection.folder }
+    if (selection.kind === 'tag') return { tagId: selection.tagId }
+    return undefined
+  }
+
   /** 列表取数的版本号：两次 load 并发时只让最后一次落地（与搜索域的 listVersion 各管各的）。 */
   let overviewVersion = 0
 
-  const load = async (endpoint: 'overview' | 'refresh'): Promise<void> => {
-    const version = ++overviewVersion
+  const load = async (
+    endpoint: 'overview' | 'refresh',
+    options: { refreshFeedId?: string } = {},
+  ): Promise<void> => {
+    const refreshFeedId = options.refreshFeedId
+    const singleFeed = refreshFeedId !== undefined
+    // 单源刷新是行内动作：不递增整份取数的版本号（否则会打断正在飞的其它单源刷新），
+    // 也不进 loading（§3.2：那会让横幅里所有按钮一起禁用，「刷 A 时 B 还能刷」就成了假的）。
+    const version = singleFeed ? currentListVersion() : ++overviewVersion
+    const stale = (): boolean => (singleFeed ? version !== currentListVersion() : version !== overviewVersion)
     const state = get()
-    if (state.search) {
+    if (!singleFeed && state.search) {
       nextListVersion()
       search.abort()
       set({ nextCursor: undefined, loadingMore: false })
-    } else {
+    } else if (!singleFeed) {
       // 整份重取 = 旧列表的续页作废（R1-03）：切档时必须让在途的 loadMore 落地时版本不符而丢弃，
       // 顺手补上「切源 / 文件夹时在途续页把旧范围条目追加进新列表」的既有缺口。
       // 先递增版本再清 loadingMore：两个动作之间没有 await，loadMore 不可能插进来抓到一个仍有效的组合。
@@ -702,31 +790,32 @@ export function createListActions(host: ListActionHost) {
         ? { nextCursor: undefined, loadingMore: false }
         : { loadingMore: false })
     }
-    set({ loading: true })
+    if (!singleFeed) set({ loading: true })
     try {
       // 恢复必须在 feeds 表到手之后生效（未知源要回落），所以**先读、后应用**：
       // 读一次拿到记忆，等 overview 落地再按在订的源校验。并发两次 load 会各读一次（版本号只让
       // 最后一次落地）—— 这里没有「只读一次」的保证，别把注释当承诺。
-      const preferences = viewMemory.restored() ? undefined : await viewMemory.read()
+      const preferences = singleFeed || viewMemory.restored() ? undefined : await viewMemory.read()
       // 三种范围都必须把范围带给宿主：由 SQL 先筛再限页，客户端拿到的才是这个范围的一页，
       // 而不是「跨源首页里恰好属于它的那几条」。源范围同样如此（R14）—— 低产源的条目可能
       // 全在全局第一页之外，靠客户端过滤只会显示 0–2 条。
-      const scopeSelection = get().navSelection
-      const scopePayload = scopeSelection.kind === 'feed'
-        ? { feedId: scopeSelection.feedId }
-        : scopeSelection.kind === 'folder'
-          ? { folder: scopeSelection.folder }
-          : scopeSelection.kind === 'tag'
-            ? { tagId: scopeSelection.tagId }
-            : undefined
+      const scopePayload = scopePayloadOf()
       // 窗口与范围正交（ADR-0004 的 2026-11-19 修订）：refresh 也带窗口，否则按一次刷新就把
       // 视图从「今天」悄悄放回「全部」。载荷只由唯一构造器产出，这里不写 from / to。
       //
       // 档位与载荷在**发 rpc 前一起取**（R1 评审 P1）：回包落地时用这份档位标记账目，绝不能
       // 在回包后再读 displayWindow —— 中间切过档就会把旧档的账记到新档名下。
       const request = windowRequest()
-      const overview = await rpc<Overview>(endpoint, { ...(scopePayload ?? {}), ...request.payload })
-      if (version !== overviewVersion) return
+      // 冷却的起算点是**请求发出时刻**：放在 await 之前，回包再慢也不把 RTT 算进 30s。
+      const requestedAt = now()
+      const overview = await rpc<Overview>(endpoint, {
+        ...(scopePayload ?? {}),
+        ...request.payload,
+        ...(refreshFeedId === undefined ? {} : { refreshFeedId }),
+      })
+      // 回包判定先于版本检查：即使这次 overview 因并发的整份重取而过期，单源刷新的结果仍然有效。
+      if (singleFeed) applyFeedRefreshOutcome(refreshFeedId, overview, requestedAt)
+      if (stale()) return
       const searching = get().search
       if (searching) {
         const tags = overview.tags ?? []
@@ -744,7 +833,7 @@ export function createListActions(host: ListActionHost) {
       } else {
         applyOverview(overview, request.window)
       }
-      if (!viewMemory.restored()) {
+      if (!singleFeed && !viewMemory.restored()) {
         viewMemory.apply(preferences)
         // 恢复出的范围可能不是「跨源」：刚才那一页是按恢复前的虚拟视图取的（全局第一页），
         // 恢复成源 / 文件夹 / 标签后必须按新范围重取一次。否则这些范围只能看见「全局第一页里
@@ -755,10 +844,10 @@ export function createListActions(host: ListActionHost) {
         }
       }
       // 用新游标重查已加载的页数，刷新插入的新条目不会挤掉整个阅读窗口。
-      if (get().search) await search.load(undefined, search.loadedPages())
+      if (!singleFeed && get().search) await search.load(undefined, search.loadedPages())
       // 「按了刷新没反应」是本插件最早的体验投诉：界面从不说明发生了什么。
       // 这里如实区分——真抓了 / 被最小间隔节流（附上次完成时间）。
-      if (endpoint === 'refresh') {
+      if (!singleFeed && endpoint === 'refresh') {
         const stamp = overview.refreshedAt === undefined ? '' : '（上次完成于 ' + relativeTime(overview.refreshedAt) + '）'
         const run = overview.refresh
         // 「本轮尝试 X/Y」只在这一轮**真的发起**时才说。被节流 / 并入在途各有各的说法：
@@ -776,11 +865,42 @@ export function createListActions(host: ListActionHost) {
         })
       }
     } catch (failure) {
+      if (singleFeed) {
+        // not-found 是「目标在请求前被退订」的正常竞态：写行内结果，不把整面板打红。
+        if (failure instanceof RpcError && failure.code === 'not-found') {
+          set({ feedRefreshResult: { feedId: refreshFeedId, ok: false, message: failure.rawMessage } })
+        } else {
+          // 通道异常仍走全局 error；不伪造一个「刷新失败」的行内结果。
+          set({ error: failure instanceof Error ? failure.message : String(failure) })
+        }
+        return
+      }
       if (version !== overviewVersion) return
       set({
         ...(search.inFlight() === true ? {} : { loading: false }),
         error: failure instanceof Error ? failure.message : String(failure),
       })
+    }
+  }
+
+  /**
+   * 单源刷新（FR-02）：只抓一个源，结果与冷却都落在行内状态。
+   *
+   * 不复用 load('refresh') 的全局分支 —— 那条会置 `loading` 并写 `notice`（轮转轮口径）。
+   * 回包仍走同一份 applyOverview（load 的 options 分支），不复制落地逻辑。
+   */
+  const refreshFeed = async (feedId: string): Promise<void> => {
+    if (get().loading) return
+    // 同一行已有请求在飞：按钮已禁用，这里再挡一次同一宏任务里的双击。
+    if (get().feedRefreshBusy === feedId) return
+    // 别的行在飞时仍允许点（服务端会回 in-flight，那是 §3.5 的正常反馈）；
+    // 但不抢 busy 标记，免得把 A 的「刷新中…」顶掉后 A 回包时又清错行。
+    const ownsBusy = get().feedRefreshBusy === undefined
+    if (ownsBusy) set({ feedRefreshBusy: feedId })
+    try {
+      await load('refresh', { refreshFeedId: feedId })
+    } finally {
+      if (ownsBusy && get().feedRefreshBusy === feedId) set({ feedRefreshBusy: undefined })
     }
   }
 
@@ -1022,11 +1142,13 @@ export function createListActions(host: ListActionHost) {
     actions: {
       visible, setFilter, setWindow, setLayout, setMarkAllRange, setShowUnread, select, selectRelative,
       markRead, activate, openSelected, toggleStar, toggleKeepUnread, toggleRead, markAllPlan, countMarkAllCandidates, markAllRead, undoMarkAll,
-      load, loadMore, cleanup, cleanupPreview, openArticle, retryArticle, closeArticle, stepArticle, canStepArticle, saveArticleProgress,
+      load, refreshFeed, loadMore, cleanup, cleanupPreview, openArticle, retryArticle, closeArticle, stepArticle, canStepArticle, saveArticleProgress,
     },
     /** 跨域入口：选中重落。nav-actions 与视图恢复共用，刻意不上 ReaderStore 的公开面。 */
     relocateSelection,
     /** 跨域入口：切作用域前退出正文 / 设置页。setFilter 与 setWindow 在同文件直调，nav-actions 的 selectNav 经 host 注入。 */
     leaveTransientViews,
+    /** 面板卸载时清掉冷却倒计时（FR-02 §3.8：不留泄漏的定时器）。 */
+    clearFeedRefreshCountdown,
   }
 }

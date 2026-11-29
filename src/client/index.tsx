@@ -1166,9 +1166,40 @@ export function createReader(store: ReaderStore): () => ReactNode {
         )}
         {failing.length > 0 && (
           <div style={{ padding: '6px 20px', opacity: 0.75, fontSize: 12 }}>
-            {/* 连败次数缺失（老记录）时写「次数未知」，不补 0：把「不知道」写成「0 次失败」是撒谎 */}
-            {failing.length} 个源抓取失败：{failing.map((feed) => feed.title
-              + '（' + (feed.failureCount === undefined ? '次数未知' : '连续 ' + feed.failureCount + ' 次') + '：' + feed.lastFailure + '）').join('；')}
+            <div>{failing.length} 个源抓取失败：</div>
+            {/* FR-02 §3.2：逐源一行。按钮只在失败源上出现，且不进 [data-rss-row]（j/k 行序不变）。
+                连败次数缺失（老记录）时写「次数未知」，不补 0：把「不知道」写成「0 次失败」是撒谎。 */}
+            {failing.map((feed) => {
+              const nextAt = state.feedRefreshNextAt[feed.id]
+              const waitSeconds = nextAt === undefined ? undefined : Math.max(0, Math.ceil((nextAt - store.now()) / 1000))
+              const cooling = waitSeconds !== undefined && waitSeconds > 0
+              const busy = state.feedRefreshBusy === feed.id
+              return (
+                <div key={feed.id} data-rss-feed-refresh-row={feed.id}
+                  style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 2 }}>
+                  <span>
+                    {feed.title}（{feed.failureCount === undefined ? '次数未知' : '连续 ' + feed.failureCount + ' 次'}：{feed.lastFailure}）
+                  </span>
+                  {cooling && (
+                    <span data-rss-feed-refresh-wait={feed.id} style={{ whiteSpace: 'nowrap' }}>还需等 {waitSeconds}s</span>
+                  )}
+                  <button type="button" className="dsh-rss-btn" data-rss-feed-refresh={feed.id}
+                    title="只刷新这个源（不受每轮 K 个限制）"
+                    disabled={state.loading || busy || cooling}
+                    style={{ marginLeft: 'auto', whiteSpace: 'nowrap' }}
+                    onClick={() => { void store.refreshFeed(feed.id) }}>
+                    {busy ? '刷新中…' : '刷新'}
+                  </button>
+                </div>
+              )
+            })}
+          </div>
+        )}
+        {state.feedRefreshResult !== undefined && (
+          // 结果行独立于失败行：成功后目标源从横幅消失，这条仍要留着让用户看到「已刷新」。
+          <div data-rss-feed-refresh-result="" role="status"
+            style={{ padding: '6px 20px', opacity: 0.75, fontSize: 12 }}>
+            {state.feedRefreshResult.message}
           </div>
         )}
 

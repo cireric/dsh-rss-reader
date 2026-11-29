@@ -954,7 +954,8 @@ export const MUTATIONS = [
     // 2026-11-16 重锚：视图记忆改成 host 注入的 viewMemory（load 已搬进 list-actions.ts）。
     // 2026-11-24 重锚（R14）：恢复分支多了一层「恢复出的范围要重取」，去掉 apply 即可；
     // 内层 if 看到的是虚拟视图，不会触发重取。
-    from: 'if (!viewMemory.restored()) {\n\t\t\t\t\t\tviewMemory.apply(preferences);',
+    // 2026-11-29 重锚（FR-02 ticket 03）：单源刷新也走 load，恢复分支多了 `!singleFeed` 守卫。
+    from: 'if (!singleFeed && !viewMemory.restored()) {\n\t\t\t\t\t\tviewMemory.apply(preferences);',
     to: 'if (!viewMemory.restored()) {\n\t\t\t\t\t\t;' },
   // ⑫ R2-01 阅读位置：恢复只读不写。恢复时调一次 persistView 会把「读」与「写」耦合成环
   // （读到的旧值覆盖用户刚做的动作），也让每次打开面板都白热一次存储。
@@ -3828,4 +3829,21 @@ export const MUTATIONS = [
     judgeTests: ['FR-02 A2：单源轮不盖完成钟——随后全量刷新仍 ran（不被单源轮节流）'],
     from: "                return { outcome: 'ran', attempted: 1, total };",
     to: "                lastCompletedAt = Date.now();\n                return { outcome: 'ran', attempted: 1, total };" },
+
+  // ── FR-02 单源刷新的客户端入口与结果（2026-11-29 ticket 03 Client）────────────
+  // 失败横幅不再按 lastFailure 过滤：健康源也长出「刷新」按钮（入口扩散到健康源，正是 v1 明确
+  // 的非目标）。A8 的「健康源没有按钮」会当场翻红。
+  // from 照构建产物 lib/client.js 的实际字节写（pitfalls 一、1.4）。
+  { id: 'client-刷新按钮不看失败态', file: 'lib/client.js',
+    judges: ['scroll-dom.test.mjs'],
+    judgeTests: ['FR-02 A8：失败横幅只为 lastFailure 的源渲染「刷新」按钮，健康源没有；按钮不在列表行里'],
+    from: 'const failing = state.feeds.filter((feed) => feed.lastFailure);',
+    to: 'const failing = state.feeds;' },
+  // 结果行不看 lastFailure：仍失败的源也显示「已刷新」，用户会以为抓成功了。
+  // A9 的「刷新失败：HTTP 502」会翻红。
+  { id: 'client-刷新结果不看 lastFailure', file: 'lib/client.js',
+    judges: ['scroll-dom.test.mjs'],
+    judgeTests: ['FR-02 A9：点击「刷新」请求体带 refreshFeedId 与当前范围/窗口；仍失败时结果行带 lastFailure'],
+    from: 'set({ feedRefreshResult: feed.lastFailure === void 0 ? {',
+    to: 'set({ feedRefreshResult: true ? {' },
 ]
