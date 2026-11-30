@@ -643,20 +643,24 @@ test('保持未读可切换，并把状态回填到条目上', async () => {
 /* ------------------ C3：六动作统一的「乐观 → 覆盖 / 回滚」判据 ------------------ */
 /* 判据之家 = src/client/account-mirror.ts 头部的动作表；2026-10-16 拍板「失败统一回滚」。 */
 
-test('C3：toggleStar 失败回滚星标并进 error 条（统一回滚）', async () => {
+test('C3：toggleStar 失败回滚星标并发 error 通知（统一回滚）', async () => {
   const { store } = await driveStore({ items: [item({ id: 'a' })], failEndpoints: ['toggleStar'] })
   store.select('a')
   await store.toggleStar()
   assert.equal(store.get().items[0].starred, false, '失败 = 动作没发生：星标必须回到按下前')
-  assert.ok(String(store.get().error).includes('injected'), '错误必须可见（AGENTS.md 禁静默）')
+  const failure = store.get().notices.at(-1)
+  assert.equal(failure?.level, 'error', '失败必须发 error 通知')
+  assert.ok(String(failure?.message).includes('injected'), '错误必须可见（AGENTS.md 禁静默）')
 })
 
-test('C3：toggleKeepUnread 失败回滚保持未读并进 error 条（统一回滚）', async () => {
+test('C3：toggleKeepUnread 失败回滚保持未读并发 error 通知（统一回滚）', async () => {
   const { store } = await driveStore({ items: [item({ id: 'a' })], failEndpoints: ['toggleKeepUnread'] })
   await store.toggleKeepUnread('a')
   // 按下前这个键是 undefined（乐观把它翻成 true，失败回滚到按下前 = undefined，不是 false）
   assert.equal(store.get().items[0].keptUnread, undefined, '失败必须回到按下前——若没回滚它会是 true')
-  assert.ok(String(store.get().error).includes('injected'), '错误必须可见')
+  const failure = store.get().notices.at(-1)
+  assert.equal(failure?.level, 'error', '失败必须发 error 通知')
+  assert.ok(String(failure?.message).includes('injected'), '错误必须可见')
 })
 
 test('C3：toggleRead 撤销已读失败回滚 readAt 与账目（统一回滚）', async () => {
@@ -667,7 +671,9 @@ test('C3：toggleRead 撤销已读失败回滚 readAt 与账目（统一回滚�
   await store.toggleRead()
   assert.equal(store.get().items[0].readAt, readAt, '失败必须回到按下前的 readAt')
   assert.equal(store.get().unread, beforeUnread, '账目也必须回到按下前')
-  assert.ok(String(store.get().error).includes('injected'), '错误必须可见')
+  const failure = store.get().notices.at(-1)
+  assert.equal(failure?.level, 'error', '失败必须发 error 通知')
+  assert.ok(String(failure?.message).includes('injected'), '错误必须可见')
 })
 
 test('C3：markRead 失败回滚已读与账目（统一回滚收编的第一处旧缺口）', async () => {
@@ -676,7 +682,9 @@ test('C3：markRead 失败回滚已读与账目（统一回滚收编的第一处
   await store.markRead('a')
   assert.equal(store.get().items[0].readAt, undefined, '失败必须回到按下前——旧实现只报错不回滚')
   assert.equal(store.get().unread, beforeUnread, '账目同样回滚')
-  assert.ok(String(store.get().error).includes('injected'), '错误必须可见')
+  const failure = store.get().notices.at(-1)
+  assert.equal(failure?.level, 'error', '失败必须发 error 通知')
+  assert.ok(String(failure?.message).includes('injected'), '错误必须可见')
 })
 
 test('C3：markAllRead 失败回滚整批并撤掉撤销条（挂着回不去的撤销只会再吃一次错）', async () => {
@@ -687,7 +695,9 @@ test('C3：markAllRead 失败回滚整批并撤掉撤销条（挂着回不去的
   const state = store.get()
   assert.equal(state.items.find((entry) => entry.id === 'a').readAt, undefined, '失败必须整批回到按下前')
   assert.equal(state.undo, undefined, '撤销条必须撤掉——它对应的动作没有发生')
-  assert.ok(String(state.error).includes('injected'), '错误必须可见')
+  const failure = store.get().notices.at(-1)
+  assert.equal(failure?.level, 'error', '失败必须发 error 通知')
+  assert.ok(String(failure?.message).includes('injected'), '错误必须可见')
 })
 
 test('C3：undoMarkAll 失败恢复撤销条并重新武装 5 秒窗口（只塞回 state 会常驻）', async () => {
@@ -695,12 +705,13 @@ test('C3：undoMarkAll 失败恢复撤销条并重新武装 5 秒窗口（只塞
   const timers = []
   sandbox.setTimeout = (fn, ms) => { timers.push({ fn, ms }); return timers.length }
   sandbox.clearTimeout = () => {}
+  const undoWindows = () => timers.filter((entry) => entry.ms === UNDO_WINDOW_MS)
   await store.markAllRead()
-  const before = timers.length
+  const before = undoWindows().length
   await store.undoMarkAll()
   assert.ok(store.get().undo !== undefined, '失败 = 撤销没发生：撤销条必须恢复')
-  assert.equal(timers.length, before + 1, '必须重新武装定时器——否则恢复出的撤销条常驻（2026-10-07 那类缺陷）')
-  assert.equal(timers[timers.length - 1].ms, 5000, '窗口仍是 5 秒（README 承诺）')
+  assert.equal(undoWindows().length, before + 1, '必须重新武装定时器——否则恢复出的撤销条常驻（2026-10-07 那类缺陷）')
+  assert.equal(undoWindows().at(-1).ms, 5000, '窗口仍是 5 秒（README 承诺）')
 })
 
 test('C3：markAllRead 必须武装 5000ms 撤销窗口（夹具捕获不排程，不拿墙钟当判据）', async () => {
@@ -744,8 +755,11 @@ test('C3：撤销在飞时更晚的 A 写下自己的撤销条，U 失败不得�
   // 判据不变：撤销条必须是 A2 的那批（['b']），被 U 的旧 batch ['a'] 盖掉就是 CAS 失效。
   // 展开成本 realm 的数组再比：undo.ids 是客户端在 bundle 沙箱里造的数组（跨 realm 的 deepEqual 会失败）。
   assert.deepEqual([...(store.get().undo?.ids ?? [])], ['b'], '撤销条必须还是 A2 的那批 —— 被 U 的旧 batch 盖掉就是 CAS 失效')
-  assert.equal(timers.length, 2, '定时器只由两次 A 各武装一次；U 的失败回滚不得再武装（否则 A2 的窗口被重置）')
-  assert.ok(String(store.get().error).includes('injected'), 'U 的失败仍要可见（回滚跳过 ≠ 吞错）')
+  assert.equal(timers.filter((entry) => entry.ms === UNDO_WINDOW_MS).length, 2,
+    '撤销窗口只由两次 A 各武装一次；U 的失败回滚不得再武装（否则 A2 的窗口被重置）')
+  const failure = store.get().notices.at(-1)
+  assert.equal(failure?.level, 'error', 'U 的失败仍要可见（回滚跳过 ≠ 吞错）')
+  assert.ok(String(failure?.message).includes('injected'), 'U 的失败仍要可见（回滚跳过 ≠ 吞错）')
 })
 
 test('C3：toggleStar 成功后账目以宿主回包为准落地（旧实现把回包整个丢掉）', async () => {
@@ -854,19 +868,19 @@ test('未读计数可隐藏（规格不变量 8）：默认显示，隐藏只动
 test('M4 02：刷新提示区分「本轮尝试 X/Y」与「被节流 / 并入在途」，后两者不许显示成新一轮', async () => {
   const ran = await driveStore({ items: [item()], refreshRun: { outcome: 'ran', attempted: 1, total: 3 } })
   await ran.store.load('refresh')
-  assert.match(ran.store.get().notice, /本轮尝试 1\/3 个源/, '真抓了才给 X/Y')
+  assert.match(ran.store.get().notices.at(-1)?.message ?? '', /本轮尝试 1\/3 个源/, '真抓了才给 X/Y')
 
   const throttled = await driveStore({ items: [item()], refreshRun: { outcome: 'throttled', attempted: 0, total: 3, waitMs: 125000 } })
   await throttled.store.load('refresh')
-  const throttledNotice = throttled.store.get().notice
+  const throttledNotice = throttled.store.get().notices.at(-1)?.message ?? ''
   assert.match(throttledNotice, /未发起抓取/, '被节流要说清「没抓」')
   assert.match(throttledNotice, /还需等 125 秒/, '要说清还要等多久（否则只表现为「点了没反应」）')
   assert.doesNotMatch(throttledNotice, /本轮尝试/, '被节流不许显示成新一轮：0/3 会让人以为订阅全挂了')
 
   const inFlight = await driveStore({ items: [item()], refreshRun: { outcome: 'in-flight', attempted: 0, total: 3 } })
   await inFlight.store.load('refresh')
-  assert.match(inFlight.store.get().notice, /并入/, '并入在途要说清没有发起新一轮')
-  assert.doesNotMatch(inFlight.store.get().notice, /本轮尝试/)
+  assert.match(inFlight.store.get().notices.at(-1)?.message ?? '', /并入/, '并入在途要说清没有发起新一轮')
+  assert.doesNotMatch(inFlight.store.get().notices.at(-1)?.message ?? '', /本轮尝试/)
 })
 
 
@@ -1090,7 +1104,7 @@ test('R6 01：产物里**灯箱图**的 props 也带同一个 referrer 策略（
 
 /* ──────────────── FR-02：单源刷新（客户端 store 侧） ──────────────── */
 
-test('FR-02 A9（store）：refreshFeed 载荷带 refreshFeedId，行内请求不进全局 loading，成功写结果与 30s 冷却，不写 notice', async () => {
+test('N11 / FR-02 A9（store）：refreshFeed 载荷带 refreshFeedId，行内请求不进全局 loading，成功发 success 通知与 30s 冷却', async () => {
   const failingFeeds = [
     { id: 'a', title: '源 A', lastFailure: 'HTTP 502', failureCount: 2 },
     { id: 'b', title: '源 B' },
@@ -1130,17 +1144,17 @@ test('FR-02 A9（store）：refreshFeed 载荷带 refreshFeedId，行内请求�
 
   const request = calls.find((entry) => entry.endpoint === 'refresh' && entry.payload?.refreshFeedId === 'a')
   assert.ok(request, '点击必须真的走 refresh 端点并带 refreshFeedId')
-  assert.equal(store.get().feedRefreshResult?.feedId, 'a')
-  assert.equal(store.get().feedRefreshResult?.ok, true)
-  assert.equal(store.get().feedRefreshResult?.message, '「源 A」已刷新')
+  const notice = store.get().notices.at(-1)
+  assert.equal(notice?.level, 'success', 'N11：成功必须发 success 通知')
+  assert.equal(notice?.message, '「源 A」已刷新', 'N11：通知文案沿用原结果行（D9）')
+  assert.equal('feedRefreshResult' in store.get(), false, 'N11：常驻结果字段必须删除')
   assert.equal(store.get().feedRefreshNextAt['a'], 1000 + 30000,
     '成功 = 请求发出时刻 + FEED_REFRESH_COOLDOWN_MS（不是回包时刻）')
   assert.deepEqual({ ...store.get().feedRefreshBusy }, {}, '完成后必须清掉在途标记')
-  assert.equal(store.get().notice, undefined, '单源刷新不许写轮转轮口径的全局 notice')
-  assert.equal(store.get().error, undefined)
+  assert.equal(store.get().loadError, undefined, '单源刷新不是取数失败，不写 loadError')
 })
 
-test('FR-02 A9（store）：仍失败时结果行带 lastFailure；回包缺目标源写「该源已不在订阅里」', async () => {
+test('N11 / FR-02 A9（store）：仍失败发 error 通知；回包缺目标源发 info 通知且无冷却', async () => {
   const feeds = [
     { id: 'a', title: '源 A', lastFailure: 'HTTP 502', failureCount: 2 },
     { id: 'b', title: '源 B' },
@@ -1158,11 +1172,10 @@ test('FR-02 A9（store）：仍失败时结果行带 lastFailure；回包缺目�
         },
   })
   await still.store.refreshFeed('a')
-  assert.equal(still.store.get().feedRefreshResult?.feedId, 'a')
-  assert.equal(still.store.get().feedRefreshResult?.ok, false)
-  assert.equal(still.store.get().feedRefreshResult?.message, '「源 A」刷新失败：HTTP 502')
+  const failure = still.store.get().notices.at(-1)
+  assert.equal(failure?.level, 'error', 'N11：仍失败必须发 error 通知（不是「已刷新」）')
+  assert.equal(failure?.message, '「源 A」刷新失败：HTTP 502', 'N11：仍失败通知带 lastFailure')
   assert.equal(still.store.get().feedRefreshNextAt['a'], 2000 + 30000, '真发起了请求就算仍然失败也要冷却')
-  assert.equal(still.store.get().notice, undefined)
 
   const missing = await driveStore({
     items: [item({ feedId: 'a' })],
@@ -1175,13 +1188,13 @@ test('FR-02 A9（store）：仍失败时结果行带 lastFailure；回包缺目�
         },
   })
   await missing.store.refreshFeed('a')
-  assert.equal(missing.store.get().feedRefreshResult?.feedId, 'a')
-  assert.equal(missing.store.get().feedRefreshResult?.ok, false)
-  assert.equal(missing.store.get().feedRefreshResult?.message, '该源已不在订阅里')
+  const absent = missing.store.get().notices.at(-1)
+  assert.equal(absent?.level, 'info', 'N11：目标已退订是竞态不是失败，走 info')
+  assert.equal(absent?.message, '该源已不在订阅里', 'N11：已退订文案沿用原结果行')
   assert.equal(missing.store.get().feedRefreshNextAt['a'], undefined, '没抓到任何东西就不该给一个假冷却')
 })
 
-test('FR-02 A10（store）：throttled 只按回包 waitMs 写冷却，不写「刷新失败」也不写「已刷新」', async () => {
+test('N11 / FR-02 A10（store）：throttled 只按回包 waitMs 写冷却，不弹任何通知', async () => {
   const feeds = [
     { id: 'a', title: '源 A', lastFailure: 'HTTP 502' },
     { id: 'b', title: '源 B' },
@@ -1201,12 +1214,11 @@ test('FR-02 A10（store）：throttled 只按回包 waitMs 写冷却，不写「
   })
   await store.refreshFeed('a')
   assert.equal(store.get().feedRefreshNextAt['a'], 7000 + 5000, '被节流按 now + waitMs 写冷却')
-  assert.equal(store.get().feedRefreshResult, undefined, '节流既不是成功也不是刷新失败')
-  assert.equal(store.get().notice, undefined, '单源刷新不写全局 notice')
-  assert.equal(store.get().error, undefined)
+  assert.equal(store.get().notices.length, 0, 'N11 / D12：节流不弹通知，只靠「还需等 Ns」说明')
+  assert.equal(store.get().loadError, undefined, '单源刷新不是取数失败，不写 loadError')
 })
 
-test('FR-02 A9（store）：端点回 not-found 时写行内结果，不写全局 error', async () => {
+test('N11 / FR-02 A9（store）：端点回 not-found 时发 info 通知，不写 loadError', async () => {
   const feeds = [{ id: 'a', title: '源 A', lastFailure: 'HTTP 502' }]
   const { store, exports } = await driveStore({
     items: [item({ feedId: 'a' })],
@@ -1217,14 +1229,13 @@ test('FR-02 A9（store）：端点回 not-found 时写行内结果，不写全�
     },
   })
   await store.refreshFeed('a')
-  assert.equal(store.get().feedRefreshResult?.feedId, 'a')
-  assert.equal(store.get().feedRefreshResult?.ok, false)
-  assert.equal(store.get().feedRefreshResult?.message, '该源已不在订阅里')
-  assert.equal(store.get().error, undefined, 'not-found 是行内结果，不是整面板错误')
-  assert.equal(store.get().notice, undefined)
+  const notice = store.get().notices.at(-1)
+  assert.equal(notice?.level, 'info', 'N11：not-found 信封走 info（同上「该源已不在订阅里」）')
+  assert.equal(notice?.message, '该源已不在订阅里')
+  assert.equal(store.get().loadError, undefined, 'not-found 是行内竞态说明，不是取数失败')
 })
 
-test('FR-02 A13（store）：in-flight 回包写「已有一轮刷新在跑，本次未刷新」且不算成功', async () => {
+test('N11 / FR-02 A13（store）：in-flight 发 info 通知「已有一轮刷新在跑，本次未刷新」且不算成功', async () => {
   const feeds = [{ id: 'a', title: '源 A', lastFailure: 'HTTP 502' }]
   const { store } = await driveStore({
     items: [item({ feedId: 'a' })],
@@ -1238,9 +1249,43 @@ test('FR-02 A13（store）：in-flight 回包写「已有一轮刷新在跑，�
         },
   })
   await store.refreshFeed('a')
-  assert.equal(store.get().feedRefreshResult?.feedId, 'a')
-  assert.equal(store.get().feedRefreshResult?.ok, false)
-  assert.equal(store.get().feedRefreshResult?.message, '已有一轮刷新在跑，本次未刷新')
+  const notice = store.get().notices.at(-1)
+  assert.equal(notice?.level, 'info')
+  assert.equal(notice?.message, '已有一轮刷新在跑，本次未刷新')
   assert.equal(store.get().feedRefreshNextAt['a'], undefined, '没发起请求就没有冷却')
-  assert.equal(store.get().notice, undefined)
+})
+
+test('N11（store）：not-ready 发 info；通道异常发 error；两者都不写冷却与 loadError', async () => {
+  const feeds = [{ id: 'a', title: '源 A', lastFailure: 'HTTP 502' }]
+  const notReady = await driveStore({
+    items: [item({ feedId: 'a' })],
+    feeds,
+    refreshReply: async (payload) => payload?.refreshFeedId === undefined
+      ? undefined
+      : {
+          ...overviewStub([item({ feedId: 'a' })], feeds),
+          refreshed: false,
+          refresh: { outcome: 'not-ready', attempted: 0, total: 1 },
+        },
+  })
+  await notReady.store.refreshFeed('a')
+  const info = notReady.store.get().notices.at(-1)
+  assert.equal(info?.level, 'info', 'N11：插件未就绪走 info（不是失败）')
+  assert.equal(info?.message, '插件尚未就绪，本次未刷新')
+  assert.equal(notReady.store.get().feedRefreshNextAt['a'], undefined, '没发起请求就没有冷却')
+
+  const broken = await driveStore({
+    items: [item({ feedId: 'a' })],
+    feeds,
+    refreshReply: async (payload) => {
+      if (payload?.refreshFeedId === undefined) return undefined
+      throw new Error('网络断了')
+    },
+  })
+  await broken.store.refreshFeed('a')
+  const failure = broken.store.get().notices.at(-1)
+  assert.equal(failure?.level, 'error', 'N11：通道异常走 error 通知')
+  assert.match(failure?.message ?? '', /网络断了/, '没有 status 的通道异常原样带原因（跨 realm 的 Error 前缀不计）')
+  assert.equal(broken.store.get().loadError, undefined, '通道异常是动作失败，不写常驻 loadError')
+  assert.equal(broken.store.get().feedRefreshNextAt['a'], undefined, '没发起请求就没有冷却')
 })

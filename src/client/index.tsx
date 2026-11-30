@@ -76,8 +76,14 @@ import { READER_KEY_HELP, READER_HELP_SCOPE_LABEL } from '../keys.js'
 // 收窄留在共享文件里会让 host 编译不过（2026-11-13 实测 tsc 7.0.2 TS2304）。
 import { nextScrollTop, SCROLL_ATTR } from '../list-scroll.js'
 import { isElementNode } from './element-node.js'
+import type { Notice, NoticeLevel } from './notices.js'
 // R15 06：hideNsfw 的默认值只有 rsshub-prefs.ts 一处（缺省 = 隐藏 NSFW）。
 import { effectiveHideNsfw } from '../rsshub-prefs.js'
+// **仅供单测取用**（FR-03 01）：通知队列的纯逻辑住在 src/client/notices.ts，而客户端半只出
+// 单文件 bundle（tsdown codeSplitting:false），.mjs 测试无法直接 import client 目录下的模块。
+// 与 routeKey / buildSourcePackOpml 的 re-export 同一条理由：不是运行时需要的能力。
+export { NOTICE_MAX, enqueueNotice, remainingMsOf, removeNotice, withNoticeDeadline } from './notices.js'
+export type { Notice, NoticeLevel } from './notices.js'
 
 export const inject = ['slots']
 
@@ -163,6 +169,32 @@ const STYLE = `
 .dsh-rss-status { padding:5px clamp(12px, 2vw, 28px); font-size:12px; color:var(--rss-muted);
   border-bottom:1px solid var(--rss-line); overflow-wrap:anywhere; }
 .dsh-rss-status--error { color:var(--rss-error); }
+/* FR-03 01：主栏容器是通知浮层的定位基准。用容器查询而不是 @media：宿主里浏览器可能很宽、
+   阅读器面板却很窄，视口断点在那个场景永远不触发（与设置页同一条教训）。 */
+.dsh-rss-main { container-type:inline-size; }
+/* 顶部居中、绝对定位不推动布局；pointer-events:none 让下方按钮仍可点，只有每条通知自身 auto。 */
+.dsh-rss-notices { position:absolute; top:10px; left:50%; transform:translateX(-50%); z-index:5;
+  display:flex; flex-direction:column; gap:8px; width:max-content;
+  max-width:min(560px, calc(100% - 32px)); pointer-events:none; }
+/* 外观走宿主 toast token：底色统一、级别只由图标颜色表达（D14 B 案）。 */
+.dsh-rss-notice { display:flex; align-items:flex-start; gap:8px; padding:10px 14px; border-radius:16px;
+  background:var(--dsw-alias-toast-bg, CanvasText); color:var(--dsw-alias-toast-label, Canvas);
+  box-shadow:var(--dsw-shadow-lv3, 0 10px 28px color-mix(in srgb, CanvasText 22%, transparent));
+  font-size:14px; line-height:22px; pointer-events:auto; animation:dsh-rss-notice-in 150ms ease; }
+/* 离场副本仍占位到动画结束，但不再可交互/可聚焦（它不属于队列，只是视觉残影）。 */
+.dsh-rss-notice--leaving { animation:dsh-rss-notice-out 150ms ease forwards; pointer-events:none; }
+@keyframes dsh-rss-notice-in { from { opacity:0; transform:translateY(-6px); } to { opacity:1; transform:translateY(0); } }
+@keyframes dsh-rss-notice-out { from { opacity:1; transform:translateY(0); } to { opacity:0; transform:translateY(-6px); } }
+.dsh-rss-notice-icon { flex:none; line-height:22px; }
+.dsh-rss-notice[data-rss-notice-level="success"] .dsh-rss-notice-icon { color:#5fd68b; }
+.dsh-rss-notice[data-rss-notice-level="info"] .dsh-rss-notice-icon { color:#7ab0ff; }
+.dsh-rss-notice[data-rss-notice-level="error"] .dsh-rss-notice-icon { color:#ff8a80; }
+.dsh-rss-notice-message { min-width:0; overflow-wrap:anywhere; }
+.dsh-rss-notice-close { flex:none; margin-left:auto; color:inherit; border-color:transparent; }
+/* N18 窄面板保护：670px 面板下三条堆叠时，不盖住失败横幅右侧的「刷新」按钮。
+   优先按内容区收窄，再给 140px 的右侧保护带（宽面板不触发）。 */
+@container (max-width: 700px) { .dsh-rss-notices { max-width:calc(100% - 140px); } }
+@media (prefers-reduced-motion: reduce) { .dsh-rss-notice { animation:none; } }
 /* R11 01 设置页：单页纵向滚动（D13 不做二级导航）。容器自己可聚焦 —— 空格 / d 要交给
    浏览器原生滚动，而原生滚动要求焦点在可滚容器上（见 settings-view.tsx 的文件头）。 */
 /* container-type:inline-size 让下面的窄面板断点量**这个面板**而不是视口：宿主里浏览器可以很宽、
@@ -400,6 +432,185 @@ const STYLE = `
   .dsh-rss-btn, [data-dsh-rss-reader] [data-rss-scroll] { transition:none !important; }
 }
 `
+
+/** 通知进出动画的时长（spec §3.7）。退场副本必须比队列多活这么久。 */
+const NOTICE_EXIT_MS = 150
+
+/** 三档的图标：底色统一，级别只由图标颜色表达（D14 B 案）。 */
+const NOTICE_ICON: Record<NoticeLevel, string> = {
+  success: '✓',
+  info: 'ⓘ',
+  error: '⚠',
+}
+
+/**
+ * 把焦点还给面板根（FR-03 01 / N16）。
+ *
+ * 为什么要单独一个函数：通知的移除路径不止一条（×、到点、被上限挤掉），而「移除时焦点在
+ * 通知内 ⇒ 焦点掉 body ⇒ 之后 A / j 静默失效」是本仓库撤销条踩过的同源坑。所有路径都要
+ * 落到同一个动作上；抽出来也便于测试与变异锚定。
+ */
+function restoreRootFocus(root: HTMLDivElement | null): void {
+  if (root === null || !root.isConnected) return
+  root.focus()
+}
+
+interface NoticeItemProps {
+  readonly notice: Notice
+  readonly leaving: boolean
+  readonly onDismiss: (id: number) => void
+  readonly onPause: (id: number) => void
+  readonly onResume: (id: number) => void
+  readonly onFocusNotice: (id: number) => void
+  readonly onBlurNotice: (id: number) => void
+}
+
+/** 一条通知：图标 + 文案 + 关闭按钮。除关闭按钮外不放任何可交互元素（N1）。 */
+function NoticeItem(props: NoticeItemProps): ReactNode {
+  const { notice, leaving, onDismiss, onPause, onResume, onFocusNotice, onBlurNotice } = props
+  if (leaving) {
+    // 离场副本只负责动画：aria-hidden + 无按钮，避免读屏重复播报、Tab 掉进一个正在消失的控件。
+    return (
+      <div className="dsh-rss-notice dsh-rss-notice--leaving" data-rss-notice={notice.id}
+        data-rss-notice-level={notice.level} data-rss-notice-leaving="" aria-hidden="true"
+        style={{ pointerEvents: 'none' }}>
+        <span className="dsh-rss-notice-icon" aria-hidden="true">{NOTICE_ICON[notice.level]}</span>
+        <span className="dsh-rss-notice-message" data-rss-notice-message="">{notice.message}</span>
+      </div>
+    )
+  }
+  return (
+    <div className="dsh-rss-notice" data-rss-notice={notice.id}
+      data-rss-notice-level={notice.level}
+      role={notice.level === 'error' ? 'alert' : 'status'}
+      style={{ pointerEvents: 'auto' }}
+      onPointerEnter={() => onPause(notice.id)}
+      onPointerLeave={() => onResume(notice.id)}
+      onFocus={() => { onFocusNotice(notice.id); onPause(notice.id) }}
+      onBlur={(event) => {
+        // 移除聚焦节点时浏览器会给 relatedTarget=null 的 blur；这时不能把「焦点原本在这条里」
+        // 的标记清掉，否则紧接着的移除 effect 判不出该不该还焦点。只有明确移到别的元素才清。
+        const next = event.relatedTarget
+        if (next === null || !isElementNode(next) || !event.currentTarget.contains(next)) {
+          onBlurNotice(notice.id)
+        }
+        onResume(notice.id)
+      }}>
+      <span className="dsh-rss-notice-icon" aria-hidden="true">{NOTICE_ICON[notice.level]}</span>
+      <span className="dsh-rss-notice-message" data-rss-notice-message="">{notice.message}</span>
+      <button type="button" className="dsh-rss-btn dsh-rss-btn--ghost dsh-rss-notice-close"
+        data-rss-notice-close={notice.id} aria-label="关闭通知"
+        onClick={() => onDismiss(notice.id)}>×</button>
+    </div>
+  )
+}
+
+interface NoticeStackProps {
+  readonly notices: readonly Notice[]
+  readonly root: HTMLDivElement | null
+  readonly onDismiss: (id: number) => void
+  readonly onPause: (id: number) => void
+  readonly onResume: (id: number) => void
+}
+
+interface NoticeRow {
+  readonly notice: Notice
+  readonly leaving: boolean
+}
+
+/** 正在退场的副本 + 被移除时占的槽位（按当时的渲染行计，含更早的残影）。 */
+interface LeavingNotice {
+  readonly notice: Notice
+  readonly index: number
+}
+
+/**
+ * 拼渲染行：活着的按队列顺序，残影插回各自被移除时的槽位。
+ *
+ * 不能把残影追加到队尾：那样下面每条都会上移一格，关闭顶部一条时残影会从栈底冒出来。
+ * 槽位越界（期间队列被清空 / 通知变少）就夹到末尾，残影总能在栈内画完动画。
+ */
+function buildNoticeRows(notices: readonly Notice[], leaving: readonly LeavingNotice[]): readonly NoticeRow[] {
+  const rows: NoticeRow[] = notices.map((notice) => ({ notice, leaving: false }))
+  const liveIds = new Set(notices.map((notice) => notice.id))
+  for (const ghost of [...leaving].sort((left, right) => left.index - right.index)) {
+    if (liveIds.has(ghost.notice.id)) continue
+    rows.splice(Math.min(ghost.index, rows.length), 0, { notice: ghost.notice, leaving: true })
+  }
+  return rows
+}
+
+/**
+ * 顶部通知浮层（FR-03 01）。
+ *
+ * 队列真相在 store；这里只做三件纯呈现的事：按旧→新渲染、为被移除的条目留 150ms 离场副本
+ * （留在**原来的槽位**，否则其余通知会在动画期间跳位）、在「焦点原本在该条内」时把焦点还给
+ * 面板根。离场副本是必要的：React 一移除节点就画不出退出动画，而只做进入动画会让关闭显得
+ * 「啪」地消失。
+ */
+function NoticeStack(props: NoticeStackProps): ReactNode {
+  const { notices, root, onDismiss, onPause, onResume } = props
+  const [leaving, setLeaving] = useState<readonly LeavingNotice[]>([])
+  const previous = useRef<readonly Notice[]>(notices)
+  const exitTimers = useRef(new Map<number, number>())
+  const focusedId = useRef<number | null>(null)
+
+  useLayoutEffect(() => {
+    const currentIds = new Set(notices.map((notice) => notice.id))
+    // 槽位按上一帧**真正渲染的行**记（活着的 + 更早的残影）：只按上一帧队列算，连续关闭
+    // 两条时第二条会插到第一条残影前面。
+    const slotOf = new Map(
+      buildNoticeRows(previous.current, leaving).map((row, index) => [row.notice.id, index]),
+    )
+    const removed = previous.current.filter((notice) => !currentIds.has(notice.id))
+    previous.current = notices
+    if (removed.length === 0) return
+    if (focusedId.current !== null && removed.some((notice) => notice.id === focusedId.current)) {
+      focusedId.current = null
+      restoreRootFocus(root)
+    }
+    // 同一条可能在上一次离场动画还没结束时又被移除一次（理论上 id 自增不会发生），
+    // 先清掉旧副本与旧定时器，保证一份 id 只有一条残影。
+    setLeaving((current) => [
+      ...current.filter((entry) => !currentIds.has(entry.notice.id) && !removed.some((gone) => gone.id === entry.notice.id)),
+      ...removed.map((notice) => ({ notice, index: slotOf.get(notice.id) ?? Number.MAX_SAFE_INTEGER })),
+    ])
+    for (const notice of removed) {
+      const oldTimer = exitTimers.current.get(notice.id)
+      if (oldTimer !== undefined) window.clearTimeout(oldTimer)
+      const timer = window.setTimeout(() => {
+        exitTimers.current.delete(notice.id)
+        setLeaving((current) => current.filter((entry) => entry.notice.id !== notice.id))
+      }, NOTICE_EXIT_MS)
+      exitTimers.current.set(notice.id, timer)
+    }
+  }, [notices, root])
+
+  // 面板卸载：离场动画的定时器也必须死掉，否则卸载后还会 setState。
+  useEffect(() => () => {
+    for (const timer of exitTimers.current.values()) window.clearTimeout(timer)
+    exitTimers.current.clear()
+  }, [])
+
+  const rows = buildNoticeRows(notices, leaving)
+  if (rows.length === 0) return null
+  return (
+    <div data-rss-notices="" className="dsh-rss-notices"
+      style={{
+        position: 'absolute', top: 10, left: '50%', transform: 'translateX(-50%)', zIndex: 5,
+        pointerEvents: 'none',
+        display: 'flex', flexDirection: 'column', gap: 8, width: 'max-content',
+      }}>
+      {rows.map((row) => (
+        <NoticeItem key={row.leaving ? 'leaving-' + row.notice.id : row.notice.id}
+          notice={row.notice} leaving={row.leaving}
+          onDismiss={onDismiss} onPause={onPause} onResume={onResume}
+          onFocusNotice={(id) => { focusedId.current = id }}
+          onBlurNotice={(id) => { if (focusedId.current === id) focusedId.current = null }} />
+      ))}
+    </div>
+  )
+}
 
 /** 刷新图标：加载时整圈旋转，省掉额外的 spinner 元素。 */
 function RefreshIcon({ spinning }: { spinning?: boolean }): ReactNode {
@@ -1004,7 +1215,12 @@ export function createReader(store: ReaderStore): () => ReactNode {
             onToggleFolder={store.toggleFolder}
           />
         )}
-        <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0 }}>
+        <div className="dsh-rss-main" data-rss-main-column=""
+          style={{ position: 'relative', display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0 }}>
+        {/* FR-03 01：通知浮层挂在主栏**内容区**（不是面板根）——整面板居中会相对正文偏左 224px。
+            z-index 5：在内容之上、帮助浮窗（6）与确认框（7）之下。 */}
+        <NoticeStack notices={state.notices} root={root}
+          onDismiss={store.dismissNotice} onPause={store.pauseNotice} onResume={store.resumeNotice} />
         <div className="dsh-rss-toolbar">
           <div className="dsh-rss-toolbar-title">
             <strong>{state.view === 'list'
@@ -1147,14 +1363,9 @@ export function createReader(store: ReaderStore): () => ReactNode {
             {state.search && state.loading && <span role="status">正在搜索…</span>}
           </form>
         )}
-        {state.error !== undefined && <div className="dsh-rss-status dsh-rss-status--error" role="alert">{state.error}</div>}
-        {state.notice !== undefined && (
-          <div className="dsh-rss-status">
-            <span role="status">{state.notice}</span>
-            <button type="button" className="dsh-rss-btn dsh-rss-btn--ghost"
-              style={{ marginLeft: 8 }} onClick={() => store.dismissNotice()}>知道了</button>
-          </div>
-        )}
+        {/* FR-03 03：取数失败是页面状态，不是一次性动作结果 —— 常驻到同类取数下一次成功才清。
+            沿用旧状态条的样式与 role，但不进通知队列、不设定时器（spec §3.2 / ADR-0012）。 */}
+        {state.loadError !== undefined && <div className="dsh-rss-status dsh-rss-status--error" role="alert" data-rss-load-error="">{state.loadError}</div>}
         {state.undo !== undefined && (
           <div style={{ padding: '6px 20px', fontSize: 12, background: 'color-mix(in srgb, currentColor 8%, transparent)' }}>
             已把 {state.undo.ids.length} 条标为已读 ·{' '}
@@ -1195,13 +1406,8 @@ export function createReader(store: ReaderStore): () => ReactNode {
             })}
           </div>
         )}
-        {state.feedRefreshResult !== undefined && (
-          // 结果行独立于失败行：成功后目标源从横幅消失，这条仍要留着让用户看到「已刷新」。
-          <div data-rss-feed-refresh-result="" role="status"
-            style={{ padding: '6px 20px', opacity: 0.75, fontSize: 12 }}>
-            {state.feedRefreshResult.message}
-          </div>
-        )}
+        {/* FR-03 05：单源刷新的结果行已删除——成功 / 仍失败 / 在途等结果统一走顶部通知，
+            「还需等 Ns」仍留在失败横幅的按钮旁（D12）。 */}
 
         {(state.view === 'list' || state.view === 'article') && tagTarget !== undefined && (
           <TagEditor tags={state.tags} activeIds={tagTarget.tagIds ?? []} onToggle={store.toggleItemTag} />
@@ -1213,7 +1419,6 @@ export function createReader(store: ReaderStore): () => ReactNode {
             folders={state.folders}
             busy={state.feedsBusy}
             report={state.importReport}
-            notice={state.notice}
             discovery={state.discovery}
             onImport={(text) => { void store.importOpml(text) }}
             onExport={() => { void store.exportOpml() }}
@@ -1338,6 +1543,8 @@ export function createReader(store: ReaderStore): () => ReactNode {
             onReading={(patch) => store.setReading(patch)}
             showUnread={state.showUnread}
             onShowUnread={(value) => store.setShowUnread(value)}
+            noticeDurationMs={state.noticeDurationMs}
+            onNoticeDuration={store.setNoticeDurationMs}
             translationInfo={state.translationInfo}
             onSaveTranslateRoute={(patch) => store.saveTranslateRoute(patch)}
             onClose={() => store.closeSettings()}
@@ -1363,14 +1570,16 @@ export function createReader(store: ReaderStore): () => ReactNode {
           display: state.view === 'list' ? 'block' : 'none',
           opacity: slowLoading ? 0.6 : 1, transition: 'opacity 150ms ease',
         }}>
-          {!state.loading && items.length === 0 && (!state.search || !state.error) && (
+          {/* 取数失败已迁到 loadError：搜索失败时不许再拿「没有找到匹配」冒充结果。
+             旧全局 error 字段已删除（FR-03 04）：动作失败只发通知，不再影响空态判据。 */}
+          {!state.loading && items.length === 0 && (!state.search || state.loadError === undefined) && (
             <div style={{ padding: 20, opacity: 0.7 }}>
               {state.search
                 ? '没有找到匹配的本地文章。'
                 // 档位非「全部」且列表为空：这是**真空**，不是加载失败 —— 明说档位名并提示换档，
-                // 但绝不自动放宽（spec 决策 26 / 验收 13）。有 error 时走下面的既有文案，
-                // 错误条照旧显示，不用空态掩盖。
-                : state.displayWindow !== 'all' && state.error === undefined
+                // 但绝不自动放宽（spec 决策 26 / 验收 13）。有 loadError 时走下面的既有文案，
+                // 常驻红条照旧显示，不用空态掩盖。
+                : state.displayWindow !== 'all' && state.loadError === undefined
                   ? '「' + displayWindowNameOf(state.displayWindow) + '」内暂无内容，可换一个时间范围。'
                   : navSelection.kind === 'folder'
                   ? (selectedFolder?.feedIds.length === 0

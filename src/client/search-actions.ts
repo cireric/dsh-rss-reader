@@ -36,7 +36,7 @@ export function createSearchActions(host: SearchActionHost) {
     searchRequest = request
     const version = nextListVersion()
     const firstPage = cursor === undefined
-    set({ loading: firstPage, loadingMore: !firstPage, error: undefined })
+    set({ loading: firstPage, loadingMore: !firstPage })
     const nav = get().navSelection
     const feedId = nav.kind === 'feed' ? nav.feedId : undefined
     const tagId = nav.kind === 'tag' ? nav.tagId : search.tagId
@@ -86,11 +86,14 @@ export function createSearchActions(host: SearchActionHost) {
       set({
         items, selectedId, nextCursor, loading: false, loadingMore: false,
         searchRevision: get().searchRevision + (firstPage ? 1 : 0),
+        // 搜索取数成功 ⇒ 同一类取数恢复了，「这页为什么空着」的解释清掉（FR-03 03）。
+        loadError: undefined,
       })
       refreshDuplicateHints()
     } catch (error) {
       if (version !== currentListVersion()) return
-      set({ loading: false, loadingMore: false, error: error instanceof Error ? error.message : String(error) })
+      // 搜索取数失败是页面状态：写常驻 loadError，不弹通知。
+      set({ loading: false, loadingMore: false, loadError: error instanceof Error ? error.message : String(error) })
     } finally {
       if (searchRequest === request) searchRequest = undefined
     }

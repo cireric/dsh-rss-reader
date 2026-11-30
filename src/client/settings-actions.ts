@@ -7,6 +7,7 @@
  */
 import type { RsshubSettingsSnapshot, RsshubTestResult, SettingsSnapshot } from '../shared.js'
 import { changedNumberTunableKeys, type TunableKey } from '../settings-schema.js'
+import type { NoticeLevel } from './notices.js'
 import type { ReaderState, ReaderStoreDeps } from './store.js'
 
 /**
@@ -56,10 +57,12 @@ export interface SettingsActionHost {
   set: (patch: Partial<ReaderState>) => void
   rpc: ReaderStoreDeps['rpc']
   log: ReaderStoreDeps['log']
+  /** 统一通知队列（FR-03 02）：恢复默认成功不再写 `state.notice`。 */
+  notify: (level: NoticeLevel, message: string) => void
 }
 
 export function createSettingsActions(host: SettingsActionHost) {
-  const { get, set, rpc, log } = host
+  const { get, set, rpc, log, notify } = host
 
   /**
    * 正在飞的取数。设置页每次进入都重取（值可能被另一个入口或直接改文件变过），
@@ -119,8 +122,7 @@ export function createSettingsActions(host: SettingsActionHost) {
         return { ok: true, settings: snapshot }
       } catch (failure) {
         const message = failure instanceof Error ? failure.message : String(failure)
-        // 顶部状态条也留一句（设置页之外看得见），就地红字负责细节（D12）。
-        set({ error: '保存设置失败：' + message })
+        // D11：设置页已有逐字段行内错误位，失败只留行内，不再发全局通知。
         log('warn', '[rss-reader] 保存设置失败', failure)
         return { ok: false, message, current: currentOf() }
       }
@@ -265,13 +267,13 @@ export function createSettingsActions(host: SettingsActionHost) {
           set({
             settings: snapshot,
             settingsError: undefined,
-            notice: '已恢复 ' + changed.length + ' 项默认值',
           })
+          notify('success', '已恢复 ' + changed.length + ' 项默认值')
         }
         return { ok: true, settings: snapshot }
       } catch (failure) {
         const message = failure instanceof Error ? failure.message : String(failure)
-        set({ error: '恢复默认失败：' + message })
+        // D11：恢复默认的失败由确认框里的行内红字说明，不再发全局通知。
         log('warn', '[rss-reader] 恢复默认失败', failure)
         return { ok: false, message }
       }

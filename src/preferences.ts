@@ -55,6 +55,15 @@ export interface ViewPreferences {
    * 认不出的值回落默认，不猜语言（语言表与判据都在 translate-copy.ts，只有一份）。
    */
   translateTarget: TargetLanguage
+  /**
+   * 通知停留时长（FR-03 01 / D6）。
+   *
+   * 必填 + 默认值：与 showUnread / reading 同一条规则 —— 旧配置没有它时补默认值，
+   * 不许因为缺字段就把整份记忆回落。数值单位是毫秒，界面按秒编辑（1–60 整数）；
+   * 为什么存毫秒而不是秒：计时器与 `deps.now()` 都按毫秒工作，存秒会在每次读回时多一次
+   * 单位换算，换算点越少越不容易出现「界面 10 秒、实际 100 秒」这类错位。
+   */
+  noticeDurationMs: number
   /** 正文排版（M5 01）。旧配置没有这个键 ⇒ 归一化时补默认值，不许因为缺字段就回落整份记忆。 */
   reading: ReadingPreferences
   /**
@@ -118,6 +127,33 @@ export const DEFAULT_READING_PREFERENCES: ReadingPreferences = {
   expandImages: true,
 }
 
+/**
+ * 通知停留时长的三档常量（FR-03 01 / spec §4.1）。
+ *
+ * 为什么住在 host / client 共用的 preferences.ts：归一化在宿主侧（`sanitizeViewPreferences`
+ * 的读写两端）与客户端（设置页改时长）都要用；定义在 client-only 模块里宿主拿不到，
+ * 就会出现两份边界、两种默认值。
+ */
+export const NOTICE_DURATION_DEFAULT_MS = 10_000
+export const NOTICE_DURATION_MIN_MS = 1_000
+export const NOTICE_DURATION_MAX_MS = 60_000
+
+/**
+ * 通知时长的唯一判据（FR-03 01）：只认**有限整数**且在 1000–60000 毫秒内。
+ *
+ * 认不出时回落默认而不是夹到边界：夹取会悄悄改写用户没选过的值（比如把 999 写成 1000），
+ * 与 `sanitizeViewPreferences` 对其它字段「一次坏值只抹掉它自己」同一条理由。
+ * `Number.isInteger` 同时挡住 NaN / Infinity / 小数，不需要再单独写 isFinite。
+ */
+export function normalizeNoticeDurationMs(value: unknown): number {
+  return typeof value === 'number'
+    && Number.isInteger(value)
+    && value >= NOTICE_DURATION_MIN_MS
+    && value <= NOTICE_DURATION_MAX_MS
+    ? value
+    : NOTICE_DURATION_DEFAULT_MS
+}
+
 /** 没有任何记忆时的值。同时是存储域 global 槽的 initial（首次 set 才落盘）。 */
 export const DEFAULT_VIEW_PREFERENCES: ViewPreferences = {
   navSelection: { kind: 'virtual' },
@@ -126,6 +162,7 @@ export const DEFAULT_VIEW_PREFERENCES: ViewPreferences = {
   showUnread: true,
   onlyRunnable: false,
   translateTarget: DEFAULT_TARGET_LANGUAGE,
+  noticeDurationMs: NOTICE_DURATION_DEFAULT_MS,
   reading: DEFAULT_READING_PREFERENCES,
 }
 
@@ -220,6 +257,10 @@ export function sanitizeViewPreferences(
     ? source['translateTarget']
     : DEFAULT_TARGET_LANGUAGE
 
+  // 通知停留时长（FR-03 01 / D6）：与其它字段同一条「一次坏值只抹掉它自己」的规则。
+  // 判据只在 normalizeNoticeDurationMs 一处，读侧与客户端设置动作共用。
+  const noticeDurationMs = normalizeNoticeDurationMs(source['noticeDurationMs'])
+
   const readingRaw = source['reading']
   const readingSource = typeof readingRaw === 'object' && readingRaw !== null && !Array.isArray(readingRaw)
     ? (readingRaw as Record<string, unknown>)
@@ -265,6 +306,7 @@ export function sanitizeViewPreferences(
     showUnread,
     onlyRunnable,
     translateTarget,
+    noticeDurationMs,
     reading,
     ...(lastItemId === undefined ? {} : { lastItemId }),
     ...(lastListScrollTop === undefined ? {} : { lastListScrollTop }),

@@ -9,6 +9,7 @@
  * 删掉当前所在文件夹后的回落 —— 两处都按 host 注入借用，归属问题留到订阅域整体搬时再定。
  */
 import type { FolderView } from '../shared.js'
+import type { NoticeLevel } from './notices.js'
 import type { ReaderStoreDeps, ReaderState } from './store.js'
 
 export interface FolderActionHost {
@@ -21,18 +22,21 @@ export interface FolderActionHost {
   reload: () => Promise<void>
   /** 改完导航状态后记住它。 */
   persistView: () => void
+  /** 统一通知队列（FR-03 02）：四个成功事件全部走这里，旧 `state.notice` 不再存在。 */
+  notify: (level: NoticeLevel, message: string) => void
 }
 
 export function createFolderActions(host: FolderActionHost) {
-  const { get, set, rpc, applyFolders, reload, persistView } = host
+  const { get, set, rpc, applyFolders, reload, persistView, notify } = host
   const createFolder = async (name: string): Promise<void> => {
     try {
       const result = await rpc<{ folders: FolderView[] }>('createFolder', { name })
       applyFolders(result.folders)
-      set({ notice: '已创建文件夹「' + name.trim() + '」' })
+      // 文案原样搬运（D9 不重写），只是从旧 state.notice 换成队列。
+      notify('success', '已创建文件夹「' + name.trim() + '」')
       await reload()
     } catch (failure) {
-      set({ error: failure instanceof Error ? failure.message : String(failure) })
+      notify('error', failure instanceof Error ? failure.message : String(failure))
     }
   }
 
@@ -47,10 +51,10 @@ export function createFolderActions(host: FolderActionHost) {
         set({ navSelection: { kind: 'folder', folder: to.trim() }, navCursor: { kind: 'folder', folder: to.trim() } })
         persistView()
       }
-      set({ notice: '已把文件夹「' + from + '」改名为「' + to.trim() + '」' })
+      notify('success', '已把文件夹「' + from + '」改名为「' + to.trim() + '」')
       await reload()
     } catch (failure) {
-      set({ error: failure instanceof Error ? failure.message : String(failure) })
+      notify('error', failure instanceof Error ? failure.message : String(failure))
     }
   }
 
@@ -69,10 +73,10 @@ export function createFolderActions(host: FolderActionHost) {
       } else if (cursorOnIt) {
         set({ navCursor: { kind: 'filter', filter: get().filter } })
       }
-      set({ notice: '已删除文件夹「' + name + '」，' + result.detached + ' 个订阅变为未分类' })
+      notify('success', '已删除文件夹「' + name + '」，' + result.detached + ' 个订阅变为未分类')
       await reload()
     } catch (failure) {
-      set({ error: failure instanceof Error ? failure.message : String(failure) })
+      notify('error', failure instanceof Error ? failure.message : String(failure))
     }
   }
 
@@ -84,10 +88,10 @@ export function createFolderActions(host: FolderActionHost) {
         folder: folder ?? null,
       })
       applyFolders(result.folders)
-      set({ notice: folder === undefined ? '已把订阅移出分类' : '已把订阅移到「' + folder + '」' })
+      notify('success', folder === undefined ? '已把订阅移出分类' : '已把订阅移到「' + folder + '」')
       await reload()
     } catch (failure) {
-      set({ error: failure instanceof Error ? failure.message : String(failure) })
+      notify('error', failure instanceof Error ? failure.message : String(failure))
     }
   }
 

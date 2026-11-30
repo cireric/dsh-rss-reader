@@ -5,6 +5,7 @@
  * 只调一个端点、把结果交给 set 或下载器。所以它们可以先搬，不必等 persistView 的归属定下来。
  */
 import type { OpmlExportResult, OpmlImportResult } from '../shared.js'
+import type { NoticeLevel } from './notices.js'
 import type { ReaderStoreDeps, ReaderState } from './store.js'
 
 export interface OpmlActionHost {
@@ -13,19 +14,21 @@ export interface OpmlActionHost {
   saveFile: ReaderStoreDeps['saveFile']
   /** 导入完重取当前页（宿主侧已写入订阅，本地必须跟上）。 */
   reload: () => Promise<void>
+  /** 统一通知队列（FR-03 02）：导出成功与导出/导入失败都走这里。 */
+  notify: (level: NoticeLevel, message: string) => void
 }
 
 export function createOpmlActions(host: OpmlActionHost) {
-  const { set, rpc, saveFile, reload } = host
+  const { set, rpc, saveFile, reload, notify } = host
 
   const exportOpml = async (): Promise<void> => {
     try {
       const result = await rpc<OpmlExportResult>('opmlExport')
       const name = 'dsh-rss-subscriptions.opml'
       saveFile(name, result.opml, 'text/x-opml;charset=utf-8')
-      set({ notice: '已导出 ' + result.feedCount + ' 个订阅（' + name + '）' })
+      notify('success', '已导出 ' + result.feedCount + ' 个订阅（' + name + '）')
     } catch (failure) {
-      set({ error: failure instanceof Error ? failure.message : String(failure) })
+      notify('error', failure instanceof Error ? failure.message : String(failure))
     }
   }
 
@@ -37,7 +40,8 @@ export function createOpmlActions(host: OpmlActionHost) {
       set({ importReport: report, feedsBusy: false })
       await reload()
     } catch (failure) {
-      set({ feedsBusy: false, error: failure instanceof Error ? failure.message : String(failure) })
+      set({ feedsBusy: false })
+      notify('error', failure instanceof Error ? failure.message : String(failure))
     }
   }
 

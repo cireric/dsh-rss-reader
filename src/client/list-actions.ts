@@ -29,6 +29,7 @@ import { RpcError } from './rpc-error.js'
 import { selectionExists } from './nav-model.js'
 import { relativeTime } from './relative-time.js'
 import { displayWindowRequestOf, type DisplayWindowRequest } from './window-control.js'
+import type { NoticeLevel } from './notices.js'
 import type { Filter, MarkAllRange, ReaderState, ReaderStoreDeps } from './store.js'
 
 /** 「全部标记已读」的撤销窗口（跟着 undo 状态走，所以在列表域这一侧）。 */
@@ -72,6 +73,8 @@ export interface ListActionHost {
   refreshDuplicateHints: () => void
   /** 诊断输出（阅读进度保存失败只记录，不弹错）。 */
   log: ReaderStoreDeps['log']
+  /** 统一通知队列（FR-03 02）：轮转刷新结果与清理结果不再写 `state.notice`。 */
+  notify: (level: NoticeLevel, message: string) => void
   /** 现在几点（毫秒）：readAt 时间戳与「全部标已读」的范围阈值都用它。 */
   now: () => number
   /** 撤销窗口的定时器（与 store 的 deps 同一份，测试可以捕获而不真排程）。 */
@@ -84,7 +87,7 @@ export interface ListActionHost {
 export function createListActions(host: ListActionHost) {
   const {
     get, set, rpc, persistView, rememberSelection, search, nextListVersion, currentListVersion, viewMemory,
-    refreshDuplicateHints, log, now, setTimeout, clearTimeout, open,
+    refreshDuplicateHints, log, now, setTimeout, clearTimeout, open, notify,
   } = host
 
   /**
@@ -327,7 +330,7 @@ export function createListActions(host: ListActionHost) {
     callRpc: rpc,
     windowRequest,
     applyAccount,
-    fail: (failure) => { set({ error: failure instanceof Error ? failure.message : String(failure) }) },
+    fail: (failure) => { notify('error', failure instanceof Error ? failure.message : String(failure)) },
   })
 
   const markRead = async (itemId: string): Promise<void> => {
@@ -643,6 +646,10 @@ export function createListActions(host: ListActionHost) {
    *
    * `window` = 发这次请求那一刻的档位（不是回包后的 state.displayWindow）：账目与列表都属于这个
    * 窗口，落地时把 `accountWindow` 一起推过去，顶栏才知道现在的数字是哪个档位的（R1 评审 P1）。
+   *
+   * **成功落地一律清 `loadError`**（含动作尾巴上的重取）：同一份列表快照已经换成新的，
+   * 旧红条「加载失败」就成了假话。区分「谁发起」没有意义 —— 用户看到的是页面内容，
+   * 不是调用栈。纯动作（不看 overview 的 createTag 等）不经过这里，因此也不会误清。
    */
   const applyOverview = (overview: Overview, window: DisplayWindowRange): void => {
     const state = get()
@@ -665,7 +672,10 @@ export function createListActions(host: ListActionHost) {
       // 沿用旧游标会让下一页从旧快照的边界开始，追加出一段不连续的历史。
       nextCursor: overview.nextCursor,
       loading: false,
-      error: undefined,
+      // 同一份列表快照重新取到了 ⇒ 「页面为什么空着」的解释不再成立（FR-03 03）。
+      // 动作尾巴上的重取也算：它成功落地时页面内容已经是新的，再留着旧红条就是假话
+      // （2026-11-29 审查）。纯动作成功没有 overview 落地，不会走到这里。
+      loadError: undefined,
       selectedId: stillThere ? selected : undefined,
       ...(missing
         ? { navSelection: { kind: 'virtual' }, filter: 'all', navCursor: { kind: 'filter', filter: 'all' } }
@@ -712,40 +722,45 @@ export function createListActions(host: ListActionHost) {
   }
 
   /**
-   * 单源刷新的回包判定（FR-02 §3.6）。
+   * 单源刷新的回包判定（FR-02 §3.6 → FR-03 §5.4）。
    *
    * 服务端的 `refresh.outcome` 优先于 `feeds`：被节流 / 并入在途时**没有真的发起抓取**，
    * 所以不能拿目标源的 `lastFailure` 去伪造「刷新失败」，也不能给「已刷新」。
+   *
+   * 自 FR-03 05 起回包结果改走统一通知：常驻结果行与它的状态字段已删除，
+   * 界面只剩失败横幅 + 冷却倒计时。**节流是唯一不弹通知的分支（D12）**：它只是解释
+   * 「为什么没抓」，倒计时已经说明了，再弹一条 10 秒浮层反而多一层噪音。
    */
   const applyFeedRefreshOutcome = (feedId: string, overview: Overview, requestedAt: number): void => {
     const run = overview.refresh
     if (run?.outcome === 'in-flight') {
-      set({ feedRefreshResult: { feedId, ok: false, message: '已有一轮刷新在跑，本次未刷新' } })
+      // 在途 / 未就绪 / 已退订都是「被解释的未执行」，不是失败：info。
+      notify('info', '已有一轮刷新在跑，本次未刷新')
       return
     }
     if (run?.outcome === 'throttled') {
-      // 节流不是失败：只按回包给出的剩余时间设冷却。清掉旧结果，避免「已刷新」留在屏幕上。
-      set({ feedRefreshResult: undefined })
+      // D12：节流不弹通知，只按回包给出的剩余时间设冷却（行内「还需等 Ns」已经说明）。
       setFeedRefreshNextAt(feedId, now() + (run.waitMs ?? 0))
       return
     }
     if (run?.outcome === 'not-ready') {
-      set({ feedRefreshResult: { feedId, ok: false, message: '插件尚未就绪，本次未刷新' } })
+      notify('info', '插件尚未就绪，本次未刷新')
       return
     }
     const feed = overview.feeds.find((entry) => entry.id === feedId)
     if (feed === undefined) {
-      // 目标在请求前被退订（§3.7 的竞态）：这是行内结果，不是整面板错误。
-      set({ feedRefreshResult: { feedId, ok: false, message: '该源已不在订阅里' } })
+      // 目标在请求前被退订（§3.7 的竞态）：竞态不是失败，info，不升红。
+      notify('info', '该源已不在订阅里')
       return
     }
     // 「真发起了请求」才算消耗冷却：缺失目标时 attempted 0，抓都没抓。
     setFeedRefreshNextAt(feedId, requestedAt + FEED_REFRESH_COOLDOWN_MS)
-    set({
-      feedRefreshResult: feed.lastFailure === undefined
-        ? { feedId, ok: true, message: '「' + feed.title + '」已刷新' }
-        : { feedId, ok: false, message: '「' + feed.title + '」刷新失败：' + feed.lastFailure },
-    })
+    if (feed.lastFailure === undefined) {
+      notify('success', '「' + feed.title + '」已刷新')
+    } else {
+      // 成功 / 仍失败两条都带标题（D9：原结果行文案原样搬运）。
+      notify('error', '「' + feed.title + '」刷新失败：' + feed.lastFailure)
+    }
   }
 
   /** 当前浏览范围 → 请求体片段。load 与 refreshFeed 共用同一份构造，不写第二份（FR-02）。 */
@@ -852,42 +867,42 @@ export function createListActions(host: ListActionHost) {
         const run = overview.refresh
         // 「本轮尝试 X/Y」只在这一轮**真的发起**时才说。被节流 / 并入在途各有各的说法：
         // 把它们说成「本轮 0/Y」会让人以为订阅全挂了（M4 02 的验收项：不能显示成新一轮）。
-        set({
-          notice: run === undefined
-            ? (overview.refreshed === true ? '本轮订阅源抓取已结束' + stamp : '本次未发起新抓取' + stamp)
-            : run.outcome === 'ran'
-              ? '本轮尝试 ' + run.attempted + '/' + run.total + ' 个源' + stamp
-              : run.outcome === 'throttled'
-                ? '本轮未发起抓取：距上次完成不足最小间隔' + (run.waitMs === undefined ? '' : '，还需等 ' + Math.ceil(run.waitMs / 1000) + ' 秒') + stamp
-                : run.outcome === 'in-flight'
-                  ? '已有一轮刷新在跑，本次并入等它结束（没有发起新一轮）'
-                  : '插件尚未就绪，本次未刷新',
-        })
+        notify('info', run === undefined
+          ? (overview.refreshed === true ? '本轮订阅源抓取已结束' + stamp : '本次未发起新抓取' + stamp)
+          : run.outcome === 'ran'
+            ? '本轮尝试 ' + run.attempted + '/' + run.total + ' 个源' + stamp
+            : run.outcome === 'throttled'
+              ? '本轮未发起抓取：距上次完成不足最小间隔' + (run.waitMs === undefined ? '' : '，还需等 ' + Math.ceil(run.waitMs / 1000) + ' 秒') + stamp
+              : run.outcome === 'in-flight'
+                ? '已有一轮刷新在跑，本次并入等它结束（没有发起新一轮）'
+                : '插件尚未就绪，本次未刷新')
       }
     } catch (failure) {
       if (singleFeed) {
-        // not-found 是「目标在请求前被退订」的正常竞态：写行内结果，不把整面板打红。
+        // not-found 是「目标在请求前被退订」的正常竞态：与回包缺目标同一句 info，不把整面板打红。
         if (failure instanceof RpcError && failure.code === 'not-found') {
-          set({ feedRefreshResult: { feedId: refreshFeedId, ok: false, message: failure.rawMessage } })
+          notify('info', failure.rawMessage)
         } else {
-          // 通道异常仍走全局 error；不伪造一个「刷新失败」的行内结果。
-          set({ error: failure instanceof Error ? failure.message : String(failure) })
+          // 通道异常走 error 通知（FR-03 04）；不伪造一个「刷新失败」的结论。
+          notify('error', failure instanceof Error ? failure.message : String(failure))
         }
         return
       }
       if (version !== overviewVersion) return
       set({
         ...(search.inFlight() === true ? {} : { loading: false }),
-        error: failure instanceof Error ? failure.message : String(failure),
+        // 取数失败是页面状态（FR-03 03 / ADR-0012）：写常驻 loadError，不弹通知。
+        // 动作失败走通知（FR-03 04）—— 这里刻意不碰那条通道。
+        loadError: failure instanceof Error ? failure.message : String(failure),
       })
     }
   }
 
   /**
-   * 单源刷新（FR-02）：只抓一个源，结果与冷却都落在行内状态。
+   * 单源刷新（FR-02）：只抓一个源，结果走通知（FR-03 05），冷却落行内状态。
    *
-   * 不复用 load('refresh') 的全局分支 —— 那条会置 `loading` 并写 `notice`（轮转轮口径）。
-   * 回包仍走同一份 applyOverview（load 的 options 分支），不复制落地逻辑。
+   * 不复用 load('refresh') 的全局分支 —— 那条会置 `loading` 并写轮转轮口径的通知（FR-03 02）。
+   * 回包仍走同一份 applyOverview，不复制落地逻辑。
    */
   const refreshFeed = async (feedId: string): Promise<void> => {
     if (get().loading) return
@@ -949,10 +964,11 @@ export function createListActions(host: ListActionHost) {
       // 用发请求前的 items 覆盖会把那些本地动作抹掉。
       set({ items: [...get().items, ...overview.items], nextCursor: overview.nextCursor })
       applyAccount(overview, request.window)
-      set({ loadingMore: false, error: undefined })
+      set({ loadingMore: false, loadError: undefined })
     } catch (failure) {
       if (version !== currentListVersion()) return
-      set({ loadingMore: false, error: failure instanceof Error ? failure.message : String(failure) })
+      // 续页失败与首屏同属「列表取数失败」：写常驻 loadError，不弹通知（动作失败才走通知）。
+      set({ loadingMore: false, loadError: failure instanceof Error ? failure.message : String(failure) })
     }
   }
 
@@ -1071,18 +1087,18 @@ export function createListActions(host: ListActionHost) {
    * 绝不能是两套实现（GLOSSARY「裁决者只有一个」）。这里刻意不重载 overview、不改列表：
    * 预演之后数据没变，重载只会制造一次无意义的取数；确认框也由设置页决定，不在这里弹。
    *
-   * 0 条时就地把「没有可清理的条目」交给全局 notice：这是**用户动作的结果**，与后续
-   * 是否执行无关。失败走全局 error 并返回 undefined —— 调用方只按计数决定弹不弹框。
+   * 0 条时就地把「没有可清理的条目」交给通知队列（info）：这是**用户动作的结果**，与后续
+   * 是否执行无关。失败发错误通知并返回 undefined —— 调用方只按计数决定弹不弹框。
    */
   const cleanupPreview = async (): Promise<CleanupResult | undefined> => {
     try {
       const result = await rpc<CleanupResult>('cleanup', { ...windowRequest().payload, dryRun: true })
       if (result.deleted === 0) {
-        set({ notice: '没有可清理的条目（只清「已读且未星标」且早于阈值的旧条目）' })
+        notify('info', '没有可清理的条目（只清「已读且未星标」且早于阈值的旧条目）')
       }
       return result
     } catch (failure) {
-      set({ error: failure instanceof Error ? failure.message : String(failure) })
+      notify('error', failure instanceof Error ? failure.message : String(failure))
       return undefined
     }
   }
@@ -1101,14 +1117,14 @@ export function createListActions(host: ListActionHost) {
       // cleanup 不走账目镜像（它回包里的账不落地，随后整份重载 overview），但窗口必须从同一个
       // 构造器来 —— 否则清理之后的左栏角标会被这次写端点打回全量（spec 决策 15）。
       const result = await rpc<CleanupResult>('cleanup', windowRequest().payload)
-      set({
-        notice: result.deleted === 0
-          ? '没有可清理的条目（只清「已读且未星标」且早于阈值的旧条目）'
-          : '已清理 ' + result.deleted + ' 条旧条目，释放约 ' + Math.round(result.freedChars / 1024) + ' KB',
-      })
+      if (result.deleted === 0) {
+        notify('info', '没有可清理的条目（只清「已读且未星标」且早于阈值的旧条目）')
+      } else {
+        notify('success', '已清理 ' + result.deleted + ' 条旧条目，释放约 ' + Math.round(result.freedChars / 1024) + ' KB')
+      }
       await load('overview')
     } catch (failure) {
-      set({ error: failure instanceof Error ? failure.message : String(failure) })
+      notify('error', failure instanceof Error ? failure.message : String(failure))
     }
   }
 

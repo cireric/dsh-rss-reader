@@ -3841,11 +3841,137 @@ export const MUTATIONS = [
     judgeTests: ['FR-02 A8：失败横幅只为 lastFailure 的源渲染「刷新」按钮，健康源没有；按钮不在列表行里'],
     from: 'const failing = state.feeds.filter((feed) => feed.lastFailure);',
     to: 'const failing = state.feeds;' },
-  // 结果行不看 lastFailure：仍失败的源也显示「已刷新」，用户会以为抓成功了。
-  // A9 的「刷新失败：HTTP 502」会翻红。
+  // 结果不看 lastFailure：仍失败的源也发「已刷新」通知，用户会以为抓成功了。
+  // N11 的「仍失败发 error 通知」会翻红；结果行已由 FR-03 05 删除，判据迁到通知级别与文案。
   { id: 'client-刷新结果不看 lastFailure', file: 'lib/client.js',
+    judges: ['client-bundle.test.mjs'],
+    judgeTests: ['N11 / FR-02 A9（store）：仍失败发 error 通知；回包缺目标源发 info 通知且无冷却'],
+    from: 'if (feed.lastFailure === void 0) notify("success", "「" + feed.title + "」已刷新");',
+    to: 'if (true) notify("success", "「" + feed.title + "」已刷新");' },
+
+  // ── FR-03 01 通知队列与浮层（2026-11-29）────────────────────────────────────
+  // 上限从 3 改成 4：连发 4 条时第 1 条不再被丢，N2/N3 的「只剩 3 条且最旧消失」当场翻红。
+  // from 照构建产物 lib/client.js 的实际字节写（常量被内联进 bundle，见 pitfalls 一、1.4b）。
+  { id: 'client-通知上限不是3', file: 'lib/client.js',
+    judges: ['notices.test.mjs'],
+    judgeTests: ['N2/N3 通知队列：入队合并、上限 3 丢最旧、合并刷新计时并移到队尾'],
+    from: 'const NOTICE_MAX = 3;',
+    to: 'const NOTICE_MAX = 4;' },
+  // 合并判据恒假：同文案再次出现会新增一条，队列提前触顶并把别的通知挤掉。
+  { id: 'client-通知同文案不合并', file: 'lib/client.js',
+    judges: ['notices.test.mjs'],
+    judgeTests: ['N2/N3 通知队列：入队合并、上限 3 丢最旧、合并刷新计时并移到队尾'],
+    from: 'notice.level === level && notice.message === message',
+    to: 'false && notice.level === level && notice.message === message' },
+  // 丢队尾而不是队首：最新的一条被吃掉，最旧的反而留着 —— 读者会觉得「刚做的动作消失了」。
+  { id: 'client-通知丢最新而非最旧', file: 'lib/client.js',
+    judges: ['notices.test.mjs'],
+    judgeTests: ['N2/N3 通知队列：入队合并、上限 3 丢最旧、合并刷新计时并移到队尾'],
+    from: 'notices.shift()',
+    to: 'notices.pop()' },
+  // 入队不再武装定时器：通知永久停留，N4 的「到点自动移除」翻红。
+  { id: 'client-通知不自动消失', file: 'lib/client.js',
+    judges: ['notices.test.mjs'],
+    judgeTests: ['N4 通知计时：入队起算、到点自动移除、时长只影响之后入队的通知'],
+    from: 'armNoticeTimer(newest.id, duration)',
+    to: 'void newest.id' },
+  // 悬停不再暂停：鼠标移到通知上时计时照走，N5 的 DOM 用例在推进假时钟后当场看不到通知。
+  { id: 'client-通知悬停不暂停', file: 'lib/client.js',
+    judges: ['notice-dom.test.mjs'],
+    judgeTests: ['N5 DOM 悬停暂停计时，离开后按剩余时间消失'],
+    from: 'onPointerEnter: () => onPause(notice.id)',
+    to: 'onPointerEnter: undefined' },
+  // 时长不夹上界：60001ms 被当成合法值写入，而不是回落 10s；N13 的越界用例翻红。
+  // 客户端 bundle 内联了一份 preferences.ts（pitfalls 一、1.4b），所以锚 lib/client.js 而不是 lib/preferences.js。
+  { id: 'client-通知时长不夹取', file: 'lib/client.js',
+    judges: ['notices.test.mjs'],
+    judgeTests: ['N13 通知时长归一化：只认 1000–60000 的有限整数，坏值回落默认'],
+    from: 'value >= 1e3 && value <= 6e4',
+    to: 'value >= 1e3 && value <= Number.MAX_SAFE_INTEGER' },
+  // 移除通知时不还焦点：关闭按钮被点掉后焦点掉 body，N16 的 activeElement 断言翻红。
+  { id: 'client-通知消失不还焦点', file: 'lib/client.js',
+    judges: ['notice-dom.test.mjs'],
+    judgeTests: ['N16 通知消失时焦点归还面板根，随后 j / A 仍生效'],
+    from: 'restoreRootFocus(root);',
+    to: 'void root;' },
+  // 残影追加到队尾（修复前的病态）：关闭第一条后第二条会顶到首位、残影从栈底冒出来。
+  // N6b 断言「动画期间残影仍在首位」，当场翻红。
+  { id: 'client-通知残影回队尾', file: 'lib/client.js',
+    judges: ['notice-dom.test.mjs'],
+    judgeTests: ['N6b 关闭顶部一条：离场残影留在原槽位，后面的通知在动画期间不跳位'],
+    from: '\t\t\t\trows.splice(Math.min(ghost.index, rows.length), 0, {',
+    to: '\t\t\t\trows.push({' },
+
+  // ── FR-03 03 取数失败 loadError（2026-11-29）────────────────────────────────
+  // 把 overview 首屏的 loadError 写入改成「同时弹一条 error 通知」：页面状态被当成一次性动作结果，
+  // N7 的「取数失败不许进通知队列」当场翻红。from 照构建产物 lib/client.js 的实际字节写（pitfalls 一、1.4）。
+  { id: 'client-取数失败弹通知', file: 'lib/client.js',
+    judges: ['notices.test.mjs'],
+    judgeTests: ['N7 overview 首屏取数失败写 loadError：常驻、不弹通知，下一次成功清空'],
+    from: '\t\t\t\t\tset({\n\t\t\t\t\t\t...search.inFlight() === true ? {} : { loading: false },\n\t\t\t\t\t\tloadError: failure instanceof Error ? failure.message : String(failure)\n\t\t\t\t\t});',
+    to: '\t\t\t\t\tnotify("error", failure instanceof Error ? failure.message : String(failure));\n\t\t\t\t\tset({\n\t\t\t\t\t\t...search.inFlight() === true ? {} : { loading: false },\n\t\t\t\t\t\tloadError: failure instanceof Error ? failure.message : String(failure)\n\t\t\t\t\t});' },
+  // 让一次无关动作成功顺手清 loadError：新建标签成功时把「这页为什么空着」的解释抹掉，
+  // 正是 ADR-0012 要切断的「下一次成功动作清 error」耦合；N7 的无关动作用例翻红。
+  { id: 'client-loadError 被动作结果清空', file: 'lib/client.js',
+    judges: ['notices.test.mjs'],
+    judgeTests: ['N7 无关动作成功不清 loadError（动作结果不是取数恢复）'],
+    from: '\t\t\t\t\tnotify("success", "已创建标签「" + result.tag.name + "」");',
+    to: '\t\t\t\t\tnotify("success", "已创建标签「" + result.tag.name + "」"); set({ loadError: void 0 });' },
+  // applyOverview 不再清 loadError（审查修复前的病态）：动作尾巴上的成功重取会留下旧红条，
+  // 页面内容已是新的而「加载失败」还挂着 —— N7 的 createFolder 用例当场翻红。
+  { id: 'client-动作重取不清 loadError', file: 'lib/client.js',
+    judges: ['notices.test.mjs'],
+    judgeTests: ['N7 动作尾巴上的成功重取会清 loadError（纯动作不回写页面才不清）'],
+    from: '\t\t\t\t\taccountWindow: window,\n\t\t\t\t\tunreadSplit: overview.unreadSplit,\n\t\t\t\t\tnextCursor: overview.nextCursor,\n\t\t\t\t\tloading: false,\n\t\t\t\t\tloadError: void 0,',
+    to: '\t\t\t\t\taccountWindow: window,\n\t\t\t\t\tunreadSplit: overview.unreadSplit,\n\t\t\t\t\tnextCursor: overview.nextCursor,\n\t\t\t\t\tloading: false,' },
+
+  // ── FR-03 04 动作失败迁移（2026-11-29）─────────────────────────────────────
+  // 动作失败不弹通知：隐藏站点写盘失败原本应发一条 error 通知；改成 `void 0` 后界面一片安静，
+  // F2 用例（探索页 / 订阅页共用失败通道）当场翻红。from 照构建产物 lib/client.js 的实际字节写。
+  { id: 'client-动作失败不弹通知', file: 'lib/client.js',
+    judges: ['explore-hide-failure.test.mjs'],
+    judgeTests: ['F2：探索页隐藏站点写盘失败 ⇒ error 通知必须给出「隐藏站点失败」'],
+    from: 'notify("error", "隐藏站点失败：" + result.message);',
+    to: 'void 0;' },
+  // 取数失败被当成动作失败：续页失败原本只写常驻 loadError；改成发 error 通知并丢掉 loadError，
+  // 「页面为什么空着」被塞进 10 秒浮层 —— N7 的续页用例（loadError 必须留在页面里）翻红。
+  { id: 'client-取数失败被当成动作失败', file: 'lib/client.js',
+    judges: ['notices.test.mjs'],
+    judgeTests: ['N7 overview 续页取数失败写 loadError：不进通知队列，续页成功清空'],
+    from: '\t\t\t\t\tif (version !== currentListVersion()) return;\n\t\t\t\t\tset({\n\t\t\t\t\t\tloadingMore: false,\n\t\t\t\t\t\tloadError: failure instanceof Error ? failure.message : String(failure)\n\t\t\t\t\t});',
+    to: '\t\t\t\t\tif (version !== currentListVersion()) return;\n\t\t\t\t\tnotify("error", failure instanceof Error ? failure.message : String(failure));\n\t\t\t\t\tset({\n\t\t\t\t\t\tloadingMore: false\n\t\t\t\t\t});' },
+  // 行内错误同时发通知：设置页保存失败已有逐字段行内红字，D11 要求一次失败一处说；在这里补一条
+  // 全局通知后，N9 的「[data-rss-notice] 计数 0」当场翻红。
+  { id: 'client-行内错误同时发通知', file: 'lib/client.js',
+    judges: ['notice-dom.test.mjs'],
+    judgeTests: ['N9 DOM 设置页保存失败：只有行内红字，不出现任何通知'],
+    from: 'log("warn", "[rss-reader] 保存设置失败", failure);',
+    to: 'notify("error", "保存设置失败：" + message); log("warn", "[rss-reader] 保存设置失败", failure);' },
+
+  // ── FR-03 05 视图级通知与 FR-02 结果行收口（2026-11-29）──────────────────────
+  // 节流也弹通知：D12 明确「节流不弹、只倒计时」，多这一条 10 秒浮层会把「为什么没抓」
+  // 从行内说明变成噪音。N11 的 store 用例与 A10 的 DOM 用例都会看到 notices 非空。
+  { id: 'client-节流也弹通知', file: 'lib/client.js',
+    judges: ['client-bundle.test.mjs', 'scroll-dom.test.mjs'],
+    judgeTests: [
+      'N11 / FR-02 A10（store）：throttled 只按回包 waitMs 写冷却，不弹任何通知',
+      'FR-02 A10：被节流时按钮旁「还需等 Ns」，到期后按钮恢复可点',
+    ],
+    from: 'setFeedRefreshNextAt(feedId, now() + (run.waitMs ?? 0));',
+    to: 'notify("info", "本轮刷新被节流"); setFeedRefreshNextAt(feedId, now() + (run.waitMs ?? 0));' },
+  // 结果行仍保留：FR-03 05 已删除常驻结果行（成功 / 失败只走通知）。在失败横幅后重新塞回
+  // 旧的结果行节点，A11 的 `[data-rss-feed-refresh-result]` 必须为 null 会当场翻红。
+  // 注入点选 tagTarget 之前的 children 数组元素位置 —— from 在构建产物里恰好一次。
+  { id: 'client-结果行仍保留', file: 'lib/client.js',
     judges: ['scroll-dom.test.mjs'],
-    judgeTests: ['FR-02 A9：点击「刷新」请求体带 refreshFeedId 与当前范围/窗口；仍失败时结果行带 lastFailure'],
-    from: 'set({ feedRefreshResult: feed.lastFailure === void 0 ? {',
-    to: 'set({ feedRefreshResult: true ? {' },
+    judgeTests: ['FR-02 A11：成功后目标源从横幅消失，success 通知保留且结果行已删'],
+    from: '(state.view === "list" || state.view === "article") && tagTarget !== void 0 &&',
+    to: '/* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", { "data-rss-feed-refresh-result": "", role: "status", children: "「源 A」已刷新" }), (state.view === "list" || state.view === "article") && tagTarget !== void 0 &&' },
+  // 源包错误同时发通知：清单取数失败应只写常驻 loadError；再补一条 error 通知就把
+  // 「这页为什么空着」塞进 10 秒浮层。N10 的 store 用例（notices 计数 0）会翻红。
+  { id: 'client-源包错误同时发通知', file: 'lib/client.js',
+    judges: ['source-pack-client.test.mjs'],
+    judgeTests: ['N10 源包清单取数失败：loadError 常驻、不弹通知；同类取数成功清空'],
+    from: 'const state = get().sourcePack;\n\t\t\t\t\tif (state === void 0) return;\n\t\t\t\t\tset({ sourcePack: {\n\t\t\t\t\t\t...state,\n\t\t\t\t\t\tloading: false,\n\t\t\t\t\t\tloadError: failure instanceof Error ? failure.message : String(failure)',
+    to: 'const state = get().sourcePack;\n\t\t\t\t\tif (state === void 0) return;\n\t\t\t\t\tnotify("error", failure instanceof Error ? failure.message : String(failure));\n\t\t\t\t\tset({ sourcePack: {\n\t\t\t\t\t\t...state,\n\t\t\t\t\t\tloading: false,\n\t\t\t\t\t\tloadError: failure instanceof Error ? failure.message : String(failure)' },
 ]

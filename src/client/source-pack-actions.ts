@@ -13,6 +13,7 @@
  */
 import { isHttpUrl, type CuratedSourceEntry, type DiscoveryResult, type OpmlImportResult, type SourcePackSaveResult, type SourcePackSnapshot } from '../shared.js'
 import { buildSourcePackOpml } from './source-pack-opml.js'
+import type { NoticeLevel } from './notices.js'
 import type { ReaderState, ReaderStoreDeps } from './store.js'
 
 /**
@@ -53,10 +54,15 @@ export interface SourcePackState {
   /** 单选分类（undefined = 全部）。 */
   category: string | undefined
   loading: boolean
-  error: string | undefined
+  /**
+   * 清单取数失败的一句话（FR-03 05）：常驻红字，不弹通知；只由下一次同类取数成功清空。
+   *
+   * 与旧的 `error` 分开了两种含义：导入超上限 / 整份保存失败是动作失败，走通知；
+   * 这里只剩「这页为什么空着」。
+   */
+  loadError: string | undefined
   /** 宿主的读侧 / 写侧告警（坏项被丢弃等）。 */
   warning: string | undefined
-  notice: string | undefined
   saving: boolean
   /** 勾选待导入的条目 URL。真源是清单本身，这里只存 URL（条目被删时随之清理）。 */
   selected: string[]
@@ -82,6 +88,8 @@ export interface SourcePackActionHost {
   set: (patch: Partial<ReaderState>) => void
   rpc: ReaderStoreDeps['rpc']
   now: ReaderStoreDeps['now']
+  /** 统一通知队列（FR-03 05）：成功回执与动作失败都走这里，旧 notice / error 字段已删除。 */
+  notify: (level: NoticeLevel, message: string) => void
   /** 导入后重取当前列表（与 opml-actions.importOpml 同一条路径：宿主已写入订阅）。 */
   reload: () => Promise<void>
 }
@@ -94,9 +102,8 @@ function emptySourcePack(): SourcePackState {
     q: '',
     category: undefined,
     loading: true,
-    error: undefined,
+    loadError: undefined,
     warning: undefined,
-    notice: undefined,
     saving: false,
     selected: [],
     editing: undefined,
@@ -127,25 +134,28 @@ function withSnapshot(state: SourcePackState, snapshot: SourcePackSnapshot): Sou
 }
 
 export function createSourcePackActions(host: SourcePackActionHost) {
-  const { get, set, rpc, now, reload } = host
+  const { get, set, rpc, now, reload, notify } = host
 
   const load = async (): Promise<void> => {
     const current = get().sourcePack
     if (current === undefined) return
-    set({ sourcePack: { ...current, loading: true, error: undefined } })
+    // 不在重取开始时清 loadError：常驻红字只由**同类取数成功**清空（ADR-0012），
+    // 否则一次失败的重试会让「为什么空着」在请求在飞时先消失再回来。
+    set({ sourcePack: { ...current, loading: true } })
     try {
       const result = await rpc<{ sourcePack: SourcePackSnapshot }>('sourcePack')
       const state = get().sourcePack
       if (state === undefined) return
-      set({ sourcePack: withSnapshot(state, result.sourcePack) })
+      // 清单回包落地 = 同类取数成功：清掉上一次的常驻失败说明。
+      set({ sourcePack: { ...withSnapshot(state, result.sourcePack), loadError: undefined } })
     } catch (failure) {
       const state = get().sourcePack
       if (state === undefined) return
-      // 取数失败不是「空清单」：错误原样留在视图里。
+      // 取数失败不是「空清单」：错误原样留在视图里，不弹通知。
       set({
         sourcePack: {
           ...state, loading: false,
-          error: failure instanceof Error ? failure.message : String(failure),
+          loadError: failure instanceof Error ? failure.message : String(failure),
         },
       })
     }
@@ -161,7 +171,7 @@ export function createSourcePackActions(host: SourcePackActionHost) {
       sourcePack: existing === undefined
         ? emptySourcePack()
         : {
-            ...existing, loading: true, error: undefined, notice: undefined,
+            ...existing, loading: true,
             formOpen: false, probe: undefined, probing: false, saving: false,
             editing: undefined,
             // 不清 importing：离开视图不会中止在飞请求，重开时必须如实显示「导入中…」。
@@ -190,7 +200,7 @@ export function createSourcePackActions(host: SourcePackActionHost) {
     if (state === undefined) return
     set({
       sourcePack: {
-        ...state, formOpen: true, notice: undefined, error: undefined,
+        ...state, formOpen: true,
         draft: { url: '', title: '', category: '', note: '' }, probe: undefined, probing: false,
       },
     })
@@ -199,7 +209,7 @@ export function createSourcePackActions(host: SourcePackActionHost) {
   const closeSourcePackForm = (): void => {
     const state = get().sourcePack
     if (state === undefined) return
-    set({ sourcePack: { ...state, formOpen: false, probe: undefined, probing: false, error: undefined } })
+    set({ sourcePack: { ...state, formOpen: false, probe: undefined, probing: false } })
   }
 
   const setSourcePackDraft = (patch: Partial<SourcePackDraft>): void => {
@@ -231,7 +241,7 @@ export function createSourcePackActions(host: SourcePackActionHost) {
       set({ sourcePack: { ...state, probe: { ok: false, url, reason: '地址必须是绝对 http(s) 链接' } } })
       return
     }
-    set({ sourcePack: { ...state, probing: true, probe: undefined, error: undefined } })
+    set({ sourcePack: { ...state, probing: true, probe: undefined } })
     try {
       const result = await rpc<DiscoveryResult>('discoverFeeds', { url })
       const current = get().sourcePack
@@ -310,7 +320,7 @@ export function createSourcePackActions(host: SourcePackActionHost) {
       ...(state.draft.category.trim() === '' ? {} : { category: state.draft.category.trim() }),
       note: note === '' ? marker : `${note}（${marker}）`,
     }
-    await saveEntries([...state.entries, entry], { closeForm: true, notice: '已添加 ✓' })
+    await saveEntries([...state.entries, entry], { closeForm: true, successMessage: '已添加 ✓' })
   }
 
   /** 勾选 / 取消勾选一条。删条目后由 withSnapshot 兜底清理（勾选只存 URL，不存副本）。 */
@@ -340,16 +350,12 @@ export function createSourcePackActions(host: SourcePackActionHost) {
     const chosen = state.entries.filter((entry) => state.selected.includes(entry.url))
     if (chosen.length === 0) return
     if (chosen.length > SOURCE_PACK_IMPORT_LIMIT) {
-      set({
-        sourcePack: {
-          ...state,
-          error: '一次最多导入 ' + SOURCE_PACK_IMPORT_LIMIT + ' 条（当前勾选 ' + chosen.length + ' 条），请分批导入',
-        },
-      })
+      // 动作被拒：走 error 通知（源包没有行内错误位）。文案沿用旧视图错误（D9）。
+      notify('error', '一次最多导入 ' + SOURCE_PACK_IMPORT_LIMIT + ' 条（当前勾选 ' + chosen.length + ' 条），请分批导入')
       return
     }
 
-    set({ sourcePack: { ...state, importing: true, error: undefined, importReport: undefined } })
+    set({ sourcePack: { ...state, importing: true, importReport: undefined } })
     try {
       const report = await rpc<OpmlImportResult>('opmlImport', { opml: buildSourcePackOpml(chosen) })
       const current = get().sourcePack
@@ -361,20 +367,16 @@ export function createSourcePackActions(host: SourcePackActionHost) {
     } catch (failure) {
       const current = get().sourcePack
       if (current === undefined) return
-      // 失败保留勾选：用户可以直接重试，不用重新一条条点。
-      set({
-        sourcePack: {
-          ...current, importing: false,
-          error: failure instanceof Error ? failure.message : String(failure),
-        },
-      })
+      // 失败保留勾选：用户可以直接重试，不用重新一条条点。导入失败是动作失败，走通知。
+      notify('error', failure instanceof Error ? failure.message : String(failure))
+      set({ sourcePack: { ...current, importing: false } })
     }
   }
 
   const removeSourcePackEntry = async (url: string): Promise<void> => {
     const state = get().sourcePack
     if (state === undefined || state.saving) return
-    await saveEntries(state.entries.filter((entry) => entry.url !== url), { notice: '已删除' })
+    await saveEntries(state.entries.filter((entry) => entry.url !== url), { successMessage: '已删除' })
   }
 
   /** 打开某一行的行内编辑：草稿取该条当前的分类 / 备注（缺省 = 空串）。 */
@@ -387,8 +389,6 @@ export function createSourcePackActions(host: SourcePackActionHost) {
       sourcePack: {
         ...state,
         editing: { url, category: entry.category ?? '', note: entry.note ?? '' },
-        error: undefined,
-        notice: undefined,
       },
     })
   }
@@ -432,7 +432,7 @@ export function createSourcePackActions(host: SourcePackActionHost) {
       if (noteText !== '') next.note = noteText
       return next
     })
-    await saveEntries(entries, { notice: '已保存 ✓' })
+    await saveEntries(entries, { successMessage: '已保存 ✓' })
   }
 
   /** 恢复内置快照：只补缺失 URL（宿主算），不清用户自己的条目。 */
@@ -448,12 +448,12 @@ export function createSourcePackActions(host: SourcePackActionHost) {
    */
   const saveEntries = async (
     entries: CuratedSourceEntry[],
-    options: { restoreSeed?: boolean; closeForm?: boolean; notice?: string },
+    options: { restoreSeed?: boolean; closeForm?: boolean; successMessage?: string },
   ): Promise<void> => {
     const state = get().sourcePack
     if (state === undefined || state.saving) return
     // 清单要变了：上一份导入结果属于旧清单，继续挂着只会让人以为它还是这次操作的结论。
-    set({ sourcePack: { ...state, saving: true, error: undefined, notice: undefined, importReport: undefined } })
+    set({ sourcePack: { ...state, saving: true, importReport: undefined } })
     try {
       const result = await rpc<SourcePackSaveResult>(
         'saveSourcePack',
@@ -461,9 +461,10 @@ export function createSourcePackActions(host: SourcePackActionHost) {
       )
       const current = get().sourcePack
       if (current === undefined) return
-      const notice = options.restoreSeed === true
+      // 成功回执文案原样搬运（D9）：四种保存事件都走 success 通知，不再写视图内 notice。
+      const successMessage = options.restoreSeed === true
         ? (result.restored > 0 ? `已恢复 ${result.restored} 条内置源` : '内置源已全部在清单里')
-        : options.notice
+        : options.successMessage
       const next = withSnapshot(current, result.sourcePack)
       set({
         sourcePack: {
@@ -474,18 +475,15 @@ export function createSourcePackActions(host: SourcePackActionHost) {
           ...(options.closeForm === true
             ? { formOpen: false, probe: undefined, draft: { url: '', title: '', category: '', note: '' } }
             : {}),
-          ...(notice === undefined ? {} : { notice }),
         },
       })
+      if (successMessage !== undefined) notify('success', successMessage)
     } catch (failure) {
       const current = get().sourcePack
       if (current === undefined) return
-      set({
-        sourcePack: {
-          ...current, saving: false,
-          error: failure instanceof Error ? failure.message : String(failure),
-        },
-      })
+      // 整份保存失败是动作失败：走 error 通知，本地清单原样保留（否则界面说删了、重启又回来）。
+      notify('error', failure instanceof Error ? failure.message : String(failure))
+      set({ sourcePack: { ...current, saving: false } })
     }
   }
 

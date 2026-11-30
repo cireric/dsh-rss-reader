@@ -80,9 +80,8 @@ function packState(patch = {}) {
     q: '',
     category: undefined,
     loading: false,
-    error: undefined,
+    loadError: undefined,
     warning: undefined,
-    notice: undefined,
     saving: false,
     selected: [],
     importing: false,
@@ -169,6 +168,14 @@ async function mountView(state, overrides = {}) {
     $$: (selector) => [...win.document.querySelectorAll(selector)],
   }
 }
+
+test('N10 视图级取数失败：loadError 走原红字容器常驻，不再渲染旧 notice 行', skip, async () => {
+  const view = await mountView(packState({ loadError: '清单读取失败' }))
+  assert.equal(view.$('[data-rss-pack-error]')?.textContent, '清单读取失败',
+    '取数失败必须留在视图内说明原因')
+  assert.equal(view.$('[data-rss-pack-error]')?.getAttribute('role'), 'alert')
+  assert.equal(view.$('[data-rss-pack-notice]'), null, '旧 notice 行必须删除（N10）')
+})
 
 test('每条一个 checkbox；空勾选时「导入所选（0/N）」禁用，勾选后点击回调带 URL', skip, async () => {
   const entries = [ENTRY('https://a.example/feed'), ENTRY('https://b.example/feed')]

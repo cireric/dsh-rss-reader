@@ -7,12 +7,13 @@
  */
 import { useEffect, useState } from 'react'
 import { ROUTE_PATH, type DiscoveryResult, type Endpoint, type ExploreRouteView, type FeedView, type FolderView, type ItemView, type OpmlImportResult, type RpcResult, type RsshubSettingsSnapshot, type SearchQuery, type SettingsSnapshot, type TagView, type DuplicateHintView, type TranslateInfo } from '../shared.js'
-import { DEFAULT_READING_PREFERENCES, DEFAULT_VIEW_PREFERENCES, sanitizeViewPreferences, validListScrollTop } from '../preferences.js'
+import { DEFAULT_READING_PREFERENCES, DEFAULT_VIEW_PREFERENCES, normalizeNoticeDurationMs, sanitizeViewPreferences, validListScrollTop } from '../preferences.js'
 import type { ReadingPreferences, ViewPreferences } from '../preferences.js'
 import { clampScrollTop } from '../list-scroll.js'
 import type { DisplayWindowRange } from '../display-window.js'
 import type { UnreadSplit } from '../unread.js'
 import { DEFAULT_TARGET_LANGUAGE, type TargetLanguage } from '../translate-copy.js'
+import { enqueueNotice, remainingMsOf, removeNotice, withNoticeDeadline, type Notice, type NoticeLevel } from './notices.js'
 import { RpcError } from './rpc-error.js'
 import type { TranslateConfirmRequest, TranslationEntry, TranslationMode } from './translate-state.js'
 
@@ -128,8 +129,12 @@ export interface ExploreState {
   matched: number | undefined
   loading: boolean
   loadingMore: boolean
-  /** 目录取数失败的一句话（原样展示，不伪装成空列表）。 */
-  error: string | undefined
+  /**
+   * 目录取数失败的一句话（原样展示，不伪装成空列表）。
+   *
+   * FR-03 05 起与全局 `loadError` 同一语义：常驻、不弹通知，只由同类取数成功清空。
+   */
+  loadError: string | undefined
   /** 续页游标：缺省 = 已到底。 */
   nextCursor: string | undefined
   /** 正在填参数的路由（undefined = 没选）。 */
@@ -171,7 +176,15 @@ export interface ReaderState {
   filter: Filter
   selectedId: string | undefined
   loading: boolean
-  error: string | undefined
+  /**
+   * 列表 / 搜索**取数失败**的一句话（FR-03 03 / ADR-0012）：页面内容来源失效时写在这里，
+   * 由主栏常驻红条就地说明「这页为什么空着 / 为什么还是旧内容」。
+   *
+   * 生命周期与动作失败通知刻意不同：不自动消失、不进通知队列，只在**同类取数成功**时清空。
+   * 纯动作成功本身不许清它（历史教训：旧 `error` 被「下一次成功动作」清掉的那条耦合，只在这里切断）；
+   * 动作尾巴上的重取会清 —— 那是真的重新取到了页面内容，旧红条已不再成立。
+   */
+  loadError: string | undefined
   /** 刚被「全部标记已读」的条目，供短时撤销 */
   /** 一键已读的撤销条。窗口到期由 armUndoExpiry 的定时器负责，所以这里不需要存时间戳。 */
   undo: { ids: string[] } | undefined
@@ -219,7 +232,7 @@ export interface ReaderState {
    * 与 `view === 'settings'` 分开：关掉页面再打开时沿用上一份，避免先闪一屏空值。
    */
   settings: SettingsSnapshot | undefined
-  /** 设置页取数失败的一句话（与全局 error 分开：设置页自己要能说明为什么空着）。 */
+  /** 设置页取数失败的一句话（与全局通知分开：设置页自己要能说明为什么空着）。 */
   settingsError: string | undefined
   /**
    * RSSHub 实例池快照（R15 01）：设置页的池子列表与探索入口的可见性共用这一份。
@@ -246,8 +259,15 @@ export interface ReaderState {
   discovery: DiscoveryResult | undefined
   /** 订阅管理里的忙碌标记（导入要逐源抓取，可能数秒） */
   feedsBusy: boolean
-  /** 一次性提示（如清理结果）：显示后由用户下一个动作清掉，不设定时器 */
-  notice: string | undefined
+  /**
+   * 统一通知队列（FR-03）：主栏顶部浮层的数据源，旧 → 新。
+   *
+   * 全局成功 / 信息 / 失败事件都走它；旧 `notice` 字段已删除，不再有第二套全局提示条。
+   * 放 state 而定时器不放 state：渲染需要队列，计时不需要触发重渲染。
+   */
+  notices: readonly Notice[]
+  /** 通知停留时长（毫秒，视图偏好）：来自 noticeDurationMs，只影响之后入队的通知。 */
+  noticeDurationMs: number
   /**
    * 正在飞的单源刷新（FR-02）：feedId → true，空对象 = 没有。
    *
@@ -256,13 +276,6 @@ export interface ReaderState {
    * 那一行的按钮既不显示「刷新中…」也不禁用，连点会重复发请求。
    */
   feedRefreshBusy: Readonly<Record<string, true>>
-  /**
-   * 最近一次单源刷新的结果行（FR-02 §3.6）：成功 / 仍失败 / 在途各一句。
-   *
-   * 独立于失败横幅：成功后目标源会从 `feeds` 里消失，结果行仍要留着让用户看见「已刷新」。
-   * 不写 `notice`（那是轮转轮的「本轮尝试 X/Y」口径）。
-   */
-  feedRefreshResult: { feedId: string; ok: boolean; message: string } | undefined
   /**
    * 单源刷新的按源冷却截止（epoch ms，FR-02 §3.8）。
    *
@@ -443,17 +456,22 @@ const browserDeps: ReaderStoreDeps = {
  *
  * | 域 | 拥有的 state | 动作 | 允许改别人的什么 |
  * |---|---|---|---|
- * | 列表 | `items` / `selectedId` / `nextCursor` / `loadingMore` / `filter` / `layout` / `markAllRange` / `displayWindow` / `accountWindow` / `undo`（账目 `unread` / `perFeedUnread` 由 account-mirror 的回包整体覆盖；`accountWindow` 标记这份账属于哪个档位）/ `feedRefreshBusy`（按源）/ `feedRefreshResult` / `feedRefreshNextAt`（FR-02 单源行内刷新） | load / refreshFeed / loadMore / visible / setFilter / setWindow / setLayout / activate / selectRelative / markRead / toggleStar / toggleKeepUnread / toggleRead / markAllRead / undoMarkAll / cleanup / stepArticle / openArticle / retryArticle / rememberListScrollTop / takeListScrollTop | 只**读** feeds / tags；改账目一律经 account-mirror（回包整体覆盖）。**跨域写入逐条登记在此**：① setFilter 同步 `navCursor`（光标跟着过滤走，2026-10-10 的既有规则）；② overview 整份落地（applyOverview 与 load 的搜索分支）把 feeds / folders / tags 按宿主快照原样写回；③ 选中项失效时 applyOverview / load 把 navSelection + navCursor 回落虚拟视图（与「源被退订」同一条规则）；④ 正文动作（openArticle / retryArticle / stepArticle）写 `view` / `article` —— 这两份是跨域呈现状态，不归任何一块私有；⑤ setFilter / setWindow 经 leaveTransientViews 写 `view` / `article`（切过滤 / 切档退出正文与设置页） |
+ * | 列表 | `items` / `selectedId` / `nextCursor` / `loadingMore` / `filter` / `layout` / `markAllRange` / `displayWindow` / `accountWindow` / `undo`（账目 `unread` / `perFeedUnread` 由 account-mirror 的回包整体覆盖；`accountWindow` 标记这份账属于哪个档位）/ `feedRefreshBusy`（按源）/ `feedRefreshNextAt`（FR-02 单源行内刷新） | load / refreshFeed / loadMore / visible / setFilter / setWindow / setLayout / activate / selectRelative / markRead / toggleStar / toggleKeepUnread / toggleRead / markAllRead / undoMarkAll / cleanup / stepArticle / openArticle / retryArticle / rememberListScrollTop / takeListScrollTop | 只**读** feeds / tags；改账目一律经 account-mirror（回包整体覆盖）。**跨域写入逐条登记在此**：① setFilter 同步 `navCursor`（光标跟着过滤走，2026-10-10 的既有规则）；② overview 整份落地（applyOverview 与 load 的搜索分支）把 feeds / folders / tags 按宿主快照原样写回；③ 选中项失效时 applyOverview / load 把 navSelection + navCursor 回落虚拟视图（与「源被退订」同一条规则）；④ 正文动作（openArticle / retryArticle / stepArticle）写 `view` / `article` —— 这两份是跨域呈现状态，不归任何一块私有；⑤ setFilter / setWindow 经 leaveTransientViews 写 `view` / `article`（切过滤 / 切档退出正文与设置页） |
  * | 搜索 | `search` / `searchRevision` / `searchRequest` / `searchPages` | submitSearch / loadSearch / resetSearchPage | 借列表的 items / selectedId / nextCursor / loading 展示；**不许**改 filter |
  * | 订阅 | `feeds` / `folders` / `discovery` / `feedsBusy` / `importReport` / `navSelection` / `navCursor` / `navVisible` / `foldedFolders` / `viewPreferences`（**deleteFolder 例外**：删掉当前所在文件夹时会把 `filter` 回落成 `all`，这条跨域写入登记在此） | addFeed / removeFeed / moveFeedOrder / importOpml / exportOpml / discover / createFolder / renameFolder / deleteFolder / moveFeedToFolder / selectNav / moveNavCursor / openNavCursor / toggleNav / toggleFolder / flushViewMemory | 改 navSelection 后必须走 persistView；**整份覆盖写必须带上当下的 selectedId**（否则一次普通导航就抹掉阅读位置）；选中 / j/k / 打开条目经 300ms 去抖写手记 lastItemId，面板卸载时 flush；退订只能经 `deleteSubscription`；selectNav 经列表域的 leaveTransientViews 写 `view` / `article`（切作用域退出正文与设置页） |
  * | 标签 | `tags` / 条目的 `tagIds` | createTag / renameTag / deleteTag / toggleItemTag | 乐观改 tagIds，失败回取当前页拉回真相（tagWrite 串行化 + tagEpoch 身份） |
 | 设置 | `settings` / `settingsError` / `settingsWarningDismissed` / `rsshubSettings` / `rsshubSettingsError` | loadSettings / loadRsshubSettings / openSettings / closeSettings / toggleSettings / dismissSettingsWarning | 只调 `settings` / `rsshubSettings` 两个端点取快照；**hideNamespace 例外**：同时剪掉订阅域的 `discovery.candidates`（R15 07，根上组合的动作）；`view: 'settings'` 是跨域呈现状态，与列表 / 订阅域同一条规则（左栏导航 / 切过滤 / 切档经列表域入口退出） |
-| 探索 | `explore`（目录页累计行 / q + category + namespace / loading / error / 表单草稿 / 回执 / 拼好的地址） | openExplore / closeExplore / setExploreQuery / hideExploreNamespace / loadMoreExplore / selectExploreRoute / setExploreDraftValue / buildExploreAddress / addExploreSubscription | 订阅只经 `addFeed`（订阅域入口），自己只写 `explore`；`view: 'explore'` 与设置页同一条跨域规则（左栏导航 / 切过滤 / 切档经列表域入口退出）；拼地址只调宿主端点，模板判据读 `explore-template.ts` |
-| 精选源 | `sourcePack`（清单 / 搜索词 / 分类 / 加源表单与校验结果 / 勾选 / 行内编辑草稿 / 导入结果 / saving / importing / 告警） | openSourcePack / closeSourcePack / loadSourcePack / setSourcePackQuery / setSourcePackCategory / toggleSourcePackSelection / importSelectedSourcePack / openSourcePackForm / closeSourcePackForm / setSourcePackDraft / probeSourcePackUrl / saveSourcePackDraft / removeSourcePackEntry / openSourcePackEditor / setSourcePackEditDraft / cancelSourcePackEdit / saveSourcePackEdit / restoreSourcePackSeed | 只调 `sourcePack` / `saveSourcePack` / `opmlImport` 三个端点；加源解析借 `discoverFeeds`（不新造校验引擎）；导入所选走现有 `opmlImport`（不新增导入端点、不跳过校验，30 条上限只在客户端拦）。删条目 / 改分类备注 / 导入**都不**新开写路径：只有 `saveSourcePack` 整份替换 —— 清单不是订阅是这一域的核心不变量。`view: 'sourcePack'` 与设置页同一条跨域规则 |
+| 探索 | `explore`（目录页累计行 / q + category + namespace / loading / loadError / 表单草稿 / 回执 / 拼好的地址） | openExplore / closeExplore / setExploreQuery / hideExploreNamespace / loadMoreExplore / selectExploreRoute / setExploreDraftValue / buildExploreAddress / addExploreSubscription | 订阅只经 `addFeed`（订阅域入口），自己只写 `explore`；`view: 'explore'` 与设置页同一条跨域规则（左栏导航 / 切过滤 / 切档经列表域入口退出）；拼地址只调宿主端点，模板判据读 `explore-template.ts` |
+| 精选源 | `sourcePack`（清单 / 搜索词 / 分类 / 加源表单与校验结果 / 勾选 / 行内编辑草稿 / 导入结果 / saving / importing / loadError / 告警） | openSourcePack / closeSourcePack / loadSourcePack / setSourcePackQuery / setSourcePackCategory / toggleSourcePackSelection / importSelectedSourcePack / openSourcePackForm / closeSourcePackForm / setSourcePackDraft / probeSourcePackUrl / saveSourcePackDraft / removeSourcePackEntry / openSourcePackEditor / setSourcePackEditDraft / cancelSourcePackEdit / saveSourcePackEdit / restoreSourcePackSeed | 只调 `sourcePack` / `saveSourcePack` / `opmlImport` 三个端点；加源解析借 `discoverFeeds`（不新造校验引擎）；导入所选走现有 `opmlImport`（不新增导入端点、不跳过校验，30 条上限只在客户端拦）。删条目 / 改分类备注 / 导入**都不**新开写路径：只有 `saveSourcePack` 整份替换 —— 清单不是订阅是这一域的核心不变量。`view: 'sourcePack'` 与设置页同一条跨域规则 |
+| 通知 | `notices` / `noticeDurationMs` | notify / dismissNotice / pauseNotice / resumeNotice / clearNotices / setNoticeDurationMs | 允许读 `now()`；定时器与暂停剩余毫秒放**模块内 Map**、不进 state。`noticeDurationMs` 与 showUnread / reading 同属视图记忆，改动经 persistView 整份落盘；队列只在入队时刻读当下时长，不回溯已在队列里的通知。`flushViewMemory` 调 `clearNotices()`（同一处 cleanup、职责分开） |
  *
  * `view` / `article` 是跨域呈现状态：列表的 openArticle / retryArticle / closeArticle 与 setFilter、
  * 搜索的 submitSearch、导航的 selectNav（经列表域入口）、toggleFeeds 与设置域的 open/closeSettings
  * 都会写 —— 它不属于任何一块的私有 state。
+ *
+ * `loadError`（FR-03 03）同样是列表 / 搜索共用的呈现状态：列表首屏、续页与搜索各写各的失败。
+ * **任何一次成功的 overview 落地都会清空它**——包括动作成功后顺手重取的那一次：那时页面内容
+ * 已经换成新的，旧红条就是假话。纯动作成功（createTag 等，不发取数）不碰它（ADR-0012 的两级划分）。
  *
  * 列表滚动位置（R2-02）的 `lastListScrollTop` / `restoredListScrollTop` / `listScrollTouched` 是列表域的
  * **模块内**值：刻意不进 state、不触发渲染；`rememberListScrollTop` 与选中共享同一个 300ms 去抖写手，
@@ -468,8 +486,9 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
   const deps: ReaderStoreDeps = { ...browserDeps, ...overrides }
   let state: ReaderState = {
     items: [], feeds: [], folders: [], tags: [], unread: 0, unreadSplit: undefined, filter: 'all',
-    selectedId: undefined, loading: true, error: undefined, undo: undefined,
-    view: 'list', layout: 'list', markAllRange: 'all', displayWindow: 'all', accountWindow: 'all', showUnread: DEFAULT_VIEW_PREFERENCES.showUnread, onlyRunnable: DEFAULT_VIEW_PREFERENCES.onlyRunnable, settings: undefined, settingsError: undefined, rsshubSettings: undefined, rsshubSettingsError: undefined, settingsWarningDismissed: false, explore: undefined, sourcePack: undefined, article: undefined, translations: new Map(), translationMode: 'original', translationInfo: undefined, translateConfirm: undefined, translateTarget: DEFAULT_TARGET_LANGUAGE, translatePending: undefined, notice: undefined, feedRefreshBusy: {}, feedRefreshResult: undefined, feedRefreshNextAt: {},
+    selectedId: undefined, loading: true, loadError: undefined, undo: undefined,
+    view: 'list', layout: 'list', markAllRange: 'all', displayWindow: 'all', accountWindow: 'all', showUnread: DEFAULT_VIEW_PREFERENCES.showUnread, onlyRunnable: DEFAULT_VIEW_PREFERENCES.onlyRunnable, settings: undefined, settingsError: undefined, rsshubSettings: undefined, rsshubSettingsError: undefined, settingsWarningDismissed: false, explore: undefined, sourcePack: undefined, article: undefined, translations: new Map(), translationMode: 'original', translationInfo: undefined, translateConfirm: undefined, translateTarget: DEFAULT_TARGET_LANGUAGE, translatePending: undefined,
+    notices: [], noticeDurationMs: DEFAULT_VIEW_PREFERENCES.noticeDurationMs, feedRefreshBusy: {}, feedRefreshNextAt: {},
     importReport: undefined, discovery: undefined, feedsBusy: false,
     navSelection: { kind: 'virtual' }, perFeedUnread: {}, navVisible: true,
     reading: DEFAULT_READING_PREFERENCES, duplicates: {},
@@ -494,6 +513,129 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
   }
 
   const get = (): ReaderState => state
+  /**
+   * FR-03 01 通知的模块内状态：定时器、暂停剩余毫秒、暂停深度。
+   *
+   * **刻意不进 ReaderState**：计时不参与渲染，进 state 只会让每条通知多一次无意义的重渲染；
+   * 而 `deps.setTimeout/clearTimeout/now` 是既有接缝，测试能用假时钟精确推进，不靠真等 10 秒。
+   * 三个 Map 都以通知 id 为键 —— id 由纯函数 `enqueueNotice` 分配，合并时保持不变，
+   * 所以「刷新计时」只需清掉同一个 id 的旧定时器再武装一次。
+   */
+  let noticeNextId = 1
+  const noticeTimers = new Map<number, unknown>()
+  const noticeRemaining = new Map<number, number>()
+  /**
+   * 暂停深度：pointerenter 与 focusin 可能同时压住同一条通知。
+   * 如果只记布尔，鼠标移开时会把仍在键盘聚焦中的那条提前恢复计时 —— 读者刚把焦点放上去，
+   * 通知却按剩余时间消失。深度让「两个来源都离开」才真正恢复。
+   */
+  const noticePauseDepth = new Map<number, number>()
+
+  const cancelNoticeTimer = (id: number): void => {
+    const timer = noticeTimers.get(id)
+    if (timer === undefined) return
+    deps.clearTimeout(timer)
+    noticeTimers.delete(id)
+  }
+
+  const armNoticeTimer = (id: number, ms: number): void => {
+    cancelNoticeTimer(id)
+    noticeTimers.set(id, deps.setTimeout(() => {
+      // 到点只移除这一条：列表里可能同时有别的通知，关闭一条不该连带别的。
+      noticeTimers.delete(id)
+      noticeRemaining.delete(id)
+      noticePauseDepth.delete(id)
+      const next = removeNotice(state.notices, id)
+      if (next !== state.notices) set({ notices: next })
+    }, ms))
+  }
+
+  /**
+   * 入队一条通知（FR-03 01 / spec §3.4）。
+   *
+   * 计时从**入队时刻**起算，时长取当下的 noticeDurationMs：已在队列里的通知不会被新时长
+   * 回溯改写（否则读者刚改完设置，眼前那几条会突然提前消失）。
+   */
+  const notify = (level: NoticeLevel, message: string): void => {
+    const now = deps.now()
+    const duration = state.noticeDurationMs
+    const outcome = enqueueNotice(state.notices, noticeNextId, level, message, now, duration)
+    noticeNextId = outcome.nextId
+    const mergedId = outcome.mergedId
+    if (mergedId !== undefined) {
+      // 合并 = 同一条换新计时：旧定时器与暂停剩余都作废，随后统一按新时长武装。
+      cancelNoticeTimer(mergedId)
+      noticeRemaining.delete(mergedId)
+      // 合并时若这条正被悬停/聚焦，**不能**把暂停深度清掉：用户没有离开，计时不该偷偷跑起来。
+      // 新计时从入队时刻整段起算，所以暂停剩余按新时长记满，恢复时才不会「没有剩余可排」。
+      if ((noticePauseDepth.get(mergedId) ?? 0) > 0) noticeRemaining.set(mergedId, duration)
+    }
+    for (const droppedId of outcome.droppedIds) {
+      // 上限丢队首时，被丢那条的定时器必须一起死掉；否则 10 秒后它还会来「移除自己」一次。
+      cancelNoticeTimer(droppedId)
+      noticeRemaining.delete(droppedId)
+      noticePauseDepth.delete(droppedId)
+    }
+    set({ notices: outcome.notices })
+    // 暂停中的合并只更新队列（新文案/新计时起点），恢复由最后一次 resumeNotice 负责。
+    if (mergedId !== undefined && (noticePauseDepth.get(mergedId) ?? 0) > 0) return
+    const newest = outcome.notices[outcome.notices.length - 1]
+    armNoticeTimer(newest.id, duration)
+  }
+
+  /** 关闭通知：只移除这一条（旧无参 `dismissNotice()` 随 `state.notice` 一起删除）。 */
+  const dismissNotice = (id: number): void => {
+    cancelNoticeTimer(id)
+    noticeRemaining.delete(id)
+    noticePauseDepth.delete(id)
+    const next = removeNotice(state.notices, id)
+    if (next !== state.notices) set({ notices: next })
+  }
+
+  /**
+   * 暂停一条通知：保存剩余毫秒、清定时器。重复暂停只加深计数，不重算剩余时间 ——
+   * 第二次暂停若按当前 deadline 重算，会把已经过去的毫秒数悄悄丢掉。
+   */
+  const pauseNotice = (id: number): void => {
+    const notice = state.notices.find((entry) => entry.id === id)
+    if (notice === undefined) return
+    const depth = noticePauseDepth.get(id) ?? 0
+    noticePauseDepth.set(id, depth + 1)
+    if (depth > 0) return
+    cancelNoticeTimer(id)
+    noticeRemaining.set(id, remainingMsOf(notice, deps.now()))
+  }
+
+  /**
+   * 恢复一条通知：最后一个暂停源离开时，按剩余毫秒重排到期时刻并武装定时器。
+   * 不重新起算整段时长 —— 暂停前已经过去的毫秒数是读者实际看到的时间。
+   */
+  const resumeNotice = (id: number): void => {
+    const depth = noticePauseDepth.get(id) ?? 0
+    if (depth === 0) return
+    if (depth > 1) {
+      noticePauseDepth.set(id, depth - 1)
+      return
+    }
+    noticePauseDepth.delete(id)
+    const remaining = noticeRemaining.get(id)
+    if (remaining === undefined) return
+    noticeRemaining.delete(id)
+    if (!state.notices.some((notice) => notice.id === id)) return
+    const deadline = deps.now() + remaining
+    set({ notices: withNoticeDeadline(state.notices, id, deadline) })
+    armNoticeTimer(id, remaining)
+  }
+
+  /** 面板卸载：清空队列与全部定时器（与 flushViewMemory 同处，职责分开）。 */
+  const clearNotices = (): void => {
+    for (const timer of noticeTimers.values()) deps.clearTimeout(timer)
+    noticeTimers.clear()
+    noticeRemaining.clear()
+    noticePauseDepth.clear()
+    if (state.notices.length > 0) set({ notices: [] })
+  }
+
   let listVersion = 0
   /**
    * 拉一次跨源重复提示（M5 03）。
@@ -593,6 +735,7 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
       showUnread: state.showUnread,
       onlyRunnable: state.onlyRunnable,
       translateTarget: state.translateTarget,
+      noticeDurationMs: state.noticeDurationMs,
       reading: state.reading,
     }
     if (state.selectedId !== undefined) preferences.lastItemId = state.selectedId
@@ -605,10 +748,10 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
     const preferences = viewPreferencesNow()
     viewWriteChain = viewWriteChain
       .then(() => deps.rpc('saveViewPreferences', { preferences }))
-      // 写盘失败要有可见后果（AGENTS.md 禁空 catch）：进 error 让面板说出来。
+      // 写盘失败要有可见后果（AGENTS.md 禁空 catch）：走统一错误通知说出来（FR-03 04）。
       // 界面状态不回滚 —— 它与「能不能记住」是两件事，把左栏再翻回去只会让用户更困惑。
       .then(() => {}, (failure: unknown) => {
-        set({ error: failure instanceof Error ? failure.message : String(failure) })
+        notify('error', failure instanceof Error ? failure.message : String(failure))
       })
   }
 
@@ -638,6 +781,7 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
       showUnread: prefs.showUnread,
       onlyRunnable: prefs.onlyRunnable,
       translateTarget: prefs.translateTarget,
+      noticeDurationMs: prefs.noticeDurationMs,
       reading: prefs.reading,
       navCursor: prefs.navSelection.kind === 'feed'
         ? { kind: 'feed', feedId: prefs.navSelection.feedId }
@@ -677,6 +821,18 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
     // 这一次马上要落的整份写已经包含当下的选中项，定时器再补一枪就是重复写。
     cancelPendingViewWrite()
     writeView()
+  }
+
+  /**
+   * 改通知停留时长（FR-03 01 / D6）：归一化后立即生效并走既有视图偏好写盘路径。
+   *
+   * 归一化判据与读侧共用 `normalizeNoticeDurationMs`（preferences.ts）—— 设置页在客户端
+   * 已经挡过一次越界，但 store 是公开动作，任何调用方都不该能写进 0 或 10 分钟。
+   * 只影响之后入队的通知；已在队列里的按入队时的时长走完（见 notify 的注释）。
+   */
+  const setNoticeDurationMs = (ms: number): void => {
+    set({ noticeDurationMs: normalizeNoticeDurationMs(ms) })
+    persistView()
   }
 
   /**
@@ -769,11 +925,13 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
       writeView()
     }
     // 面板卸载 = 本次会话结束：冷却倒计时不该在卸载后继续空转（§3.8 的「不留定时器」），
-    // 结果行与本地冷却时刻也随面板关闭一起丢掉（§3.6 / §3.8：重开是新的会话）。
+    // 本地冷却时刻随面板关闭一起丢掉（重开是新的会话）。刷新结果自 FR-03 05 起是通知，
+    // 由下面的 clearNotices() 一并清掉，不再有常驻结果行。
     clearFeedRefreshCountdown()
-    if (state.feedRefreshResult !== undefined || Object.keys(state.feedRefreshNextAt).length > 0) {
-      set({ feedRefreshResult: undefined, feedRefreshNextAt: {} })
-    }
+    if (Object.keys(state.feedRefreshNextAt).length > 0) set({ feedRefreshNextAt: {} })
+    // 通知是**面板会话**的一部分：卸载后重开必须是干净的一屏，也不许留下 10 秒后才来改
+    // 已卸载面板 state 的定时器。与上面的写盘 / 冷却复位同一个 cleanup，但职责分开。
+    clearNotices()
     viewRestored = false
     viewTouched = false
     listScrollTouched = false
@@ -825,7 +983,9 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
   // 标签域（四个动作 + 写盘队列 + 失败代数）已搬进 src/client/tag-actions.ts ——
   // 按边界表，它们只碰 tags 与条目的 tagIds，共享 get / set / rpc 三样。
   const tagActions = createTagActions({
-    get, set, rpc: deps.rpc, log: deps.log, persistView, reload: () => listActions.load('overview'),
+    get, set, rpc: deps.rpc, log: deps.log, persistView,
+    // 动作尾巴上的重取与用户发起的取数同一个落点：成功落地即清 loadError（见 applyOverview）。
+    reload: () => listActions.load('overview'), notify,
   })
 
   // 搜索域工厂放在最后：与标签域同形（const，不是 let | undefined），调用点不必写 ?. ——
@@ -849,17 +1009,20 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
     currentListVersion: () => listVersion,
     viewMemory: { restored: () => viewRestored, read: readViewPreferences, apply: applyRestoredView },
     refreshDuplicateHints,
+    notify,
   })
 
   // OPML 域放在最后（const，与搜索/标签同形）。
   const opmlActions = createOpmlActions({
-    set, rpc: deps.rpc, saveFile: deps.saveFile, reload: () => listActions.load('overview'),
+    set, rpc: deps.rpc, saveFile: deps.saveFile,
+    reload: () => listActions.load('overview'), notify,
   })
 
   const folderActions = createFolderActions({
     get, set, rpc: deps.rpc, applyFolders,
     reload: () => listActions.load('overview'),
     persistView,
+    notify,
   })
 
   const navActions = createNavActions({
@@ -869,16 +1032,16 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
   })
 
   const feedActions = createFeedActions({
-    get, set, rpc: deps.rpc, reload: () => listActions.load('overview'), persistView,
+    get, set, rpc: deps.rpc, reload: () => listActions.load('overview'), persistView, notify,
   })
 
   // 设置域（R11 01）：只读快照 + 视图开关。写路径是 02 票的 saveSettings。
-  const settingsActions = createSettingsActions({ get, set, rpc: deps.rpc, log: deps.log })
+  const settingsActions = createSettingsActions({ get, set, rpc: deps.rpc, log: deps.log, notify })
 
   // 翻译域（R7 01）：只写 translations；正文块本身归 article，动作只读不写。
   // R7 06：首次外发确认标记复用设置域的保存串行链（走 saveSettings 的 patch，不新开端点）。
   const translateActions = createTranslateActions({
-    get, set, rpc: deps.rpc, log: deps.log, persistView,
+    get, set, rpc: deps.rpc, log: deps.log, persistView, notify,
     saveNoticeAck: async () => (await settingsActions.saveSetting('translateNoticeAck', true)).ok,
   })
 
@@ -895,7 +1058,7 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
 
   // 探索域（R8b 04）：订阅只经 feedActions.addFeed（唯一入口），探索自己不碰 feeds 真相。
   const sourcePackActions = createSourcePackActions({
-    get, set, rpc: deps.rpc, now: deps.now,
+    get, set, rpc: deps.rpc, now: deps.now, notify,
     // 导入所选走宿主 opmlImport 写完订阅后，订阅列表必须重取（与 opml-actions.importOpml 一致）。
     reload: () => listActions.load('overview'),
   })
@@ -909,7 +1072,7 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
     const result = await settingsActions.hideRsshubNamespace(namespace)
     if (!result.ok) {
       // 两个入口（探索行 / 候选行）共用这一条失败通道：写盘失败必须可见，不能静默。
-      set({ error: '隐藏站点失败：' + result.message })
+      notify('error', '隐藏站点失败：' + result.message)
       return result
     }
     feedActions.dropDiscoveryNamespace(namespace)
@@ -918,9 +1081,9 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
 
   const exploreActions = createExploreActions({
     get, set, rpc: deps.rpc, addFeed: feedActions.addFeed,
-    persistView,
+    persistView, notify,
     saveRsshubHideNsfw: settingsActions.saveRsshubHideNsfw,
-    // 探索行也必须走**根上的组合动作**：只有它把写盘失败画成 `state.error`（`settingsActions.
+    // 探索行也必须走**根上的组合动作**：只有它把写盘失败发成错误通知（`settingsActions.
     // hideRsshubNamespace` 自己只记一行日志）。这里曾经传的是裸动作，于是探索页隐藏站点失败时
     // 界面一片安静 —— 用户以为「点了没反应」，与「失败必须可见」相反（2026-11-28 评审 F2）。
     // 组合动作顺带剪候选清单，对探索入口无害：隐藏了就该从候选里消失，语义一致。
@@ -937,7 +1100,7 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
      * 测试冻结时钟时会出现「状态说还剩 5s、界面按真实时间算成负数」的两套表。
      */
     now: (): number => deps.now(),
-    refreshCount, setReading,
+    refreshCount, setReading, setNoticeDurationMs,
     /** 面板卸载时落一次待写的阅读位置与列表滚动位置（没有待写值时不写）。 */
     flushViewMemory,
     /** 列表滚动位置（R2-02）：只改模块内的值 + 300ms 去抖写，不触发渲染。 */
@@ -946,7 +1109,7 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
     takeListScrollTop,
     ...navActions, ...opmlActions, ...feedActions,
     hideNamespace,
-    dismissNotice: (): void => { set({ notice: undefined }) },
+    notify, dismissNotice, pauseNotice, resumeNotice, clearNotices,
     ...listActions,
     ...folderActions,
     ...tagActions,

@@ -32,6 +32,7 @@ import {
 import { addBatchUsage, EMPTY_TRANSLATE_USAGE, translateUsageDeltaOf, type TranslateUsageDelta } from '../translate-usage.js'
 import { appliedEntryOf, batchFailureReasonOf, requestItemsOf, usageDeltaOfFailure } from './translate-entry.js'
 import { hasTranslations, nextTranslationMode, type TranslationEntry, type TranslationMode } from './translate-state.js'
+import type { NoticeLevel } from './notices.js'
 import type { ReaderState, ReaderStoreDeps } from './store.js'
 
 /** 连续多少批失败就整篇停止（spec §4.7 / D15）：三批。 */
@@ -65,6 +66,8 @@ export interface TranslateActionHost {
    * 返回 false = 写盘失败。失败**不阻断**本次翻译（用户已经当面确认），但下次仍要再问。
    */
   saveNoticeAck: () => Promise<boolean>
+  /** 统一通知队列（FR-03 02）：文章太长的拒绝提示走 info，不再写 `state.notice`。 */
+  notify: (level: NoticeLevel, message: string) => void
 }
 
 /** 一场翻译的身份：token 用来判代，其余字段用来判「当前打开的还是不是这一篇」。 */
@@ -77,7 +80,7 @@ interface TranslateSession {
 }
 
 export function createTranslateActions(host: TranslateActionHost) {
-  const { get, set, rpc, log, persistView, saveNoticeAck } = host
+  const { get, set, rpc, log, persistView, saveNoticeAck, notify } = host
 
   /** 场次代号：每次开始 / 停止都自增。 */
   let generation = 0
@@ -592,7 +595,7 @@ export function createTranslateActions(host: TranslateActionHost) {
     const plan = knownPlan ?? articleTranslatePlanOf(article.blocks)
     // D3：整篇上限用「大于」，恰好 30000 必须放行；拒绝时连一条请求都不发。
     if (plan.tooLong) {
-      set({ notice: TRANSLATE_LIMIT_TEXT.articleTooLong(plan.chars, TRANSLATE_ARTICLE_MAX_CHARS) })
+      notify('info', TRANSLATE_LIMIT_TEXT.articleTooLong(plan.chars, TRANSLATE_ARTICLE_MAX_CHARS))
       return
     }
     // 没有可翻块、也没有超长块可标：按钮本该禁用，这里再从动作层挡一次空跑。
@@ -653,7 +656,7 @@ export function createTranslateActions(host: TranslateActionHost) {
     if (state.translationInfo?.available !== true) return
     const plan = articleTranslatePlanOf(article.blocks)
     if (plan.tooLong) {
-      set({ notice: TRANSLATE_LIMIT_TEXT.articleTooLong(plan.chars, TRANSLATE_ARTICLE_MAX_CHARS) })
+      notify('info', TRANSLATE_LIMIT_TEXT.articleTooLong(plan.chars, TRANSLATE_ARTICLE_MAX_CHARS))
       return
     }
     if (plan.totalBlocks === 0 && plan.overlongBlocks.length === 0) return

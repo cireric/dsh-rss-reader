@@ -214,13 +214,10 @@ export function SourcePackView(props: SourcePackViewProps): ReactNode {
       {state.warning !== undefined && (
         <div className="dsh-rss-settings-warning" role="status" data-rss-pack-warning="">{state.warning}</div>
       )}
-      {state.error !== undefined && (
-        <div className="dsh-rss-settings-error" role="alert" data-rss-pack-error="">{state.error}</div>
+      {state.loadError !== undefined && (
+        <div className="dsh-rss-settings-error" role="alert" data-rss-pack-error="">{state.loadError}</div>
       )}
-      {state.notice !== undefined && (
-        <div className="dsh-rss-pack-notice" role="status" data-rss-pack-notice="">{state.notice}</div>
-      )}
-      {/* 超限时提前说清楚：按钮本身仍可点，动作层会拦下并发出一条明确的错误（不发请求）。 */}
+      {/* 超限时提前说清楚：按钮本身仍可点，动作层会拦下并发出一条 error 通知（不发请求）。 */}
       {state.selected.length > SOURCE_PACK_IMPORT_LIMIT && (
         <div className="dsh-rss-settings-warning" role="status" data-rss-pack-import-limit="">
           一次最多导入 {SOURCE_PACK_IMPORT_LIMIT} 条（当前勾选 {state.selected.length} 条），请分批导入。

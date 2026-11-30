@@ -2,7 +2,7 @@
  * 订阅源动作（阶段 4b 票据 05 的第四切片，收口）。
  *
  * discover / addFeed / removeFeed / clearDiscovery / moveFeedOrder 五个动作。写入的是 discovery / feedsBusy /
- * importReport / notice / error —— **不直接写 feeds**（订阅的真相在宿主，写完靠 host.reload 重取）。
+ * importReport / 通知队列 —— **不直接写 feeds**（订阅的真相在宿主，写完靠 host.reload 重取）。
  *
  * R3-03 增加 moveFeedOrder：排序同样是宿主的真相，客户端只发「整份目标顺序」，
  * 成功后 reload 取回宿主快照——**不做乐观重排**（否则宿主拒绝时会留下屏幕新、文件旧的形态）。
@@ -10,6 +10,7 @@
  */
 import type { BackfillReport, DiscoveryResult, OpmlImportResult, ProbeResult } from '../shared.js'
 import { rsshubNamespaceOf } from '../rsshub-source.js'
+import type { NoticeLevel } from './notices.js'
 import type { ReaderStoreDeps, ReaderState } from './store.js'
 
 export interface FeedActionHost {
@@ -19,13 +20,15 @@ export interface FeedActionHost {
   reload: () => Promise<void>
   /** 退订掉当前选中的源之后要把回落后的导航记下来（否则重开面板又回到一个已不存在的源）。 */
   persistView: () => void
+  /** 统一通知队列（FR-03 02）：成功/信息事件不再写 `state.notice`。 */
+  notify: (level: NoticeLevel, message: string) => void
 }
 
 /**
  * 回溯动作的结果（R9 03）：成功带宿主报告，失败带**给行内表单就地显示**的原因。
  *
- * 为什么不直接抛异常：失败原因既要进全局 `state.error`（本文件既有的 catch 纪律），又要画在
- * 那一行的结果区；抛出去会把「谁来写 error」拆成两条路径。返回可读原因让两个落点一次写清。
+ * 为什么不直接抛异常：失败原因要画在那一行的结果区（D11：已有行内错误位时只留行内），
+ * 抛出去会让调用方看不出「这是回溯自身的失败」。返回可读原因由组件就地展示。
  */
 export type BackfillActionResult = { report: BackfillReport } | { error: string }
 
@@ -42,7 +45,7 @@ export type AddFeedActionResult =
   | { readonly ok: false; readonly message: string }
 
 export function createFeedActions(host: FeedActionHost) {
-  const { get, set, rpc, reload, persistView } = host
+  const { get, set, rpc, reload, persistView, notify } = host
   /**
    * 排序在途标记：**刻意不进 state**。
    *
@@ -74,22 +77,23 @@ export function createFeedActions(host: FeedActionHost) {
       await rpc<{ feedOrder: string[] }>('reorderFeeds', { ids })
       await reload()
     } catch (failure) {
-      set({ error: failure instanceof Error ? failure.message : String(failure) })
+      notify('error', failure instanceof Error ? failure.message : String(failure))
     } finally {
       reorderInFlight = false
     }
   }
   /**
    * 只发现、不订阅：拿到候选清单后等用户挑（宿主侧零写入，见 endpoints.ts 的 discoverFeeds）。
-   * 失败只写 error —— 候选列表保持上一次的样子会让人以为「刚才那次没发生」，所以先清空再请求。
+   * 失败发错误通知 —— 候选列表保持上一次的样子会让人以为「刚才那次没发生」，所以先清空再请求。
    */
   const discover = async (url: string): Promise<void> => {
-    set({ feedsBusy: true, discovery: undefined, importReport: undefined, error: undefined })
+    set({ feedsBusy: true, discovery: undefined, importReport: undefined })
     try {
       const result = await rpc<DiscoveryResult>('discoverFeeds', { url })
       set({ feedsBusy: false, discovery: result })
     } catch (failure) {
-      set({ feedsBusy: false, error: failure instanceof Error ? failure.message : String(failure) })
+      set({ feedsBusy: false })
+      notify('error', failure instanceof Error ? failure.message : String(failure))
     }
   }
 
@@ -129,7 +133,8 @@ export function createFeedActions(host: FeedActionHost) {
       return { ok: true, added: report.added, existed: report.existed }
     } catch (failure) {
       const message = failure instanceof Error ? failure.message : String(failure)
-      set({ feedsBusy: false, error: message })
+      set({ feedsBusy: false })
+      notify('error', message)
       return { ok: false, message }
     }
   }
@@ -153,10 +158,10 @@ export function createFeedActions(host: FeedActionHost) {
         // 选中项不是它、但键盘光标停在它上面：光标同样不许指着一个已不存在的源。
         set({ navCursor: { kind: 'filter', filter: get().filter } })
       }
-      set({ notice: '已退订（连带删除 ' + result.items + ' 条条目）' })
+      notify('success', '已退订（连带删除 ' + result.items + ' 条条目）')
       await reload()
     } catch (failure) {
-      set({ error: failure instanceof Error ? failure.message : String(failure) })
+      notify('error', failure instanceof Error ? failure.message : String(failure))
     }
   }
 
@@ -165,7 +170,7 @@ export function createFeedActions(host: FeedActionHost) {
    *
    * 刻意不借 `feedsBusy`：那面旗子的文案是「正在逐源抓取校验…」，会把整页按钮一起灰掉；
    * 而试读是行内动作，用户应当能「试读一条、再决定要不要添加」。
-   * 失败原因由组件就地展示（返回值），不写全局 error —— 一行候选的失败不该盖住整页。
+   * 失败原因由组件就地展示（返回值），不发全局通知 —— 一行候选的失败不该盖住整页。
    */
   const probe = async (urls: string[]): Promise<ProbeResult[]> => {
     return await rpc<ProbeResult[]>('probeFeeds', { urls })
@@ -192,7 +197,6 @@ export function createFeedActions(host: FeedActionHost) {
       return { report }
     } catch (failure) {
       const reason = failure instanceof Error ? failure.message : String(failure)
-      set({ error: reason })
       return { error: reason }
     }
   }

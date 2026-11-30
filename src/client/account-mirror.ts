@@ -81,7 +81,7 @@ export interface AccountMirrorDeps {
    * `window` = 发请求那一刻的档位；与当前档位不一致时 applyAccount 会整份丢弃。
    */
   applyAccount: (account: UnreadAccount, window: DisplayWindowRange) => void
-  /** 错误可见（AGENTS.md 禁空 catch）：store 侧 `set({ error })`，由面板说出来。 */
+  /** 错误可见（AGENTS.md 禁空 catch）：store 侧转成 error 通知，由统一浮层说出来。 */
   fail: (failure: unknown) => void
 }
 
@@ -111,7 +111,7 @@ export function createAccountMirror(deps: AccountMirrorDeps): { run(action: Mirr
         deps.applyAccount(reply, request.window)
         return reply
       } catch (failure) {
-        // 失败 = 动作没发生（2026-10-16 拍板）：先回滚，错误再进 error 条 ——
+        // 失败 = 动作没发生（2026-10-16 拍板）：先回滚，错误再发通知 ——
         // 顺序不能反，面板渲染 error 不依赖回滚，但「报错的同时界面还是乐观态」自相矛盾。
         action.rollback()
         deps.fail(failure)

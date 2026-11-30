@@ -81,7 +81,7 @@ function probeResultLabel(result: ProbeResult): string {
  *  - 输入框里的 Enter/Esc 自己处理并 stopPropagation：全局快捷键挂在 document 上，不能截走输入。
  */
 export function FeedsView({
-  feeds, folders, busy, report, notice, discovery,
+  feeds, folders, busy, report, discovery,
   onImport, onExport, onAdd, onRemove, onDiscover, onClearDiscovery, onProbe, onHideNamespace,
   onCreateFolder, onRenameFolder, onDeleteFolder, onMoveFeed, onMoveOrder,
   onBackfill,
@@ -92,7 +92,6 @@ export function FeedsView({
   folders: FolderView[]
   busy: boolean
   report: OpmlImportResult | undefined
-  notice: string | undefined
   /** 发现结果（undefined = 没在挑选）。只展示候选，落库要等用户点「添加」走 onAdd。 */
   discovery: DiscoveryResult | undefined
   onImport: (text: string) => void
@@ -243,7 +242,7 @@ export function FeedsView({
 
   /**
    * 试读输入框里的地址（R15 10）。返回的单条结果就地显示；通道错误也变成同一行的可读原因，
-   * 不写全局 error（一次试读失败不该把整页打成错误）。
+   * 不发全局通知（一次试读失败不该把整页打成错误）。
    */
   const probeInput = async (): Promise<void> => {
     const url = draft.trim()
@@ -636,7 +635,6 @@ export function FeedsView({
 
       {busy && <div style={{ opacity: 0.75, marginBottom: 8 }}>正在逐源抓取校验…（并发受限，源多时需要一会儿）</div>}
       {fileError !== undefined && <div style={{ color: '#c0392b', marginBottom: 8 }}>{fileError}</div>}
-      {notice !== undefined && <div style={{ opacity: 0.85, marginBottom: 8 }}>{notice}</div>}
 
       {report !== undefined && (
         <div style={{ marginBottom: 14, padding: '10px 12px', background: 'color-mix(in srgb, currentColor 6%, transparent)', borderRadius: 6 }}>

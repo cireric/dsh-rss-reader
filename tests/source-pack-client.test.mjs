@@ -24,20 +24,26 @@ async function waitFor(check, label) {
   throw new Error('等待超时：' + label)
 }
 
-function makeStore() {
+function makeStore(options = {}) {
   const calls = []
-  const snapshot = { entries: SEED, seed: { collectedAt: '2026-10-10', count: 79 } }
+  const snapshot = { entries: options.entries ?? SEED, seed: { collectedAt: '2026-10-10', count: 79 } }
+  // 取数失败 / 保存失败按用例注入；可变是为了验证「同类取数下一次成功清空 loadError」。
+  let sourcePackError = options.sourcePackError
   // URL 是浏览器必有的全局（isHttpUrl 用它判协议）；沙箱缺了会把合法地址误判成非法。
   const { exports } = loadClientModule({ AbortController, setTimeout, clearTimeout, URL })
   const store = exports.createReaderStore({
     rpc: async (endpoint, payload) => {
       calls.push([endpoint, payload])
-      if (endpoint === 'sourcePack') return { sourcePack: snapshot }
+      if (endpoint === 'sourcePack') {
+        if (sourcePackError !== undefined) throw new Error(sourcePackError)
+        return { sourcePack: snapshot }
+      }
       if (endpoint === 'saveSourcePack') {
+        if (options.saveError !== undefined) throw new Error(options.saveError)
         return {
           sourcePack: { entries: payload.entries, seed: snapshot.seed },
           dropped: 0,
-          restored: 0,
+          restored: options.restored ?? 0,
         }
       }
       if (endpoint === 'discoverFeeds') {
@@ -54,7 +60,10 @@ function makeStore() {
       return { changed: 1, unread: 0 }
     },
   })
-  return { store, calls, snapshot }
+  return {
+    store, calls, snapshot,
+    setSourcePackError: (message) => { sourcePackError = message },
+  }
 }
 
 test('打开精选源：取回清单与种子元信息；搜索 / 分类是视图状态，删除走 saveSourcePack', async () => {
@@ -76,6 +85,9 @@ test('打开精选源：取回清单与种子元信息；搜索 / 分类是视�
   const save = calls.findLast(([endpoint]) => endpoint === 'saveSourcePack')
   assert.deepEqual(save[1].entries.map((entry) => entry.url), [SEED[1].url], '删除只改清单，不发 removeFeed')
   assert.equal(store.get().sourcePack.entries.length, 1)
+
+  assert.equal(store.get().notices.at(-1)?.level, 'success', '删除成功走 success 通知')
+  assert.equal(store.get().notices.at(-1)?.message, '已删除', '文案原样搬运（D9）')
 
   store.closeSourcePack()
   assert.equal(store.get().view, 'list')
@@ -101,7 +113,9 @@ test('加源：先抓一次解析；失败仍可「仍然保存」，条目带�
   assert.equal(added.url, 'https://bad.example/feed')
   assert.match(added.note ?? '', /未验证：HTTP 404/, '未验证原因必须留在清单里')
   assert.equal(store.get().sourcePack.formOpen, false, '保存成功后收起表单')
-  assert.equal(store.get().sourcePack.notice, '已添加 ✓')
+  assert.equal(store.get().notices.at(-1)?.level, 'success', '源包保存成功走 success 通知（N10）')
+  assert.equal(store.get().notices.at(-1)?.message, '已添加 ✓', '文案原样搬运（D9）')
+  assert.equal('notice' in store.get().sourcePack, false, 'SourcePackState.notice 已删除')
 
   // 成功路径：标题从解析结果预填，格式（wire 形状没有独立字段）与「已验证」一起写进 note。
   store.openSourcePackForm()
@@ -142,7 +156,8 @@ test('编辑：改分类与备注走 saveSourcePack 整份替换，只动被编�
   const after = store.get().sourcePack
   assert.equal(after.saving, false)
   assert.equal(after.editing, undefined, '保存成功后退出编辑态')
-  assert.equal(after.notice, '已保存 ✓')
+  assert.equal(store.get().notices.at(-1)?.level, 'success')
+  assert.equal(store.get().notices.at(-1)?.message, '已保存 ✓', '文案原样搬运（D9）')
 
   // 清空 = 用户主动去掉这两个字段：键不落盘（不是空串）。
   store.openSourcePackEditor(SEED[0].url)
@@ -151,6 +166,47 @@ test('编辑：改分类与备注走 saveSourcePack 整份替换，只动被编�
   const cleared = calls.filter(([endpoint]) => endpoint === 'saveSourcePack').at(-1)[1].entries[0]
   assert.equal('category' in cleared, false, '清空分类 ⇒ 键不出现')
   assert.equal('note' in cleared, false, '清空备注 ⇒ 键不出现')
+})
+
+test('N10 源包清单取数失败：loadError 常驻、不弹通知；同类取数成功清空', async () => {
+  const h = makeStore({ sourcePackError: '清单读取失败' })
+  h.store.openSourcePack()
+  await waitFor(() => h.store.get().sourcePack?.loading === false, '失败回包')
+
+  assert.match(h.store.get().sourcePack.loadError ?? '', /清单读取失败/, '取数失败写常驻 loadError')
+  assert.equal('error' in h.store.get().sourcePack, false, 'SourcePackState.error 已删除')
+  assert.equal(h.store.get().notices.length, 0, '取数失败不弹通知（ADR-0012 两级划分）')
+  assert.equal(h.store.get().sourcePack.entries.length, 0, '失败不伪装成空清单以外的状态')
+
+  h.setSourcePackError(undefined)
+  await h.store.loadSourcePack()
+  assert.equal(h.store.get().sourcePack.loadError, undefined, '同类取数成功清空 loadError')
+  assert.equal(h.store.get().sourcePack.entries.length, SEED.length)
+})
+
+test('N10 源包整份保存失败：error 通知原样带原因，本地清单不变、不写 loadError', async () => {
+  const h = makeStore({ saveError: '磁盘满了' })
+  h.store.openSourcePack()
+  await waitFor(() => h.store.get().sourcePack?.loading === false, 'sourcePack 回包')
+
+  await h.store.removeSourcePackEntry(SEED[0].url)
+  const notice = h.store.get().notices.at(-1)
+  assert.equal(notice?.level, 'error', '保存失败是动作失败，走 error 通知')
+  assert.match(notice?.message ?? '', /磁盘满了/, '宿主原因原样展示（跨 realm 的 Error 前缀不计）')
+  assert.equal(h.store.get().sourcePack.loadError, undefined, '动作失败不是取数失败')
+  assert.deepEqual(h.store.get().sourcePack.entries.map((entry) => entry.url), SEED.map((entry) => entry.url),
+    '保存失败不许改本地清单（否则界面说删了、重启又回来）')
+})
+
+test('N10 恢复内置源：成功回执走 success 通知，文案沿用原 notice', async () => {
+  const h = makeStore({ restored: 3 })
+  h.store.openSourcePack()
+  await waitFor(() => h.store.get().sourcePack?.loading === false, 'sourcePack 回包')
+
+  await h.store.restoreSourcePackSeed()
+  const notice = h.store.get().notices.at(-1)
+  assert.equal(notice?.level, 'success')
+  assert.equal(notice?.message, '已恢复 3 条内置源', '文案原样搬运（D9）')
 })
 
 // ── 评审 F3（2026-11-28）：校验结论必须绑定到**它验证过的那个地址** ───────────────
