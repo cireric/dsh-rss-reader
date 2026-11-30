@@ -1,6 +1,8 @@
 import { DatabaseSync } from 'node:sqlite'
 import { parentPort, workerData } from 'node:worker_threads'
 import { type ItemView, type SearchPage, type SearchQuery } from './shared.js'
+import type { ItemRecord } from './domain.js'
+import { itemViewOf } from './item-view.js'
 import { decodeCursor, encodeCursor, recencyOf } from './cursor.js'
 // 表格的行列摊平：与 articleCharsOf / SQL 侧字符统计共用一份实现（article-text.ts 零 node 依赖，
 // 在 worker 线程里 import 安全）
@@ -118,35 +120,48 @@ function search({ query, feeds, limit, flag }: Job): SearchPage {
     LEFT JOIN texts t ON t.item_id = i.id
     WHERE ${where.join(' AND ')} AND CASE WHEN rss_search_active() THEN (${match}) ELSE 0 END
     ORDER BY i.recency DESC, i.id ASC LIMIT :limit`).all(params)
-  const items: ItemView[] = []
+  // 先只解出「记录 + 源标题」，等标签批量取回来再做投影：投影只接收最终的 tagIds。
+  const decoded: Array<{ id: string; record: ItemRecord; feedTitle: string }> = []
   for (const row of rows.slice(0, limit)) {
     const { id, feed_id, title, link, published_at, fetched_at, read_at, starred, kept_unread, summary, author } = row
     if (typeof id !== 'string' || typeof feed_id !== 'string' || typeof title !== 'string'
       || typeof link !== 'string' || typeof fetched_at !== 'string') throw new Error('搜索条目格式无效')
     const feedTitle = titles.get(feed_id)
     if (feedTitle === undefined) throw new Error('搜索条目所属源无效')
-    items.push({ id, feedId: feed_id, feedTitle, title, link, fetchedAt: fetched_at,
-      // 第二条读路径必须与 toItemRecord 同源：外部改库留下的 '' / 纯空白也落成 undefined。
-      author: normalizeAuthor(typeof author === 'string' ? author : undefined),
-      publishedAt: typeof published_at === 'string' ? published_at : undefined,
-      readAt: typeof read_at === 'string' ? read_at : undefined,
-      summary: typeof summary === 'string' ? summary : undefined,
-      starred: starred === 1, keptUnread: kept_unread === 1 || undefined })
+    decoded.push({
+      id,
+      feedTitle,
+      record: {
+        feedId: feed_id,
+        title,
+        link,
+        fetchedAt: fetched_at,
+        starred: starred === 1,
+        // 第二条读路径必须与 toItemRecord 同源：外部改库留下的 '' / 纯空白也落成 undefined。
+        author: normalizeAuthor(typeof author === 'string' ? author : undefined),
+        publishedAt: typeof published_at === 'string' ? published_at : undefined,
+        readAt: typeof read_at === 'string' ? read_at : undefined,
+        summary: typeof summary === 'string' ? summary : undefined,
+        keptUnread: kept_unread === 1 || undefined,
+      },
+    })
   }
   // 列表行的标签编辑需要每行当前 tag id；一页一次批量查询，不在渲染路径逐条查。
-  if (items.length > 0) {
-    const tagMap = new Map<string, string[]>()
+  const tagMap = new Map<string, string[]>()
+  if (decoded.length > 0) {
     const tagRows = db.prepare(
       'SELECT item_id, tag_id FROM item_tags WHERE item_id IN (SELECT value FROM json_each(?)) ORDER BY item_id, tag_id',
-    ).all(JSON.stringify(items.map((entry) => entry.id)))
+    ).all(JSON.stringify(decoded.map((entry) => entry.id)))
     for (const row of tagRows) {
       if (typeof row.item_id !== 'string' || typeof row.tag_id !== 'string') throw new Error('标签关联格式无效')
       const list = tagMap.get(row.item_id) ?? []
       list.push(row.tag_id)
       tagMap.set(row.item_id, list)
     }
-    for (const item of items) item.tagIds = tagMap.get(item.id) ?? []
   }
+  // 字段表只有 src/item-view.ts 一份：overview 路径也调它，加展示字段不会再漏掉一边。
+  const items: ItemView[] = decoded.map(({ id, record, feedTitle }) =>
+    itemViewOf({ id, record, feedTitle, tagIds: tagMap.get(id) ?? [] }))
   if (rows.length > limit) {
     const last = items[items.length - 1]
     return { items, nextCursor: encodeCursor({ recency: recencyOf(last), id: last.id }) }

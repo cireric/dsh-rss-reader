@@ -2938,14 +2938,21 @@ export const MUTATIONS = [
     from: 'author !== void 0 && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {',
     to: 'selectedFeed === void 0 && author !== void 0 && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {' },
 
-  // R12 评审补的**第 17 条**（spec 的 16 条之外）：`endpoints.ts` 的 `author: item.author` 是
-  // **唯一**的生产 ItemView 投影，原先删掉它没有任何用例会红。判据是 overview-author.test.mjs
-  // 的「ItemView 的 author 原样带出」：投影丢了，回包里的作者就变 undefined。
-  { id: 'endpoint-overview 丢作者', file: 'lib/endpoints.js',
-    judges: ['overview-author.test.mjs'],
-    judgeTests: ['R12 overview：ItemView 的 author 原样带出（唯一生产投影）'],
-    from: '        author: item.author,\n',
+  // R12 评审补的**第 17 条**（spec 的 16 条之外）：author 投影原先删掉没有任何用例会红。
+  // 2026-11-30 字段表收进 src/item-view.ts（候选 2）：投影丢了，overview 与搜索会一起丢，
+  // 纯投影用例与 overview-author 两边都会翻红。锚点跟着编译产物搬到 lib/item-view.js。
+  { id: 'item-view 丢作者', file: 'lib/item-view.js',
+    judges: ['item-view.test.mjs', 'overview-author.test.mjs'],
+    judgeTests: ['itemViewOf：逐字段投影，可选字段缺席时保持 undefined，空标签回 []', 'R12 overview：ItemView 的 author 原样带出（共享投影）'],
+    from: '        author: record.author,\n',
     to: '        author: void 0,\n' },
+  // keptUnread 是「保持未读」的唯一读侧出口：投影漏掉它，列表与搜索都会把它当普通未读，
+  // 批量标已读就会误伤。纯投影用例逐字段比对，丢键即翻红。
+  { id: 'item-view 丢 keptUnread', file: 'lib/item-view.js',
+    judges: ['item-view.test.mjs'],
+    judgeTests: ['itemViewOf：逐字段投影，可选字段缺席时保持 undefined，空标签回 []'],
+    from: '        keptUnread: record.keptUnread,\n',
+    to: '        keptUnread: void 0,\n' },
 
   // ── R12 票据 05：按作者搜索（2026-11-22）──────────────────────────────────
   // 作者谓词恒假：只有作者名命中的条目从结果里消失，与既有三路的并集缺行（验收 14 翻红）。

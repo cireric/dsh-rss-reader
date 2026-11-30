@@ -74,6 +74,7 @@ import { decodeFencedCursor, encodeFencedCursor, queryFenceKey } from './cursor-
 import type { Cursor } from './cursor.js'
 import type { DisplayWindowBounds } from './display-window.js'
 import { buildItemPage, decodePageCursor, type PageScope } from './item-page.js'
+import { itemViewOf } from './item-view.js'
 import {
   invalidateTranslateInfoCache,
   probeTranslateInfo,
@@ -394,19 +395,11 @@ const buildOverview = (
   }
   // 每页一次批量取标签 id（不能逐行 N+1）；ItemView 的 tagIds 是列表行标签与编辑器的数据源。
   const tagIdsByItem = target.tagIdsForItems(page.rows.map(([itemId]) => itemId))
-  const items: ItemView[] = page.rows.map(([itemId, item]) => ({
+  // 字段表只有 src/item-view.ts 一份：搜索路径也调它，加展示字段不会再漏掉一边。
+  const items: ItemView[] = page.rows.map(([itemId, item]) => itemViewOf({
     id: itemId,
-    feedId: item.feedId,
+    record: item,
     feedTitle: feedTitleOf(item.feedId),
-    title: item.title,
-    author: item.author,
-    link: item.link,
-    publishedAt: item.publishedAt,
-    fetchedAt: item.fetchedAt,
-    readAt: item.readAt,
-    starred: item.starred,
-    keptUnread: item.keptUnread,
-    summary: item.summary,
     tagIds: tagIdsByItem[itemId] ?? [],
   }))
 
