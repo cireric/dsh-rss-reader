@@ -17,6 +17,7 @@ import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
+import { captureLongTimers } from './helpers/timer-capture.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const BUNDLE = join(ROOT, 'lib', 'client.js')
@@ -77,7 +78,8 @@ const TUNABLE_DEFAULTS = {
 const liveCleanups = []
 
 /** 等 predicate 为真；固定 sleep 是在赌机器速度。 */
-async function waitFor(predicate, { timeout = 2000, interval = 5, label = '条件' } = {}) {
+// 600ms：正常路径 5–10ms，取 2000 的一半再留 60 倍余量（2026-11-30 P1，与 scroll-dom 同一条理由）。
+async function waitFor(predicate, { timeout = 600, interval = 5, label = '条件' } = {}) {
   const deadline = Date.now() + timeout
   for (;;) {
     if (await predicate()) return
@@ -246,7 +248,7 @@ async function mount({ settings, saveSettings, testRsshub, rsshubPool, saveRsshu
     channel.port1.onmessage = () => { channel.port1.close(); channel.port2.close(); resolve() }
     channel.port2.postMessage(0)
   })
-  const settle = async ({ timeout = 2000 } = {}) => {
+  const settle = async ({ timeout = 600 } = {}) => {
     const deadline = Date.now() + timeout
     let quiet = 0
     while (Date.now() < deadline) {
@@ -269,7 +271,9 @@ async function mount({ settings, saveSettings, testRsshub, rsshubPool, saveRsshu
     throw new Error('未预期的外部依赖：' + specifier)
   }
   const exportsObj = captured.factory(requireFn)
-  const store = exportsObj.createReaderStore()
+  // 通知的 10s 自动消失窗口只捕获不排程（见 tests/helpers/timer-capture.mjs）。
+  const longTimers = captureLongTimers()
+  const store = exportsObj.createReaderStore({ setTimeout: longTimers.setTimeout, clearTimeout: longTimers.clearTimeout })
   const reactRoot = createRoot(win.document.getElementById('root'))
   reactRoot.render(React.createElement(exportsObj.createReader(store)))
   await waitFor(() => win.document.getElementById('root').childNodes.length > 0, { label: 'Reader 首次上屏' })

@@ -11,11 +11,14 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { loadClientModule } from './helpers/client-channel.mjs'
+import { captureLongTimers } from './helpers/timer-capture.mjs'
 
 /** 一个最小可用的客户端 store：只桩本用例会走到的四个端点。 */
 function makeStore({ saveFails }) {
   const calls = []
-  const { exports } = loadClientModule({ AbortController, setTimeout, clearTimeout, URL })
+  // 通知的 10s 自动消失窗口只捕获不排程（见 tests/helpers/timer-capture.mjs）。
+  const longTimers = captureLongTimers()
+  const { exports } = loadClientModule({ AbortController, setTimeout: longTimers.setTimeout, clearTimeout: longTimers.clearTimeout, URL })
   const settings = { instances: ['https://hub.test'], hiddenNamespaces: [], hideNsfw: true }
   const store = exports.createReaderStore({
     rpc: async (endpoint, payload) => {

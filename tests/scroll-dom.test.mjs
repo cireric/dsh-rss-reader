@@ -20,6 +20,8 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
 import { READER_KEY_HELP } from '../lib/keys.js'
+import { captureLongTimers } from './helpers/timer-capture.mjs'
+import { NOTICE_DURATION_DEFAULT_MS } from '../lib/preferences.js'
 import { DEFAULT_READING_PREFERENCES } from '../lib/preferences.js'
 import { scopeMarkIdsOf } from './helpers/mark-scope.mjs'
 import { deriveFeedOrder, reorderFeedOrder } from '../lib/feed-order.js'
@@ -82,7 +84,11 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
  * 这里的判据是**业务可见状态**（view === 'article'、正文容器在 DOM 里、请求真的发出去了），
  * 状态一到就往下走，超时才失败（失败信息带 label，能直接看出在等什么）。
  */
-async function waitFor(predicate, { timeout = 1000, interval = 5, label = '条件' } = {}) {
+// 300ms 是**判据套件**的等待上限：正常路径 resolve 只需 5–10ms（30–60 倍余量），
+// 而变异把界面改坏时，每个失败用例都要把上限走满 —— 这正是广谱变异 70s/条的来源
+// （2026-11-30 P1 实测：900→300 让 4 条整文件级变异 276s→115s，全量 gate −21%）。
+// 首次上屏单独保留 2000ms（冷启动 + 首帧是真的慢，不是「等待尾巴」）。
+async function waitFor(predicate, { timeout = 300, interval = 5, label = '条件' } = {}) {
   const deadline = Date.now() + timeout
   for (;;) {
     if (await predicate()) return
@@ -497,10 +503,15 @@ async function mountReader({ items = [], feeds, folders, tags = [], article, hol
   // 变成同步事实，而不是靠真等 300ms 赌机器速度（与 nav-persistence 的 fakeTimers 同形）。
   // 同一次面板会话可以复用既有 store 再挂载（R2 重开用例要验证「同一个 store 的第二次挂载」）；
   // 不传时与既有形态逐字一致。
+  // 通知的 10 秒自动消失窗口只捕获不排程（见 tests/helpers/timer-capture.mjs 的说明）：
+  // 没有用例等它真跑完，而真排程会让每条 judge 进程白等 10 秒。
+  const longTimers = captureLongTimers()
   const store = existingStore ?? exportsObj.createReaderStore({
     // 显示窗边界依赖「现在」：用例把本地日冻住，切档请求体才能断言到确定的 ISO 瞬间。
     ...(now === undefined ? {} : { now }),
-    ...(timers === undefined ? {} : { setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout }),
+    ...(timers === undefined
+      ? { setTimeout: longTimers.setTimeout, clearTimeout: longTimers.clearTimeout }
+      : { setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout }),
   })
   const rootRef = createRoot(win.document.getElementById('root'))
   rootRef.render(React.createElement(exportsObj.createReader(store)))
@@ -608,7 +619,7 @@ async function mountReader({ items = [], feeds, folders, tags = [], article, hol
     rootRef.unmount()
     await settle()
   }
-  return { store, win, endpoints, requests, server: { feeds: serverFeeds, folders: serverFolders }, box, byLabel, arm, observeContent, userScroll, press, exports: exportsObj, prefs, badgeText: () => badgeHost === null ? undefined : badgeHost.textContent, unmount, release: () => { if (releaseArticle !== undefined) releaseArticle() }, releaseOverview: () => { if (releaseOverview !== undefined) releaseOverview() }, scrollTop: (el) => (geometry.get(el) ?? (() => el.scrollTop))(), cleanup, settle, waitFor }
+  return { store, win, endpoints, requests, server: { feeds: serverFeeds, folders: serverFolders }, box, byLabel, arm, observeContent, userScroll, press, exports: exportsObj, prefs, badgeText: () => badgeHost === null ? undefined : badgeHost.textContent, unmount, release: () => { if (releaseArticle !== undefined) releaseArticle() }, releaseOverview: () => { if (releaseOverview !== undefined) releaseOverview() }, scrollTop: (el) => (geometry.get(el) ?? (() => el.scrollTop))(), cleanup, settle, waitFor, longTimers }
 }
 
 /** 一条最小可用条目。 */
@@ -651,7 +662,7 @@ test('详情页空格翻页：容器必须在 DOM 里、且按键真的改了它
 
   // 进详情页（走真实按键路径，不走 store 直调 —— 要覆盖「按 V 之后」这个真实时序）
   h.press('V', true)
-  await h.waitFor(() => h.store.get().view === 'article', { timeout: 900, label: '进入正文页' })
+  await h.waitFor(() => h.store.get().view === 'article', { timeout: 300, label: '进入正文页' })
   await h.settle()
   assert.equal(h.store.get().view, 'article', 'V 应当进入详情页')
 
@@ -667,7 +678,7 @@ test('详情页 n/p 按「正文一行」滚动，而不是回落到列表行高
   await h.store.load('overview')
   await h.settle()
   h.press('V', true)
-  await h.waitFor(() => h.store.get().view === 'article', { timeout: 900, label: '进入正文页' })
+  await h.waitFor(() => h.store.get().view === 'article', { timeout: 300, label: '进入正文页' })
   await h.settle()
 
   const article = h.arm(h.box('article'))
@@ -689,7 +700,7 @@ test('详情页 d / shift+d 翻半页（整屏的一半，且夹得住边界）'
   await h.store.load('overview')
   await h.settle()
   h.press('V', true)
-  await h.waitFor(() => h.store.get().view === 'article', { timeout: 900, label: '进入正文页' })
+  await h.waitFor(() => h.store.get().view === 'article', { timeout: 300, label: '进入正文页' })
   await h.settle()
 
   const article = h.arm(h.box('article'))
@@ -722,7 +733,7 @@ test('切换文章后阅读位置归零（DOM 节点被复用，scrollTop 不会
   await h.store.load('overview')
   await h.settle()
   h.press('V', true)
-  await h.waitFor(() => h.store.get().view === 'article', { timeout: 900, label: '进入正文页' })
+  await h.waitFor(() => h.store.get().view === 'article', { timeout: 300, label: '进入正文页' })
   await h.settle()
 
   const article = h.arm(h.box('article'))
@@ -900,7 +911,7 @@ test('订阅管理页：导入 / 加源在途时排序按钮全部置灰（不�
   await h.settle()
   const doc = h.win.document
   const pending = h.store.addFeed('https://new.example/feed')
-  await h.waitFor(() => h.store.get().feedsBusy === true, { timeout: 900, label: '加源在途' })
+  await h.waitFor(() => h.store.get().feedsBusy === true, { timeout: 300, label: '加源在途' })
   await h.settle({ allowPending: true })
 
   for (const id of ['a', 'b']) {
@@ -1024,7 +1035,7 @@ test('右下角箭头按钮：上方回顶部、下方去底部（作用在真�
   await h.store.load('overview')
   await h.settle()
   h.press('V', true)
-  await h.waitFor(() => h.store.get().view === 'article', { timeout: 900, label: '进入正文页' })
+  await h.waitFor(() => h.store.get().view === 'article', { timeout: 300, label: '进入正文页' })
   await h.settle()
 
   const article = h.arm(h.box('article'), { scrollHeight: 3000, clientHeight: 300 })
@@ -1061,7 +1072,7 @@ test('点「↓去底部」后内容长高（懒加载图片进场）：必须�
   await h.store.load('overview')
   await h.settle()
   h.press('V', true)
-  await h.waitFor(() => h.store.get().view === 'article', { timeout: 900, label: '进入正文页' })
+  await h.waitFor(() => h.store.get().view === 'article', { timeout: 300, label: '进入正文页' })
   await h.settle()
 
   // 装上可控几何 + 可控观察器：内容「长高」由测试显式触发，不依赖真实图片加载
@@ -1088,7 +1099,7 @@ test('用户自己滚走后就解除「贴底」：不该把读者硬拽回去',
   await h.store.load('overview')
   await h.settle()
   h.press('V', true)
-  await h.waitFor(() => h.store.get().view === 'article', { timeout: 900, label: '进入正文页' })
+  await h.waitFor(() => h.store.get().view === 'article', { timeout: 300, label: '进入正文页' })
   await h.settle()
 
   const article = h.box('article')
@@ -1134,7 +1145,7 @@ test('正文页阅读偏好：时长标「估算」、字号/栏宽落到正文�
   await h.store.load('overview')
   await h.settle()
   h.press('V', true)
-  await h.waitFor(() => h.store.get().view === 'article', { timeout: 900, label: '进入正文页' })
+  await h.waitFor(() => h.store.get().view === 'article', { timeout: 300, label: '进入正文页' })
   await h.settle()
 
   const badge = h.win.document.querySelector('[data-rss-reading-minutes]')
@@ -1182,11 +1193,11 @@ test('阅读进度：切走再回来接着读、滚动不写盘、离开时落�
   await h.store.load('overview')
   await h.settle()
   h.press('V', true)
-  await h.waitFor(() => h.store.get().view === 'article', { timeout: 900, label: '进入正文页' })
+  await h.waitFor(() => h.store.get().view === 'article', { timeout: 300, label: '进入正文页' })
 
   // 容器必须**在正文到达之前**装上几何：恢复发生在「内容真的画出来」那一刻
   // React 的重渲染是异步的：view 已切过去但 DOM 还没提交时 box 仍是 null（既有用例都在这里 sleep）
-  await h.waitFor(() => h.box('article') !== null, { timeout: 900, label: '正文容器出现' })
+  await h.waitFor(() => h.box('article') !== null, { timeout: 300, label: '正文容器出现' })
   const box = h.arm(h.box('article'), { scrollHeight: 3000, clientHeight: 300 })
   h.release()
   await h.settle()
@@ -1392,8 +1403,8 @@ test('正文视图下点另一个源：回到列表、旧文章不再显示，�
   assert.deepEqual(rows(), ['a'], '前置条件：源一的列表只有 a')
 
   h.press('V', true)
-  await h.waitFor(() => h.store.get().view === 'article', { timeout: 900, label: '进入正文页' })
-  await h.waitFor(() => h.box('article') !== null, { timeout: 900, label: '正文容器出现' })
+  await h.waitFor(() => h.store.get().view === 'article', { timeout: 300, label: '进入正文页' })
+  await h.waitFor(() => h.box('article') !== null, { timeout: 300, label: '正文容器出现' })
   assert.equal(h.store.get().article?.itemId, 'a', '前置条件：正在看 a 的正文')
 
   const marksBefore = h.requests.filter((entry) => entry.endpoint === 'markRead').length
@@ -1432,7 +1443,7 @@ test('正文视图下再点同一个源（取消选中）：同样回到列表',
   clickFeed1()
   await h.settle()
   h.press('V', true)
-  await h.waitFor(() => h.store.get().view === 'article', { timeout: 900, label: '进入正文页' })
+  await h.waitFor(() => h.store.get().view === 'article', { timeout: 300, label: '进入正文页' })
   assert.equal(h.store.get().article?.itemId, 'a', '前置条件：正在看源一的 a')
 
   // 同一个源再点一次 = 取消选中（既有裁决）；这条分支同样属于「切作用域」，也必须退出正文。
@@ -1470,8 +1481,8 @@ test('正文视图下点文件夹 / 标签：同样回到列表、清空旧文�
     .dispatchEvent(new h.win.MouseEvent('click', { bubbles: true }))
 
   h.press('V', true)
-  await h.waitFor(() => h.store.get().view === 'article', { timeout: 900, label: '进入正文页' })
-  await h.waitFor(() => h.box('article') !== null, { timeout: 900, label: '正文容器出现' })
+  await h.waitFor(() => h.store.get().view === 'article', { timeout: 300, label: '进入正文页' })
+  await h.waitFor(() => h.box('article') !== null, { timeout: 300, label: '正文容器出现' })
 
   openFolder()
   await h.settle()
@@ -1482,8 +1493,8 @@ test('正文视图下点文件夹 / 标签：同样回到列表、清空旧文�
 
   // 文件夹内的第一条已被 relocate 选中；再开一次正文，再从正文切到标签。
   h.press('V', true)
-  await h.waitFor(() => h.store.get().view === 'article', { timeout: 900, label: '再次进入正文页' })
-  await h.waitFor(() => h.box('article') !== null, { timeout: 900, label: '正文容器再次出现' })
+  await h.waitFor(() => h.store.get().view === 'article', { timeout: 300, label: '再次进入正文页' })
+  await h.waitFor(() => h.box('article') !== null, { timeout: 300, label: '正文容器再次出现' })
 
   navRow('tag:t1').dispatchEvent(new h.win.MouseEvent('click', { bubbles: true }))
   await h.settle()
@@ -1509,8 +1520,8 @@ test('正文视图下切「未读 / 星标」过滤：回到列表', skip, async
   const clickFilter = (key) => navRow('filter:' + key).dispatchEvent(new h.win.MouseEvent('click', { bubbles: true }))
 
   h.press('V', true)
-  await h.waitFor(() => h.store.get().view === 'article', { timeout: 900, label: '进入正文页' })
-  await h.waitFor(() => h.box('article') !== null, { timeout: 900, label: '正文容器出现' })
+  await h.waitFor(() => h.store.get().view === 'article', { timeout: 300, label: '进入正文页' })
+  await h.waitFor(() => h.box('article') !== null, { timeout: 300, label: '正文容器出现' })
 
   clickFilter('unread')
   await h.settle()
@@ -1521,8 +1532,8 @@ test('正文视图下切「未读 / 星标」过滤：回到列表', skip, async
 
   // a 打开即已读，未读范围里剩下 c；再开 c 的正文，然后切「星标」。
   h.press('V', true)
-  await h.waitFor(() => h.store.get().view === 'article', { timeout: 900, label: '再次进入正文页' })
-  await h.waitFor(() => h.box('article') !== null, { timeout: 900, label: '正文容器再次出现' })
+  await h.waitFor(() => h.store.get().view === 'article', { timeout: 300, label: '再次进入正文页' })
+  await h.waitFor(() => h.box('article') !== null, { timeout: 300, label: '正文容器再次出现' })
   assert.equal(h.store.get().article?.itemId, 'c', '前置条件：正在看未读的 c')
 
   clickFilter('starred')
@@ -1729,7 +1740,7 @@ test('u 键折叠/展开左栏：走真实按键路径，且正文页不接管�
 
   // 正文页里 u 不改「背后那个看不见的左栏」（与 o 键同一裁决，见 keys 帮助行旁的注释）
   h.press('V', true)
-  await h.waitFor(() => h.store.get().view === 'article', { timeout: 900, label: '进入正文页' })
+  await h.waitFor(() => h.store.get().view === 'article', { timeout: 300, label: '进入正文页' })
   await h.settle()
   assert.equal(h.store.get().view, 'article', '前置条件：已进正文页')
   assert.equal(h.press('u'), false, '正文页的 u 不该被接管（左栏属于背后的东西）')
@@ -1999,7 +2010,7 @@ test('Esc 关浮窗且不穿透：正文页里只收浮窗，不把文章一起�
   await h.store.load('overview')
   await h.settle()
   h.press('V', true)
-  await h.waitFor(() => h.store.get().view === 'article', { timeout: 900, label: '进入正文页' })
+  await h.waitFor(() => h.store.get().view === 'article', { timeout: 300, label: '进入正文页' })
   await h.settle()
   assert.equal(h.store.get().view, 'article', '前置条件：已进正文页')
 
@@ -2300,6 +2311,19 @@ test('C4-b 迁入：未绑定的键不动任何状态（不误触发）', skip, 
   assert.equal(JSON.stringify(h.store.get()), snapshot, '未绑定的键不该改任何状态')
 })
 
+test('通知的默认 10 秒自动消失窗口被武装（夹具捕获不排程，不拿墙钟当判据）', skip, async () => {
+  // 夹具把 ≥NOTICE_DURATION_DEFAULT_MS 的定时器改成「捕获不排程」（tests/helpers/timer-capture.mjs）——
+  // 省掉每条 judge 进程 10 秒空转，但「窗口到底有没有被武装、多长」必须显式钉住，否则判据交给夹具实现细节。
+  const h = await mountReader({ items: [item({ id: "a" })] })
+  await h.store.load('overview')
+  await h.settle()
+  const before = h.longTimers.captured.filter((entry) => entry.ms === NOTICE_DURATION_DEFAULT_MS).length
+  const noticesBefore = h.store.get().notices.length
+  h.store.notify('info', '测试通知')
+  const after = h.longTimers.captured.filter((entry) => entry.ms === NOTICE_DURATION_DEFAULT_MS).length
+  assert.equal(after, before + 1, 'notify 必须武装且只武装一个默认时长的消失窗口')
+  assert.equal(h.store.get().notices.length, noticesBefore + 1, '通知必须进队列（不合并、不丢失）')
+})
 test('C4-b 判定：行高量不到（offsetHeight=0）时按列表兜底 48 滚，而不是按 0 滚（量错对象的「有值但不正确」是实测事故）', skip, async () => {
   // 判据的现场：measureRowHeight 读 [data-rss-row] 的 offsetHeight，判定是
   // Number.isFinite(height) && height > 0 —— 取反掉「0 行高」后必须落 LIST_ROW_STEP_FALLBACK(48)，
@@ -2638,7 +2662,7 @@ test('标签浏览与编辑：左栏行、空标签、列表/正文共用标签�
 
   // 正文视图复用同一个标签栏：打开 a1 后仍可编辑，且选区仍是 a1。
   h.press('V', true)
-  await h.waitFor(() => h.store.get().view === 'article', { timeout: 900, label: '进入正文页' })
+  await h.waitFor(() => h.store.get().view === 'article', { timeout: 300, label: '进入正文页' })
   await h.settle()
   assert.equal(h.store.get().view, 'article')
   assert.ok(doc.querySelector('[data-rss-tag-editor]'), '正文视图有同一标签栏')
@@ -3190,7 +3214,7 @@ test('正文失败回退：订阅源摘要够门槛时显示来源标注、原�
   await h.store.load('overview')
   await h.settle()
   h.press('V', true)
-  await h.waitFor(() => h.store.get().view === 'article', { timeout: 900, label: '进入正文页' })
+  await h.waitFor(() => h.store.get().view === 'article', { timeout: 300, label: '进入正文页' })
   await h.settle()
 
   // 回退不改变读态：打开的 a 标已读，b 保持未读（loadArticle / activate 的既有行为一字未动）。
@@ -3234,7 +3258,7 @@ test('正文失败回退：订阅源摘要够门槛时显示来源标注、原�
   await h.settle()
   assert.equal(saves().length, 0, '离开回退页（Esc 回列表）后不得发 saveReadingProgress')
   h.press('V', true)
-  await h.waitFor(() => articleCalls().length === 2, { timeout: 900, label: '第二次打开重新请求正文' })
+  await h.waitFor(() => articleCalls().length === 2, { timeout: 300, label: '第二次打开重新请求正文' })
   await h.settle()
   assert.equal(articleCalls().length, 2, '返回列表再打开同一条必须重新抓取')
 })
@@ -3247,7 +3271,7 @@ test('正文失败回退：摘要不到门槛时保持原错误块，不显示�
   await h.store.load('overview')
   await h.settle()
   h.press('V', true)
-  await h.waitFor(() => h.store.get().view === 'article', { timeout: 900, label: '进入正文页' })
+  await h.waitFor(() => h.store.get().view === 'article', { timeout: 300, label: '进入正文页' })
   await h.settle()
 
   const alert = h.win.document.querySelector('[role="alert"]')
@@ -3275,7 +3299,7 @@ test('正文失败回退：summary 缺失时保持原错误块，不出现回退
   await h.store.load('overview')
   await h.settle()
   h.press('V', true)
-  await h.waitFor(() => h.store.get().view === 'article', { timeout: 900, label: '进入正文页' })
+  await h.waitFor(() => h.store.get().view === 'article', { timeout: 300, label: '进入正文页' })
   await h.settle()
 
   const alert = h.win.document.querySelector('[role="alert"]')
@@ -3292,7 +3316,7 @@ test('正文失败回退：summary 为空串时保持原错误块，不出现回
   await h.store.load('overview')
   await h.settle()
   h.press('V', true)
-  await h.waitFor(() => h.store.get().view === 'article', { timeout: 900, label: '进入正文页' })
+  await h.waitFor(() => h.store.get().view === 'article', { timeout: 300, label: '进入正文页' })
   await h.settle()
 
   const alert = h.win.document.querySelector('[role="alert"]')
@@ -3317,7 +3341,7 @@ test('正文失败回退：重试请求的是正文页那一篇（article.itemId
   await h.store.load('overview')
   await h.settle()
   h.press('V', true)
-  await h.waitFor(() => h.store.get().view === 'article', { timeout: 900, label: '进入正文页' })
+  await h.waitFor(() => h.store.get().view === 'article', { timeout: 300, label: '进入正文页' })
   await h.settle()
 
   const articleCalls = () => h.requests.filter((entry) => entry.endpoint === 'article')
@@ -3334,7 +3358,7 @@ test('正文失败回退：重试请求的是正文页那一篇（article.itemId
     .find((element) => (element.textContent ?? '').trim() === '重试抓取')
   assert.ok(retry !== undefined, '回退态必须能重试')
   retry.dispatchEvent(new h.win.MouseEvent('click', { bubbles: true }))
-  await h.waitFor(() => articleCalls().length === 2, { timeout: 900, label: '重试发出第二次正文请求' })
+  await h.waitFor(() => articleCalls().length === 2, { timeout: 300, label: '重试发出第二次正文请求' })
   await h.settle()
 
   const calls = articleCalls()
@@ -3360,7 +3384,7 @@ test('正文失败回退：成功但空 blocks 也显示回退，原因行写「
   await h.store.load('overview')
   await h.settle()
   h.press('V', true)
-  await h.waitFor(() => h.store.get().view === 'article', { timeout: 900, label: '进入正文页' })
+  await h.waitFor(() => h.store.get().view === 'article', { timeout: 300, label: '进入正文页' })
   await h.settle()
 
   const note = h.win.document.querySelector('[role="note"]')
@@ -3383,7 +3407,7 @@ test('正文失败回退：字号/栏宽/主题当场生效，空格可滚动正
   await h.store.load('overview')
   await h.settle()
   h.press('V', true)
-  await h.waitFor(() => h.store.get().view === 'article', { timeout: 900, label: '进入正文页' })
+  await h.waitFor(() => h.store.get().view === 'article', { timeout: 300, label: '进入正文页' })
   await h.settle()
 
   assert.ok(h.win.document.querySelector('[role="note"]') !== null, '前置条件：当前是回退态')
@@ -3472,7 +3496,7 @@ test('R2-01 正文里关面板：重开后选中那一篇', skip, async () => {
   assert.equal(first.store.get().selectedId, 'b1', '前置：停在 b1')
 
   assert.equal(first.press('V', true), true, 'V 应当被接管')
-  await first.waitFor(() => first.store.get().view === 'article', { timeout: 900, label: '进入正文页' })
+  await first.waitFor(() => first.store.get().view === 'article', { timeout: 300, label: '进入正文页' })
   await first.settle()
   assert.equal(first.store.get().article?.itemId, 'b1', '前置：正文页打开的就是 b1')
 
@@ -4225,7 +4249,7 @@ async function openArticle(h) {
   await h.store.load('overview')
   await h.settle()
   h.press('V', true)
-  await h.waitFor(() => h.store.get().view === 'article', { timeout: 900, label: '进入正文页' })
+  await h.waitFor(() => h.store.get().view === 'article', { timeout: 300, label: '进入正文页' })
   await h.settle()
   const body = h.win.document.querySelector('article.dsh-rss-article-column')
   assert.ok(body !== null, '正文列必须存在')
@@ -5115,7 +5139,7 @@ test('i 的篇级覆盖是会话级：Esc 回列表后重开同一篇复位（�
   assert.equal(h.store.get().view, 'list', '前置：Esc 回列表')
 
   h.press('V', true)
-  await h.waitFor(() => h.store.get().view === 'article', { timeout: 900, label: '重新进入正文页' })
+  await h.waitFor(() => h.store.get().view === 'article', { timeout: 300, label: '重新进入正文页' })
   await h.settle()
   const reopened = h.win.document.querySelector('article.dsh-rss-article-column')
   assert.ok(reopened !== null, '正文列必须存在')
@@ -5267,7 +5291,7 @@ test('组覆盖不落盘：Esc 回列表后重开同一篇，回到偏好决定�
   assert.equal(h.store.get().view, 'list', '前置：Esc 回列表')
 
   h.press('V', true)
-  await h.waitFor(() => h.store.get().view === 'article', { timeout: 900, label: '重新进入正文页' })
+  await h.waitFor(() => h.store.get().view === 'article', { timeout: 300, label: '重新进入正文页' })
   await h.settle()
   const reopened = h.win.document.querySelector('article.dsh-rss-article-column')
   assert.ok(reopened !== null, '正文列必须存在')

@@ -112,6 +112,20 @@ test('P0：judge 套件不得退回固定 sleep（等待必须是 waitFor/settle
   }
 })
 
+test('P0(二次)：通知的 10s 定时器必须只捕获不排程，且预算闸覆盖全部 7 个现场', () => {
+  // 为什么钉这个：NOTICE_DURATION_DEFAULT_MS=10s 的自动消失窗口由 store 的 deps.setTimeout 排程，
+  // 测试结束没人清 ⇒ 每个 judge 进程白等 10 秒（实测 94/465 条变异命中，串行 978s）。
+  // 修法是「捕获不排程 + 断言窗口时长」，所以这两件事都必须有判据看着，否则下次又会长回来。
+  const fixtures = ['scroll-dom', 'nav-selection', 'client-bundle', 'settings-page-dom', 'source-pack-client', 'explore-hide-failure', 'feed-order-client']
+  const helper = readFileSync('tests/helpers/timer-capture.mjs', 'utf8')
+  assert.ok(helper.includes('NOTICE_DURATION_DEFAULT_MS'), '捕获器必须以通知默认时长为阈值（不是硬编码 5000）')
+  const perf = readFileSync('tests/perf/mutation-judge-budget.test.mjs', 'utf8')
+  for (const name of fixtures) {
+    const src = readFileSync('tests/' + name + '.test.mjs', 'utf8')
+    assert.ok(src.includes('captureLongTimers'), name + ' 夹具没接长定时器捕获器（judge 会白等 10 秒）')
+    assert.ok(perf.includes(name + '.test.mjs'), name + ' 不在墙钟预算表里（回归时没人喊）')
+  }
+})
 test('P3：--timings 报表可算出 >=1s 占比与 ETA（观察优化空间的唯一入口）', () => {
   assert.ok(src.includes("a === '--timings'"), '缺 --timings')
   assert.ok(src.includes('function writeTimings('), '缺 writeTimings')

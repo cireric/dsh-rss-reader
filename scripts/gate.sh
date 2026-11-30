@@ -1,5 +1,5 @@
 #!/bin/bash
-# L1 门禁（M5 05 的方案 A）：一条命令跑完「host 构建 → client 构建 → 类型检查 → 测试」，
+# L1 门禁（M5 05 的方案 A）：一条命令跑完「host 构建 → client 构建 → 类型检查 → 测试 → 判据套件墙钟预算」，
 # 逐条打印退出码与耗时。**不做 L2（变异门槛）**：它要独占机器、按批跑，见
 # docs/ops/build-reproducibility.md §7.2 —— 把 15 分钟的活塞进这里只会让人不再跑它。
 #
@@ -24,8 +24,8 @@ fi
 export DSH_CHECKOUT="$CHECKOUT"
 export PATH="$CHECKOUT/node_modules/.bin:$PATH"
 
-step_names=("build" "build:client" "typecheck" "test")
-step_cmds=("npm run build" "npm run build:client" "npm run typecheck" "npm test")
+step_names=("build" "build:client" "typecheck" "test" "test:perf")
+step_cmds=("npm run build" "npm run build:client" "npm run typecheck" "npm test" "npm run test:perf")
 
 failed=0
 summary=""
@@ -59,4 +59,4 @@ if [ "$failed" -ne 0 ]; then
   exit "$failed"
 fi
 echo ""
-echo "L1 全过。L2（变异门槛）与 L3（真机三步）不在本脚本里，见 docs/ops/build-reproducibility.md §7.2。"
+echo "L1 全过（含 judge 墙钟预算）。L2（变异门槛）与 L3（真机三步）不在本脚本里，见 docs/ops/build-reproducibility.md §7.2。"

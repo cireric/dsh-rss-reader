@@ -14,6 +14,8 @@
  *   - 渲染、监听器生命周期、真实按键 → tests/scroll-dom.test.mjs（真 React 18 + jsdom）
  */
 import { test } from 'node:test'
+import { captureLongTimers } from './helpers/timer-capture.mjs'
+import { NOTICE_DURATION_DEFAULT_MS } from '../lib/preferences.js'
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -53,18 +55,20 @@ function loadClientBundle() {
   // 撤销窗口定时器的捕获表（见下面 sandbox.setTimeout 的注释）。
   const undoWindowTimers = []
   let undoWindowSeq = 0
+  // 通知的 10 秒自动消失窗口同理：只捕获不排程（见 tests/helpers/timer-capture.mjs）。
+  const noticeTimers = captureLongTimers()
   const sandboxSetTimeout = (fn, ms, ...args) => {
     if (ms === UNDO_WINDOW_MS) {
       undoWindowSeq -= 1
       undoWindowTimers.push({ id: undoWindowSeq, fn, ms })
       return undoWindowSeq
     }
-    return setTimeout(fn, ms, ...args)
+    return noticeTimers.setTimeout(fn, ms, ...args)
   }
   const sandboxClearTimeout = (handle) => {
     const index = undoWindowTimers.findIndex((entry) => entry.id === handle)
     if (index >= 0) { undoWindowTimers.splice(index, 1); return }
-    clearTimeout(handle)
+    noticeTimers.clearTimeout(handle)
   }
   const sandbox = {
     document: {
@@ -131,6 +135,7 @@ function loadClientBundle() {
     listeners,
     hookCalls,
     undoWindowTimers,
+    noticeTimers: noticeTimers.captured,
   }
 }
 
@@ -145,7 +150,7 @@ async function driveStore({
   items = [], article, hostTruth, failEndpoints = [], shouldFail, refreshRun,
   feeds, refreshReply, now: nowOverride, timers,
 } = {}) {
-  const { exports, sandbox, opened, undoWindowTimers } = loadClientBundle()
+  const { exports, sandbox, opened, undoWindowTimers, noticeTimers } = loadClientBundle()
   const endpoints = []
   // calls 是加法式的：给「请求体本身也要断言」的用例用（例如 markRead 的 skipKept）
   const calls = []
@@ -211,7 +216,7 @@ async function driveStore({
       : { setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout }),
   })
   await store.load('overview')
-  return { store, endpoints, calls, opened, sandbox, undoWindowTimers, exports }
+  return { store, endpoints, calls, opened, sandbox, undoWindowTimers, noticeTimers, exports }
 }
 
 /**
@@ -724,6 +729,14 @@ test('C3：markAllRead 必须武装 5000ms 撤销窗口（夹具捕获不排程�
   assert.equal(undoWindowTimers.length, 1, 'markAll 必须武装且只武装一个撤销窗口')
   assert.equal(undoWindowTimers[0].ms, UNDO_WINDOW_MS, '窗口仍是 5000ms（README 承诺）')
   assert.ok(store.get().undo !== undefined, '窗口武装的同时必须给出撤销条')
+})
+test('通知的默认 10 秒自动消失窗口被武装（夹具捕获不排程）', async () => {
+  // 同 scroll-dom 那条：捕获是为了不白等，窗口时长与「武装一次」仍必须被断言。
+  const { store, noticeTimers } = await driveStore({ items: [item({ id: 'a' })] })
+  const before = noticeTimers.length
+  store.notify('info', '测试通知')
+  assert.equal(noticeTimers.length, before + 1, 'notify 必须武装且只武装一个消失窗口')
+  assert.equal(noticeTimers[noticeTimers.length - 1].ms, NOTICE_DURATION_DEFAULT_MS, '默认窗口 10 秒')
 })
 test('C3：撤销在飞时更晚的 A 写下自己的撤销条，U 失败不得用旧 batch 盖掉它（身份 CAS）', async () => {
   // 时序：A1（只标 a，b 太新）→ U 撤销在飞（挂起）→ A2 全量标 [a,b] 挤进来写下 U2 → U 回失败。

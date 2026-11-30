@@ -10,6 +10,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { loadClientModule } from './helpers/client-channel.mjs'
+import { captureLongTimers } from './helpers/timer-capture.mjs'
 
 const SEED = [
   { url: 'https://a.example/feed', title: '源 A', category: '科技', addedAt: '2026-10-10T00:00:00.000Z' },
@@ -30,7 +31,8 @@ function makeStore(options = {}) {
   // 取数失败 / 保存失败按用例注入；可变是为了验证「同类取数下一次成功清空 loadError」。
   let sourcePackError = options.sourcePackError
   // URL 是浏览器必有的全局（isHttpUrl 用它判协议）；沙箱缺了会把合法地址误判成非法。
-  const { exports } = loadClientModule({ AbortController, setTimeout, clearTimeout, URL })
+  const longTimers = captureLongTimers()
+  const { exports } = loadClientModule({ AbortController, setTimeout: longTimers.setTimeout, clearTimeout: longTimers.clearTimeout, URL })
   const store = exports.createReaderStore({
     rpc: async (endpoint, payload) => {
       calls.push([endpoint, payload])
@@ -214,7 +216,8 @@ test('N10 恢复内置源：成功回执走 success 通知，文案沿用原 not
 test('F3：粘站点首页时，保存的条目不许被标成「已验证」（验的是页面声明的 feed）', async () => {
   const calls = []
   const snapshot = { entries: [], seed: { collectedAt: '2026-10-10', count: 79 } }
-  const { exports } = loadClientModule({ AbortController, setTimeout, clearTimeout, URL })
+  const longTimers = captureLongTimers()
+  const { exports } = loadClientModule({ AbortController, setTimeout: longTimers.setTimeout, clearTimeout: longTimers.clearTimeout, URL })
   const store = exports.createReaderStore({
     rpc: async (endpoint, payload) => {
       calls.push([endpoint, payload])
@@ -255,7 +258,8 @@ test('F3：粘站点首页时，保存的条目不许被标成「已验证」（
 test('F3：试读成功后改地址 ⇒ 旧结论作废，新地址不会被标成「已验证」', async () => {
   const calls = []
   const snapshot = { entries: [], seed: { collectedAt: '2026-10-10', count: 79 } }
-  const { exports } = loadClientModule({ AbortController, setTimeout, clearTimeout, URL })
+  const longTimers = captureLongTimers()
+  const { exports } = loadClientModule({ AbortController, setTimeout: longTimers.setTimeout, clearTimeout: longTimers.clearTimeout, URL })
   const store = exports.createReaderStore({
     rpc: async (endpoint, payload) => {
       calls.push([endpoint, payload])
@@ -296,7 +300,8 @@ test('F3：试读成功后改地址 ⇒ 旧结论作废，新地址不会被标�
 
 test('F3：只改标题 / 分类 / 备注不清掉校验结论（那几项不影响地址能不能当 feed）', async () => {
   const snapshot = { entries: [], seed: { collectedAt: '2026-10-10', count: 79 } }
-  const { exports } = loadClientModule({ AbortController, setTimeout, clearTimeout, URL })
+  const longTimers = captureLongTimers()
+  const { exports } = loadClientModule({ AbortController, setTimeout: longTimers.setTimeout, clearTimeout: longTimers.clearTimeout, URL })
   const store = exports.createReaderStore({
     rpc: async (endpoint, payload) => {
       if (endpoint === 'sourcePack') return { sourcePack: snapshot }

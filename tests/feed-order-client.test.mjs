@@ -10,6 +10,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createFakeChannel, loadClientModule } from './helpers/client-channel.mjs'
+import { captureLongTimers } from './helpers/timer-capture.mjs'
 import { overviewStub } from './helpers/overview-fixture.mjs'
 import { deriveFeedOrder, reorderFeedOrder } from '../lib/feed-order.js'
 
@@ -42,7 +43,9 @@ function harness({ order = ['a', 'b', 'c'], script = [] } = {}) {
       return undefined
     },
   })
-  const { exports } = loadClientModule({ AbortController, setTimeout, clearTimeout })
+  // 通知的 10s 自动消失窗口只捕获不排程（见 tests/helpers/timer-capture.mjs）。
+  const longTimers = captureLongTimers()
+  const { exports } = loadClientModule({ AbortController, setTimeout: longTimers.setTimeout, clearTimeout: longTimers.clearTimeout })
   const store = exports.createReaderStore({ rpc: channel.rpc })
   return { store, channel, server, applyOrder }
 }

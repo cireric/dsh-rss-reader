@@ -14,6 +14,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createFakeChannel, loadClientModule } from './helpers/client-channel.mjs'
+import { captureLongTimers } from './helpers/timer-capture.mjs'
 import { overviewStub } from './helpers/overview-fixture.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -52,7 +53,9 @@ const overviewOf = (items) => overviewStub({ items })
 function loadExports(overview, request) {
   // 2026-11-15 阶段 4 票据 02：沙箱与假通道收进共享 helper —— 本文件不再自己写 fetch 分支。
   // request 是「非 overview 端点」的桩（R14 的恢复视图用例要喂 viewPreferences）。
-  const { exports } = loadClientModule({ AbortController, setTimeout, clearTimeout })
+  // 通知的 10s 自动消失窗口只捕获不排程（见 tests/helpers/timer-capture.mjs）。
+  const longTimers = captureLongTimers()
+  const { exports } = loadClientModule({ AbortController, setTimeout: longTimers.setTimeout, clearTimeout: longTimers.clearTimeout })
   const channel = createFakeChannel({ overview, request: request ?? overview.request })
   // 调用点保持原样（exports.createReaderStore()）：这里把通道注入进去。
   const create = exports.createReaderStore
