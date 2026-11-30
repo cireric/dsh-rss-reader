@@ -43,7 +43,7 @@
 | 订阅源范围分页（R14） | 已落地 · 真机 + GUI 走查（2026-11-27）（真实库快照） | `src/item-page.ts` 的 `PageScope` 源态与 `feed:<id>` 栅栏、`src/endpoint-payloads.ts` 的 `feedId` 与互斥判据、`src/endpoints.ts` 的 `overviewScopeOf`、`src/client/list-actions.ts` 的 `load` / `loadMore`、`src/client/nav-actions.ts` 的 `scopeChanged`、`src/client/list-actions.ts` 的恢复重取 | `tests/overview-paging.test.mjs`（源页分页 / 跨源游标失配 / 未知源）、`tests/nav-selection.test.mjs`（选源发 `feedId` / 续页带 `feedId` / 恢复后按范围重取）、`tests/nav-persistence.test.mjs`（未知 feedId 不许发出源请求）、`tests/endpoint-payloads.test.mjs`；全量 **1197/1197**；变异 **381/381 应用 · 0 幸存**（`paging-源范围不落到查询` / `client-选源不重取` 均 caught）；真实库快照（648 条）源页 27 条、`nextCursor` 缺省。**GUI 已验（2026-11-27）**：源页点击与观感。 |
 | 本地备份与恢复（F09） | 已落地 · **真机确认（取快照 + 校验，2026-11-22）** | `docs/ops/backup-restore.md`、`scripts/verify-backup.mjs` | `tests/backup-verify.test.mjs` 9 条；真库副本演练（M5 04 轮）；R12 升级前在真实库上取过快照并通过 `verify-backup`（`~/rss-backup-2026-11-22/`）；**真灾难恢复未演练** |
 | 可复现构建（F09） | 已落地 · 隔离 smoke | `scripts/build.sh`、`dsh-version.json`、`scripts/gate.sh` | `docs/ops/build-reproducibility.md` 的干净目录退出码表 |
-| CI 分层（F09） | **待开工**（L1 已拍板做，2026-11-28） | `docs/ops/build-reproducibility.md` §7.2 | 未接入任何 CI 服务；L1 已由 `scripts/gate.sh` 覆盖本地；Actions workflow 排在 `docs/PLAN.md` 阶段 2（前置决策：DSH 版本策略） |
+| CI 分层（F09） | **已跳过**（2026-11-30 暂缓；触发条件见 `docs/PLAN.md`） | `docs/ops/build-reproducibility.md` §7.2 | 未接入任何 CI 服务；2026-11-30 对齐：单人单机直推，CI 与本地 `gate.sh` 同构、无增量信号；干净 checkout 需先重建 harness 的 host/client 产物，单次成本分钟级。L1 仍由 `scripts/gate.sh` 本地覆盖 |
 | 宿主定期同步（F06 调度） | **已跳过** | — | M4 03 票：用户 2026-11-13 决定不做 |
 
 ## 没覆盖到的（别把隔离烟测写成生产部署）

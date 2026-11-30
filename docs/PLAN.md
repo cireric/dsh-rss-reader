@@ -27,12 +27,7 @@
 
 | # | 项 | 规模 | 状态 | 前置决策 |
 |---|---|---|---|---|
-| 1 | EN-01 CI L1：push / PR 跑 `gate.sh` | 中：clone harness + pnpm install + checkout 钉定版本 | **已拍板做**（2026-11-28） | 版本策略已定（2026-11-29）：钉 `dsh-version.json` 的 `tested`，本地 DSH 升级时同步更新该文件 |
-| 2 | 拆 `src/endpoints.ts`（1859 → ≤900 行），三张票 | 3 次提交，各跑完成定义 | 待开工（无阻塞，也可提前插入） | [endpoints-split/spec.md](../.scratch/endpoints-split/spec.md) |
-| 3 | 文档漂移清偿（阶段 1 期间零散发生的，收口时一次修） | 小 | 随阶段走 | draft 状态行 / r8a r8b spec 头 / r9 票据 GUI 状态（feature-status 头部已随本轮回填修正） |
-
-**CI 的已知风险点**（提前留档）：`build:client` 依赖 checkout `.bin` 里的 tsdown（pitfalls §1.12），
-CI 环境里从未验证过 tsdown 从哪来 —— workflow 第一块可能翻的骨头，动手前先在干净环境模拟。
+| 1 | 拆 `src/endpoints.ts`（1859 → ≤900 行），三张票 | 3 次提交，各跑完成定义 | 待开工（无阻塞，也可提前插入） | [endpoints-split/spec.md](../.scratch/endpoints-split/spec.md) |
 
 ### 阶段 3 —— 发版收口（功能与工程质量全部完成后）
 
@@ -56,6 +51,7 @@ CI 环境里从未验证过 tsdown 从哪来 —— workflow 第一块可能翻�
 
 | 项 | 状态 | 理由 |
 |---|---|---|
+| EN-01 CI L1（push / PR 跑 `gate.sh`） | 暂缓 | 2026-11-30 对齐：单人单机直推（远端只有 `main`），CI 与本地 `gate.sh` 同构，唯一增量是「干净机器 / Linux」，而干净状态本机可复现（`docs/ops/build-reproducibility.md` §3）。CI 还必须在 runner 里重建 3.3 GB harness 的 host/client 产物（干净 checkout 没有 `lib/`，实测 TS2307），单次成本分钟级（猜测 6–12 min）。触发：第二台机器 / 第二位贡献者 / 对外分发 |
 | R10 右侧边栏单栏 | 暂缓 | 第二套 UI 的维护成本；主面板左栏已有 `u` 收起 |
 | R13 `/rss` 命令 | 暂缓 | 4 个 Agent 工具已覆盖 |
 | 后台定时刷新 | 已跳过 | 2026-11-13 已决定不设常驻定时器 |

@@ -1,9 +1,10 @@
 # 可复现构建（依赖盘点与干净目录复现）
 
 > 适用范围：本仓库的 host 半（`src/` → `lib/`）、client 半（`src/client/` → `lib/client.js`）与四条门槛。
-> 结论先说：**构建不依赖 npm 安装，依赖的是本机的一份 DSH 源码 checkout**。所以「锁定版本」在本仓库
+> 结论先说：**构建不依赖 npm 安装，依赖的是本机的一份 DSH 源码 checkout**（且该 checkout 必须已经构建过——
+> 被 link 的包指向未提交的 `lib/`，见 §5 第 6 条）。所以「锁定版本」在本仓库
 > 目前等价于「锁定 checkout 的那个 tag」——没有锁文件，也没有任何一行 npm install。
-> 本文记录**现状**与**可复现命令**；锁文件与 CI 的方案在 §7（A 已落地；CI 已拍板做、待实施，见 `docs/PLAN.md` 阶段 2）。
+> 本文记录**现状**与**可复现命令**；锁文件与 CI 的方案在 §7（A 已落地；CI 暂缓，触发条件见 `docs/PLAN.md` 的「暂缓 / 不做」）。
 
 ## 1. 依赖从哪来
 
@@ -55,6 +56,8 @@
 | 在**本机**的干净目录里构建（不设 `DSH_CHECKOUT`） | **exit 0**：`build.sh` 会自动探到 `~/.dsh/dsh-harness` ⇒ 「干净目录」不等于「干净环境」，要验证检出依赖必须同时换 HOME（见 §3 的表） |
 
 ## 3. 干净目录复现
+
+> 前提：checkout 已构建过（§5 第 6 条）；干净 checkout 缺 `lib/`，第一步就 TS2307。
 
 ```bash
 # 0) 复制一份不含产物与依赖的工作副本（src/tests/scripts/配置即可，docs 与 .scratch 不影响构建）
@@ -118,6 +121,8 @@ PATH=<checkout>/node_modules/.bin:$PATH npm run mutation -- --workers 1
    判读规则（`实测` 基线：240 条 / 141s，slowShare 72%，中位 103ms）：`slowShare` 上升说明时间集中在少数变异（先看它们是不是「广谱翻红」或「文件级回退」）；
    `slowCount` 上升说明新变异落进了重文件；`narrowedCount` 下降说明 `judgeTests` 漂移或新增条目没校准；中位数上升而 slowShare 不变 = 夹具层回归（sleep 回来了）。
 
+6. **干净 checkout 不能直接构建**：被 link 的包 `main`/`types` 都指向 `lib/`，而 `lib/` 不进 git（`git ls-files` 为空）；只跑 `pnpm install` 时 `tsc` 直接 TS2307、运行期 `ERR_MODULE_NOT_FOUND`（2026-11-30 实测，探针目录）。换机器要先跑 harness 的 host/client 编译与 tsdown bundle（`scripts/compile-referenced-projects.ts`），这也是 CI 方案的成本大头。
+
 ## 6. 一个容易误删的条目
 
 `@deepseek-ai/dsh-storage-domain` 已经**不在装载路径**上（插件自持 SQLite），但 `src/domain.ts` 的
@@ -148,9 +153,12 @@ B/C 都会改变「依赖从哪来」这个公共契约，**没有动**。
 
 L1 可以在任何有 checkout 的机器上跑；L2/L3 需要一台有内存与活体宿主的环境。
 L1 已落成 `scripts/gate.sh`（不依赖任何 CI 服务）。
-**CI 状态（2026-11-29 更新）**：L1 上 GitHub Actions 已拍板做（公开仓库免费；workflow 需 clone 本仓库
-依赖的 DSH checkout 并钉到 `dsh-version.json` 的 `tested` 版本），排在 `docs/PLAN.md` 阶段 2 ——
-方案与前置决策（DSH 版本策略）见该文件。L2 不上 CI（需要 `/tmp` 副本隔离与独占机器，按批手工跑）。
+**CI 状态（2026-11-30 更新）**：GitHub Actions **暂缓**（单人单机直推，远端只有 `main`；CI 与本地 gate 同构，
+唯一增量是「干净机器 / Linux」，干净状态本机可用 §3 的配方复现）。重启前先读两条实测前提：
+①干净 checkout 里被 link 的包没有 `lib/`（`main`/`types` 都指向它，`git ls-files` 为空），只跑 `pnpm install`
+连 `tsc` 都过不了（TS2307）——必须先跑 harness 的 host/client 编译与 tsdown bundle，单次成本因此是分钟级；
+②`build:client` 的 tsdown 来自 checkout 的 `node_modules/.bin`（pitfalls §1.12）。触发条件见 `docs/PLAN.md` 的「暂缓 / 不做」。
+L2 不上 CI（需要 `/tmp` 副本隔离与独占机器，按批手工跑）。
 
 ## 8. 未验证 / 边界
 
