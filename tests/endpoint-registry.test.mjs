@@ -351,6 +351,26 @@ test('客户端组件不许绕过 store 直调端点通道', () => {
   assert.equal(/fetch\(\s*ROUTE_PATH/.test(src), false, '组件直接 fetch 路由会绕过统一信封解析')
 })
 
+// ── 结构判据：拆出去的端点不许搬回主文件（endpoints-split A6）────────────
+
+/**
+ * 这次拆分最常见的退化不是「拆错了」，而是**拆完又搬回去**：下一个加端点的人图省事，
+ * 在 endpoints.ts 里直接再写一个 `probeFeeds: defineEndpoint({ ... })`，文件慢慢长回 1800 行。
+ *
+ * 只查**定义位置**（行首两空格的 `key: defineEndpoint(`），不查注释、import 或名字表 ——
+ * 这不是禁词表：`ENDPOINT_NAMES`、文档注释、payload 名里出现这些词都是合法的。
+ */
+test('已拆走的端点不许在 endpoints.ts 里重新定义', () => {
+  const src = readFileSync(new URL('../src/endpoints.ts', import.meta.url), 'utf8')
+  const moved = [
+    'sourcePack', 'saveSourcePack',
+    'probeFeeds', 'rsshubSettings', 'saveRsshubSettings', 'exploreCatalog', 'exploreBuildUrl',
+  ]
+  const offenders = moved.filter((key) => new RegExp(`^  ${key}: defineEndpoint\\(`, 'm').test(src))
+  assert.deepEqual(offenders, [],
+    '这些端点已拆到 endpoints-rsshub.ts / endpoints-source-pack.ts，定义必须留在模块里（见 .scratch/endpoints-split/spec.md A6）')
+})
+
 // 类型层的守卫归 typecheck（AGENTS.md:50：测试钉行为，不钉实现文本）。
 // 此处**刻意不**断言 `callRpc(endpoint: Endpoint` 的源码形态：那种断言抓不到行为、
 // 却会在无害重构（改泛型名/换行）时假红，逼后来者改断言。代价见 ledger 的 Task 8 Ruling。})

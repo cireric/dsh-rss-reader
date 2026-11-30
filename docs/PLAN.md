@@ -8,6 +8,8 @@
 
 ## 当前
 
+**阶段 2 已收口（2026-11-30）**：拆 `src/endpoints.ts` 完成（1871 → 1432 行，三张票）；账目见 [endpoints-split/spec.md](../.scratch/endpoints-split/spec.md)。
+
 **阶段 1 已收口（2026-11-30）**：FR-01 / FR-02 / FR-03 与 GUI 走查六项均已完成。`main` = `50df13b`，
 与 `origin/main` 同点；`package.json` 仍是 `0.3.0`，发版动作推迟到阶段 3 收口。
 `origin/main` 与 `v0.3.0` tag 之间差 81 个提交，在阶段 3 一次性补齐。
@@ -22,12 +24,6 @@
 |---|---|---|---|---|
 | 1 | FR-03 统一通知：顶部 toast（宿主同款），默认 10s 可配 | 中（纯客户端，跨 10+ 文件） | **已完成**（2026-11-30 合入 main `04a59f0`；6 票收口；全量 1614 测试 / 变异 463 条 0 幸存 / 真机三步 / GUI 走查 / 用户真机验收通过） | [draft.md §4e](../.scratch/optimization-backlog/draft.md) |
 | 2 | GUI 走查六项（R11/R8a/R8b/R15/FR-01/R9）：人工过一遍，结论回填 feature-status | 半小时，无代码 | **已完成**（2026-11-30 用户真机 GUI 走查通过；六行结论已回填 feature-status，非 GUI 项保留未验） | feature-status 各行「没覆盖到的」 |
-
-### 阶段 2 —— 工程质量（功能全部收口后）
-
-| # | 项 | 规模 | 状态 | 前置决策 |
-|---|---|---|---|---|
-| 1 | 拆 `src/endpoints.ts`（1859 → ≤900 行），三张票 | 3 次提交，各跑完成定义 | 待开工（无阻塞，也可提前插入） | [endpoints-split/spec.md](../.scratch/endpoints-split/spec.md) |
 
 ### 阶段 3 —— 发版收口（功能与工程质量全部完成后）
 

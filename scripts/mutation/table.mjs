@@ -1673,7 +1673,7 @@ export const MUTATIONS = [
     // 病象：非空约束被放宽 ⇒ {itemId:''} 走到 not-found，用户看到「条目不存在」而不是坏入参。
     from: 'export const itemIdPayload = z.object({ itemId: z.string().min(1) });',
     to: 'export const itemIdPayload = z.object({ itemId: z.string() });' },
-  { id: 'endpoint-入参解析失败被忽略', file: 'lib/endpoints.js',
+  { id: 'endpoint-入参解析失败被忽略', file: 'lib/endpoint-spec.js',
     judges: ['endpoint-payloads.test.mjs'],
     judgeTests: ['坏入参：统一 bad-request 信封、details.issues 指出字段，且不触达 store'],
     // 病象：safeParse 失败被忽略 ⇒ handler 拿到 undefined，坏入参变成 internal（不再是一种信封）。
@@ -3360,21 +3360,21 @@ export const MUTATIONS = [
   // 分页上限失效：越界 limit 原样放行。夹具里 110 条路由，limit=500 时一次回全部 110 条，
   // 「上限夹到 100」的判据当场翻红 —— 浏览器端收到的是整张表（B18 的病象）。
   // from 照构建产物 lib/endpoints.js 的实际字节写（pitfalls 一、1.4），独立实测 OCCURRENCES=1。
-  { id: 'explore-没有分页上限', file: 'lib/endpoints.js',
+  { id: 'explore-没有分页上限', file: 'lib/endpoints-rsshub.js',
     judges: ['explore-endpoints.test.mjs'],
     judgeTests: ['limit：默认 30、上限 100 夹取不拒绝，非正整数是形状错误（B18 的前半）'],
     from: '            const limit = Math.min(input.limit ?? CATALOG_PAGE_DEFAULT, CATALOG_PAGE_MAX);',
     to: '            const limit = input.limit ?? CATALOG_PAGE_DEFAULT;' },
   // 游标栅栏失效：失配时不再拒绝，而是当成「没有游标」从第一页开始。B7 / B8 的用例会看到
   // 200 + 第一页（界面无限追加重复行），而不是 bad-request。
-  { id: 'explore-游标不复位', file: 'lib/endpoints.js',
+  { id: 'explore-游标不复位', file: 'lib/endpoints-rsshub.js',
     judges: ['explore-endpoints.test.mjs'],
     judgeTests: ['游标栅栏：换 q / category / namespace 或乱码一律 bad-request，绝不回第一页（B7 / B8）'],
     from: "                if (position === undefined)\n                    return fail('bad-request', '分页游标与当前筛选不匹配，请重新加载');",
     to: "                if (false)\n                    return fail('bad-request', '分页游标与当前筛选不匹配，请重新加载');" },
   // 未配置也请求：空地址不再回 not-configured，而是落一个公共实例去拉表。B9 的两条判据
   // （错误码 not-configured + 零请求）同时翻红 —— 这正是 D11「未配置就不可用」的反面。
-  { id: 'explore-未配置也请求', file: 'lib/endpoints.js',
+  { id: 'explore-未配置也请求', file: 'lib/endpoints-rsshub.js',
     judges: ['explore-endpoints.test.mjs'],
     judgeTests: ['未配置实例：两个端点都回可读错误，且一个网络请求都不发（B9）'],
     // 2026-11-28 重锚：入口文案改叫「RSSHub源」后，报错里那句「无法浏览路由表」跟着改了；
