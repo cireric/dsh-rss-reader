@@ -1,6 +1,6 @@
 # 功能状态
 
-> 版本 **0.3.0**（含 R1–R7、R8a/R8b、R9、R11、R12、R14）· 更新 2026-11-29 · `main` = `d3eb838`（与 `origin/main` 同点，已 push）；远端 tag 有 `v0.1.0` / `v0.2.0` / `v0.3.0`（`a73635f`，落后 `origin/main` 64 个提交）；R15 + R15-04/05 + FR-01 + TR-03 + FR-02 已合入 `main`；FR-03 已落地（集成分支 `fr-03-unified-notices`，2026-11-30 合入 main；**未发版**，排期见 `docs/PLAN.md` 阶段 3），`package.json` 仍是 0.3.0、无 npm publish（本插件 `private: true`）
+> 版本 **0.3.0**（含 R1–R7、R8a/R8b、R9、R11、R12、R14）· 更新 2026-11-30 · `main` = `04a59f0`（其后仅文档提交）（领先 `origin/main` 16 个提交，未 push）；远端 tag 有 `v0.1.0` / `v0.2.0` / `v0.3.0`（`a73635f`，落后 `origin/main` 64 个提交）；R15 + R15-04/05 + FR-01 + TR-03 + FR-02 已合入 `main`；FR-03 已合入 `main`（`04a59f0`，2026-11-30；**未发版**，排期见 `docs/PLAN.md` 阶段 3），`package.json` 仍是 0.3.0、无 npm publish（本插件 `private: true`）
 >
 > 状态词只有五个，按「证据离真机有多远」排：
 > **已落地**（代码在 `src/`、门槛绿）→ **隔离 smoke**（测试或合成夹具通过）→ **真机确认**（活体宿主装载过）→
@@ -77,7 +77,7 @@
 - [ ] 6. **发布动作另行授权** —— `main` 已 push（`d3eb838`，与 `origin/main` 同点）；`v0.3.0` tag 已在远端（`a73635f`，含 R1–R7 等）；R15 + FR-01 + TR-03 + FR-02 已合入 main 但未发版（发版排期见 `docs/PLAN.md` 阶段 3）；npm publish 未做（本插件 `private: true`）。
 - [x] 7. R7 终检（2026-11-27）：`bash scripts/gate.sh` L1 全过（build / build:client / typecheck / test **1380/1380**）；全量变异 `407/407 · 0 幸存 · 恢复后基线绿`；`dev_reload_package` 前后 `[active]`、当日日志「装载失败」0 条、路由 401。
 - [x] 8. R15 遗留小修终检（2026-11-28）：`bash scripts/gate.sh` L1 全过（build / build:client / typecheck / test **1529/1529**）；全量变异 `--workers 1` **430/430 应用 · 0 幸存 · 恢复后基线绿**；`dev_reload_package` 前后 `[active]`、`reader-2026-11-28.log`「装载失败」0 条、`POST /rss-reader-api` 401。**本轮只动了 `probe.ts` 的缓存分支与一处 `title` 文案，GUI 行为面未走查。**
-- [x] 10. FR-03 终检（2026-11-29）：`build` / `build:client` / `typecheck` 全过；全量 `npm test` **1614/1614**（基线 1580，+34）；全量变异 **463/463 应用 · 0 幸存 · 恢复后基线绿**；真机三步（reload 前后 `[active]` / `reader-2026-11-29.log`「装载失败」0 条 / `POST /rss-reader-api` 401）；GUI 走查完成（浅/暗、670px、切视图、卸载重开；截图与 JSON 量测在 `.scratch/fr-03-unified-notices/gui/`）。**待合入 main、未 push**（按本轮授权边界）。资源偏离如实记录：可用内存 4.8–5.2 GB（< 6 GB），单 worker 无法在 15 分钟 worker 预算内完成，改用 `--workers 3`（宿主上限）。
+- [x] 10. FR-03 终检（2026-11-29）：`build` / `build:client` / `typecheck` 全过；全量 `npm test` **1614/1614**（基线 1580，+34）；全量变异 **463/463 应用 · 0 幸存 · 恢复后基线绿**；真机三步（reload 前后 `[active]` / `reader-2026-11-29.log`「装载失败」0 条 / `POST /rss-reader-api` 401）；GUI 走查完成（浅/暗、670px、切视图、卸载重开；截图与 JSON 量测在 `.scratch/fr-03-unified-notices/gui/`）。**已合入 main `04a59f0`；未 push**（按本轮授权边界）。资源偏离如实记录：可用内存 4.8–5.2 GB（< 6 GB），单 worker 无法在 15 分钟 worker 预算内完成，改用 `--workers 3`（宿主上限）。
 - [x] 9. FR-02 终检（2026-11-29）：`build` / `build:client` / `typecheck` 全过；全量 `npm test` **1580/1580**（基线 1558，+22）；全量变异 `--workers 2` **446/446 应用 · 0 幸存 · 恢复后基线绿**；真机三步（reload 前后 `[active]` / `reader-2026-11-29.log`「装载失败」0 条 / `POST /rss-reader-api` 401）。**GUI 行为面未走查**。资源偏离如实记录：启动时可用内存约 4.9 GB（< 6 GB 本应 `--workers 1`），单 worker 无进展后改用 `--workers 2` 跑完（证据见 `.scratch/fr-02-single-feed-refresh/evidence.md`）。
 
 
