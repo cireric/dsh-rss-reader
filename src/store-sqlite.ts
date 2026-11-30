@@ -36,7 +36,7 @@ import {
   type ItemRecord,
   type TagRecord,
 } from './domain.js'
-import { readConfigFile, writeConfigFile, type ReaderConfigFile } from './storage/config-file.js'
+import { readConfigFile, updateConfigFile, type ReaderConfigFile } from './storage/config-file.js'
 // 表格的行列摊平：与 articleCharsOf / 搜索投影共用一份实现（article-text.ts 零 node 依赖）
 import { tableToText } from './article-text.js'
 // 作者归一化：读侧与 refresh 入口、搜索 worker 共用同一个零依赖叶子（R12 决策 3）。
@@ -538,34 +538,29 @@ function readFeeds(configPath: string): Record<string, FeedRecord> {
 }
 
 /**
- * 读 → 改 → 原子写回。**每次都要重读**，不缓存整份 config：内存副本一旦过期，刷新/订阅操作
- * 就会把别的写者刚写进去的源或目录静默回退掉（文件夹改名与刷新并发是 M2 02 的显式回归项）。
+ * 整份订阅映射读出来后交 `change` 改，再原子写回；`change` 返回新的整份映射（删源就是删掉一个键）。
+ *
+ * 读改写本身收在 storage/config-file.ts 的 updateConfigFile（config.json 的唯一生产写口，
+ * 每次重读、不缓存）；这里只保留「改哪一部分」的语义。
  */
-function updateConfig(configPath: string, change: (current: ReaderConfigFile) => ReaderConfigFile): void {
-  const current: ReaderConfigFile = readConfigFile(configPath)
-  writeConfigFile(configPath, change(current))
-}
-
-/** 整份订阅映射读出来后交 `change` 改，再原子写回；`change` 返回新的整份映射（删源就是删掉一个键）。 */
 function writeFeeds(
   configPath: string,
   change: (feeds: Record<string, FeedRecord>) => Record<string, FeedRecord>,
 ): void {
   // `{ ...current }` 必须带上 folders：只写 feeds 会让目录（尤其空目录）在每次刷新/退订后消失。
-  updateConfig(configPath, (current) => ({ ...current, feeds: change(current.feeds) }))
+  updateConfigFile(configPath, (current) => ({ ...current, feeds: change(current.feeds) }))
 }
 
-/** 文件夹变更的统一收尾：写盘后**重读**目录，回包的是磁盘上的实际状态而不是内存里的预期值。 */
+/** 文件夹变更的统一收尾：回包用**写回的那份**（写前已过同一套校验），不必再读一遍盘。 */
 function writeFolders(
   configPath: string,
   change: (current: ReaderConfigFile) => ReaderConfigFile,
 ): ReturnType<typeof folderViews> {
-  updateConfig(configPath, change)
-  return folderViews(readConfigFile(configPath))
+  return folderViews(updateConfigFile(configPath, change))
 }
 
 /**
- * 顺序变更的统一收尾（R3 02）：与 writeFolders 同一条规矩 —— 回包是**重读派生**的有效顺序。
+ * 顺序变更的统一收尾（R3 02）：与 writeFolders 同一条规矩 —— 回包是**写回派生**的有效顺序。
  *
  * 归一后一个 id 都不剩（空数组 / 全是未知 id）时**不写盘**：readConfigFile 只读不写，
  * 这里直接回当前顺序。「什么都没点名」不该把缺省的 feedOrder 物化成显式数组 ——
@@ -575,9 +570,8 @@ function writeFeedOrder(configPath: string, ids: readonly string[]): string[] {
   const current = readConfigFile(configPath)
   const next = reorderFeedOrder(current.feedOrder, current.feeds, ids)
   if (next === undefined) return deriveFeedOrder(current.feedOrder, current.feeds)
-  updateConfig(configPath, (latest) => ({ ...latest, feedOrder: next }))
-  const file = readConfigFile(configPath)
-  return deriveFeedOrder(file.feedOrder, file.feeds)
+  const written = updateConfigFile(configPath, (latest) => ({ ...latest, feedOrder: next }))
+  return deriveFeedOrder(written.feedOrder, written.feeds)
 }
 
 /** 行 → TagRecord。列名与 tagRecordSchema 的字段逐字对齐，strict 会把多带的列当场判死。 */
@@ -795,7 +789,7 @@ export function createSqliteStore(db: DatabaseSync, configPath: string): ReaderS
       const before = readConfigFile(configPath)
       // 订阅项与顺序是**同一次** config 写（R3 04）：分两次写盘的话，中间失败会留下
       // 「源没了、order 里还挂着它」的半截状态，而读侧为了容忍旧垃圾并不会报错。
-      updateConfig(configPath, (current) => {
+      updateConfigFile(configPath, (current) => {
         const feeds = { ...current.feeds }
         delete feeds[feedId]
         const next: ReaderConfigFile = { ...current, feeds }
@@ -822,7 +816,7 @@ export function createSqliteStore(db: DatabaseSync, configPath: string): ReaderS
         // 一次失败的退订把「什么都没发生」变成了「顺序被重排」，用户记住的位置就丢了。
         // 写回也失败（磁盘满 / 权限）才落到「订阅没了、条目还在」，那时两个错误一起抛，别只留一个。
         try {
-          updateConfig(configPath, (current) => {
+          updateConfigFile(configPath, (current) => {
             const restored: ReaderConfigFile = { ...current, feeds: before.feeds }
             if (before.feedOrder === undefined) delete restored.feedOrder
             else restored.feedOrder = [...before.feedOrder]
@@ -1251,7 +1245,7 @@ export function createSqliteStore(db: DatabaseSync, configPath: string): ReaderS
       const safe = sanitizeViewPreferences(preferences, isKnownFeed, isKnownFolder, isKnownTag)
       // `{ ...current }` 带上 folders：保存视图偏好不是「重写整份订阅文件」，
       // 空目录与订阅归属必须原样保留（M2 02 的显式回归项）。
-      updateConfig(configPath, (current) => ({ ...current, viewPreferences: safe }))
+      updateConfigFile(configPath, (current) => ({ ...current, viewPreferences: safe }))
       return safe
     },
   }

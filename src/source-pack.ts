@@ -20,7 +20,7 @@ import { CURATED_SEED, CURATED_SEED_META } from './curated-seed.js'
 import {
   normalizeCuratedSources,
   readConfigFile,
-  writeConfigFile,
+  updateConfigFile,
   type ReaderConfigFile,
 } from './storage/config-file.js'
 import type { CuratedSourceEntry, SourcePackSnapshot } from './shared.js'
@@ -131,7 +131,8 @@ export function createSourcePack(deps: SourcePackDeps): SourcePackControl {
     }
     const seeds = seedEntries()
     try {
-      writeConfigFile(configPath, { ...current, curatedSources: seeds })
+      // 用 updateConfigFile 而不是整份写：它保证写前重读，别的写者刚落的 feeds / folders 不会被冲掉。
+      updateConfigFile(configPath, (latest) => ({ ...latest, curatedSources: seeds }))
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       warning = `内置精选源初始化失败（${message}），本次仅显示内存清单`
@@ -171,15 +172,10 @@ export function createSourcePack(deps: SourcePackDeps): SourcePackControl {
     }
 
     // 每次保存都重新读一遍：store 可能刚写过 feeds / folders / feedOrder，内存态不是权威。
-    let current: ReaderConfigFile
-    try {
-      current = readConfigFile(configPath)
-    } catch (error) {
-      return { ok: false, reason: 'write-failed', message: error instanceof Error ? error.message : String(error) }
-    }
+    // 读改写收在 updateConfigFile（唯一生产写口）：它内部先读、再交 change、再原子写。
     try {
       // ① 先落盘。这一行不成功，下面的内存改写一行都不执行。
-      writeConfigFile(configPath, { ...current, curatedSources: next })
+      updateConfigFile(configPath, (current) => ({ ...current, curatedSources: next }))
     } catch (error) {
       return { ok: false, reason: 'write-failed', message: error instanceof Error ? error.message : String(error) }
     }

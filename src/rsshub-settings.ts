@@ -18,8 +18,7 @@ import type { RsshubSettingsSnapshot } from './shared.js'
 import { DEFAULT_HIDE_NSFW, RSSHUB_INSTANCE_MAX, normalizeHiddenNamespaces } from './rsshub-prefs.js'
 import {
   readConfigFile,
-  writeConfigFile,
-  type ReaderConfigFile,
+  updateConfigFile,
   type ReaderRsshubConfig,
 } from './storage/config-file.js'
 
@@ -179,15 +178,10 @@ export function createRsshubSettings(deps: RsshubSettingsDeps): RsshubSettingsCo
     if (patch.hideNsfw !== undefined) next.hideNsfw = patch.hideNsfw
 
     // 每次保存都重新读一遍：store 可能刚写过 feeds / folders / feedOrder，内存态不是权威。
-    let current: ReaderConfigFile
-    try {
-      current = readConfigFile(configPath)
-    } catch (error) {
-      return { ok: false, reason: 'write-failed', message: error instanceof Error ? error.message : String(error) }
-    }
+    // 读改写收在 updateConfigFile（唯一生产写口）：它内部先读、再交 change、再原子写。
     try {
       // ① 先落盘。这一行不成功，下面的内存改写一行都不执行。
-      writeConfigFile(configPath, { ...current, rsshub: next })
+      updateConfigFile(configPath, (current) => ({ ...current, rsshub: next }))
     } catch (error) {
       return { ok: false, reason: 'write-failed', message: error instanceof Error ? error.message : String(error) }
     }

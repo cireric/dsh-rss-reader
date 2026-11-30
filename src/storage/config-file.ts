@@ -398,8 +398,11 @@ function validateCuratedSources(
  *
  * 为什么不是 `writeFileSync(path)`：那份文件是订阅的**唯一**副本，写到一半掉电会留下半截 JSON，
  * 下次装载直接打不开。rename 在 POSIX 与 Windows 上都是原子替换。
+ *
+ * 生产写路径请走 {@link updateConfigFile}（它负责重读）；本函数只做「校验 + 原子替换」，
+ * 也供测试夹具直接写整份快照。返回实际落盘的那份（写前已过 validateConfig）。
  */
-export function writeConfigFile(path: string, value: ReaderConfigFile): void {
+export function writeConfigFile(path: string, value: ReaderConfigFile): ReaderConfigFile {
   const tmp = join(dirname(path), `.${randomUUID()}.tmp`)
   try {
     // 写前过一遍与读侧**同一套**校验：保证「写得进必读得回」，且 folders 的并集语义在
@@ -416,6 +419,7 @@ export function writeConfigFile(path: string, value: ReaderConfigFile): void {
       closeSync(fd)
     }
     renameSync(tmp, path)
+    return normalized
   } catch (error) {
     // 失败不能留下垃圾临时文件：它会让「目录里只有 config.json」这条不变式变成假的
     try {
@@ -430,6 +434,27 @@ export function writeConfigFile(path: string, value: ReaderConfigFile): void {
       cause: error,
     })
   }
+}
+
+/**
+ * 读 → 改 → 原子写回：config.json 的**唯一生产写口**。
+ *
+ * 为什么 `change` 必须是同步的：读与写之间一旦有 await，别的写者就会插进来，后写者拿旧快照
+ * 盖掉先写者 —— 与「内存副本过期会静默回退别人的写入」同族。本函数与 writeConfigFile 都是同步的，
+ * 所以 Node 单线程下这段读改写天然原子；多进程并发不在保护范围内（最后写者胜）。
+ * shortcut: 多进程并发写 = 最后写者胜，出现第二个写进程时升级为锁文件。
+ *
+ * 为什么 `change` 拿整份文件而不是单个键：退订要同时改 feeds 与 feedOrder，文件夹操作要同时
+ * 改 folders 与 feeds；单键 API 会把一次变更拆成两次写，中间失败就是半截状态。
+ *
+ * 返回**实际落盘的那份**（写前已过 validateConfig）：调用方要回包时不必再读一遍。
+ */
+export function updateConfigFile(
+  path: string,
+  change: (current: ReaderConfigFile) => ReaderConfigFile,
+): ReaderConfigFile {
+  const current = readConfigFile(path)
+  return writeConfigFile(path, change(current))
 }
 
 /** 值的人话描述：错误消息里报 `typeof` 常常看不出「[] 与 {} 的区别」这类问题。 */

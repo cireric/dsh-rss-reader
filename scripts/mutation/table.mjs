@@ -1332,10 +1332,11 @@ export const MUTATIONS = [
     // config.json 是用户订阅的**唯一**可备份副本：写偏好时若不先把旧文件读出来，
     // 一次「切了个 filter」就会把订阅列表清空 —— 且不抛错、不留痕。
     // 判据：tests/store-sqlite.test.mjs 的「写偏好不许动订阅映射」。
-    // 2026-11 M2 02：saveViewPreferences 改走 updateConfig（统一「读 → 改 → 原子写」），
-    // 旧锚串消失 ⇒ 照编译产物重锚；语义不变：把「带旧 feeds 的整份写回」改成「空 feeds」。
-    from: 'updateConfig(configPath, (current) => ({ ...current, viewPreferences: safe }));',
-    to: 'updateConfig(configPath, () => ({ feeds: {}, version: 1, viewPreferences: safe }));' },
+    // 2026-11 M2 02：saveViewPreferences 改走整份读改写（统一「读 → 改 → 原子写」）；
+    // 2026-11-30 该读改写收进 updateConfigFile，照编译产物重锚。语义不变：把「带旧 feeds 的
+    // 整份写回」改成「空 feeds」。
+    from: 'updateConfigFile(configPath, (current) => ({ ...current, viewPreferences: safe }));',
+    to: 'updateConfigFile(configPath, () => ({ feeds: {}, version: 1, viewPreferences: safe }));' },
   { id: 'store-缺席字段写成 undefined 键', file: 'lib/store-sqlite.js',
     judges: ['store-sqlite.test.mjs'],
     judgeTests: ['saveItem 覆盖整条；可选字段缺席时不留 null / undefined 键（.strict() 与 isUnread 都靠它）'],
@@ -1357,9 +1358,10 @@ export const MUTATIONS = [
     // 库事务失败时不把订阅写回 ⇒ config 已经删了、条目还在。退掉最后一个源时，下次装载会被
     // 「订阅映射丢了」的守卫判死，插件直接起不来（2026-11-14 评审发现的最坏形态）。
     // 判据：store-sqlite 的「deleteSubscription：库事务失败时把订阅原样写回」。
-    // 2026-11-20 R3-04 重锚：退订失败的回写从 writeFeeds(() => before) 改成 updateConfig 整份回写
+    // 2026-11-20 R3-04 重锚：退订失败的回写从 writeFeeds(() => before) 改成整份回写
     // （顺序也要一起回滚）。守的仍是同一件事——失败后必须把订阅写回；锚点跟着编译产物走。
-    from: `                    updateConfig(configPath, (current) => {
+    // 2026-11-30 整份读改写收进 updateConfigFile，from 跟着产物改名。
+    from: `                    updateConfigFile(configPath, (current) => {
                         const restored = { ...current, feeds: before.feeds };
                         if (before.feedOrder === undefined)
                             delete restored.feedOrder;
@@ -1989,8 +1991,8 @@ export const MUTATIONS = [
   { id: 'folder-刷新写入丢目录', file: 'lib/store-sqlite.js',
     judges: ['folder-storage.test.mjs'],
     judgeTests: ['横切不变量：刷新、订阅写入、偏好保存、退订都不得丢目录'],
-    from: 'updateConfig(configPath, (current) => ({ ...current, feeds: change(current.feeds) }));',
-    to: 'updateConfig(configPath, (current) => ({ version: 1, feeds: change(current.feeds) }));' },
+    from: 'updateConfigFile(configPath, (current) => ({ ...current, feeds: change(current.feeds) }));',
+    to: 'updateConfigFile(configPath, (current) => ({ version: 1, feeds: change(current.feeds) }));' },
   // ⚠️ 刻意没有「缺 folder 键当未分类」这条变异：它实测是**等价变异** —— 删掉缺键守卫后，
   // 紧接着的「folder 必须是字符串或 null」同样拒绝 undefined（只是错误文案不同），
   // 没有任何输入会改变可观察行为。等价变异不入门槛（AGENTS.md；判定方法同 pitfalls §1 的正文容器）。
@@ -3584,8 +3586,9 @@ export const MUTATIONS = [
   { id: 'rsshub-源包删除不落盘', file: 'lib/source-pack.js',
     judges: ['source-pack.test.mjs'],
     judgeTests: ['删除 / 新增都落盘：重建控制器后删掉的仍不在、新加的仍在（A13）'],
-    from: 'writeConfigFile(configPath, { ...current, curatedSources: next });',
-    to: 'writeConfigFile(configPath, current);' },
+    // 2026-11-30 改走 updateConfigFile：变异退化成「原样返回 current」，等价于这次保存不落盘。
+    from: 'updateConfigFile(configPath, (current) => ({ ...current, curatedSources: next }));',
+    to: 'updateConfigFile(configPath, (current) => current);' },
 
   // ── R15 05：周测数据与可跑判定（2026-11-27）─────────────────────────────
   // 把周测的 failed 也写成 passed：1,271 条失败路由（实测）全部冒充「周测通过」，
@@ -3974,4 +3977,12 @@ export const MUTATIONS = [
     judgeTests: ['N10 源包清单取数失败：loadError 常驻、不弹通知；同类取数成功清空'],
     from: 'const state = get().sourcePack;\n\t\t\t\t\tif (state === void 0) return;\n\t\t\t\t\tset({ sourcePack: {\n\t\t\t\t\t\t...state,\n\t\t\t\t\t\tloading: false,\n\t\t\t\t\t\tloadError: failure instanceof Error ? failure.message : String(failure)',
     to: 'const state = get().sourcePack;\n\t\t\t\t\tif (state === void 0) return;\n\t\t\t\t\tnotify("error", failure instanceof Error ? failure.message : String(failure));\n\t\t\t\t\tset({ sourcePack: {\n\t\t\t\t\t\t...state,\n\t\t\t\t\t\tloading: false,\n\t\t\t\t\t\tloadError: failure instanceof Error ? failure.message : String(failure)' },
+  // ── config.json 唯一写口（2026-11-30，架构改进候选 1）────────────────────
+  // updateConfigFile 若退化成「不读旧文件、只拿空基线」，连续两次改不同键时后一次会把
+  // 前一次整份盖掉。判据在 tests/config-file-update.test.mjs 的第一、二条。
+  { id: 'config-update 不读旧文件', file: 'lib/storage/config-file.js',
+    judges: ['config-file-update.test.mjs'],
+    judgeTests: ['updateConfigFile：连续两次改不同键，两个都活（没有整份覆盖）'],
+    from: 'const current = readConfigFile(path);\n    return writeConfigFile(path, change(current));',
+    to: 'const current = { version: 1, feeds: {} };\n    return writeConfigFile(path, change(current));' },
 ]
