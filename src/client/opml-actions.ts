@@ -6,10 +6,11 @@
  */
 import type { OpmlExportResult, OpmlImportResult } from '../shared.js'
 import type { NoticeLevel } from './notices.js'
-import type { ReaderStoreDeps, ReaderState } from './store.js'
+import type { ReaderStoreDeps, StateSlice } from './store.js'
 
 export interface OpmlActionHost {
-  set: (patch: Partial<ReaderState>) => void
+  // 跨域只写订阅域的忙态与导入报告；没有 get。
+  set: (patch: Partial<StateSlice<'feedsBusy' | 'importReport'>>) => void
   rpc: ReaderStoreDeps['rpc']
   saveFile: ReaderStoreDeps['saveFile']
   /** 导入完重取当前页（宿主侧已写入订阅，本地必须跟上）。 */

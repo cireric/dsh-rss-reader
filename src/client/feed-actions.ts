@@ -11,11 +11,12 @@
 import type { BackfillReport, DiscoveryResult, OpmlImportResult, ProbeResult } from '../shared.js'
 import { rsshubNamespaceOf } from '../rsshub-source.js'
 import type { NoticeLevel } from './notices.js'
-import type { ReaderStoreDeps, ReaderState } from './store.js'
+import type { ReaderStoreDeps, StateSlice } from './store.js'
 
 export interface FeedActionHost {
-  get: () => ReaderState
-  set: (patch: Partial<ReaderState>) => void
+  // 跨域登记：filter / navCursor / navSelection（退订后把当前范围回落）。
+  get: () => StateSlice<'discovery' | 'feeds' | 'filter' | 'navCursor' | 'navSelection'>
+  set: (patch: Partial<StateSlice<'discovery' | 'feedsBusy' | 'filter' | 'importReport' | 'navCursor' | 'navSelection'>>) => void
   rpc: ReaderStoreDeps['rpc']
   reload: () => Promise<void>
   /** 退订掉当前选中的源之后要把回落后的导航记下来（否则重开面板又回到一个已不存在的源）。 */

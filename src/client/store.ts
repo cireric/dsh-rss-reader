@@ -360,6 +360,14 @@ export interface ReaderState {
 }
 
 /**
+ * 动作工厂能看见的那片 state：`get` / `set` 只拿这个 Pick，没列进来的字段读写都编译不过。
+ *
+ * 为什么不是 `Partial<ReaderState>`：那是「谁都能写全部 50 个字段」，四块写权限只活在注释里。
+ * 收成 Pick 之后，跨域写入必须在切片里显式登记；新 state 字段不会默认对所有人开放。
+ */
+export type StateSlice<K extends keyof ReaderState> = Pick<ReaderState, K>
+
+/**
  * 调一个端点并解信封；失败抛出 `RpcError`，由面板渲染。
  *
  * endpoint 收的是 shared.ts 的 Endpoint（= ENDPOINT_NAMES 派生）：拼错名字从「运行时收一个
@@ -464,6 +472,9 @@ const browserDeps: ReaderStoreDeps = {
 | 探索 | `explore`（目录页累计行 / q + category + namespace / loading / loadError / 表单草稿 / 回执 / 拼好的地址） | openExplore / closeExplore / setExploreQuery / hideExploreNamespace / loadMoreExplore / selectExploreRoute / setExploreDraftValue / buildExploreAddress / addExploreSubscription | 订阅只经 `addFeed`（订阅域入口），自己只写 `explore`；`view: 'explore'` 与设置页同一条跨域规则（左栏导航 / 切过滤 / 切档经列表域入口退出）；拼地址只调宿主端点，模板判据读 `explore-template.ts` |
 | 精选源 | `sourcePack`（清单 / 搜索词 / 分类 / 加源表单与校验结果 / 勾选 / 行内编辑草稿 / 导入结果 / saving / importing / loadError / 告警） | openSourcePack / closeSourcePack / loadSourcePack / setSourcePackQuery / setSourcePackCategory / toggleSourcePackSelection / importSelectedSourcePack / openSourcePackForm / closeSourcePackForm / setSourcePackDraft / probeSourcePackUrl / saveSourcePackDraft / removeSourcePackEntry / openSourcePackEditor / setSourcePackEditDraft / cancelSourcePackEdit / saveSourcePackEdit / restoreSourcePackSeed | 只调 `sourcePack` / `saveSourcePack` / `opmlImport` 三个端点；加源解析借 `discoverFeeds`（不新造校验引擎）；导入所选走现有 `opmlImport`（不新增导入端点、不跳过校验，30 条上限只在客户端拦）。删条目 / 改分类备注 / 导入**都不**新开写路径：只有 `saveSourcePack` 整份替换 —— 清单不是订阅是这一域的核心不变量。`view: 'sourcePack'` 与设置页同一条跨域规则 |
 | 通知 | `notices` / `noticeDurationMs` | notify / dismissNotice / pauseNotice / resumeNotice / clearNotices / setNoticeDurationMs | 允许读 `now()`；定时器与暂停剩余毫秒放**模块内 Map**、不进 state。`noticeDurationMs` 与 showUnread / reading 同属视图记忆，改动经 persistView 整份落盘；队列只在入队时刻读当下时长，不回溯已在队列里的通知。`flushViewMemory` 调 `clearNotices()`（同一处 cleanup、职责分开） |
+ *
+ * **2026-11-30 起这张表由编译器守**：每个 `*ActionHost` 的 `get` / `set` 只收 `StateSlice<…>`，
+ * 没列进切片的字段读写都编译不过；跨域写入在切片里显式登记（与上表的例外逐条对应）。
  *
  * `view` / `article` 是跨域呈现状态：列表的 openArticle / retryArticle / closeArticle 与 setFilter、
  * 搜索的 submitSearch、导航的 selectNav（经列表域入口）、toggleFeeds 与设置域的 open/closeSettings

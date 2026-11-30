@@ -13,11 +13,12 @@ import { parsePathTemplate, prefillValues } from '../explore-template.js'
 // R15 06：hideNsfw 的默认值只有 rsshub-prefs.ts 一处（缺省 = 隐藏 NSFW）。
 import { effectiveHideNsfw } from '../rsshub-prefs.js'
 import type { NoticeLevel } from './notices.js'
-import type { ExploreState, ReaderState, ReaderStoreDeps } from './store.js'
+import type { ExploreState, ReaderStoreDeps, StateSlice } from './store.js'
 
 export interface ExploreActionHost {
-  get: () => ReaderState
-  set: (patch: Partial<ReaderState>) => void
+  // 跨域登记：view（进入 / 退出探索页），与设置页同一条呈现规则。
+  get: () => StateSlice<'explore' | 'onlyRunnable' | 'rsshubSettings' | 'view'>
+  set: (patch: Partial<StateSlice<'explore' | 'onlyRunnable' | 'view'>>) => void
   rpc: ReaderStoreDeps['rpc']
   /**
    * 订阅的唯一入口（feed-actions 的 addFeed）。探索只把拼好的 URL 交给它，

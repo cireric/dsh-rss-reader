@@ -30,7 +30,7 @@ import { selectionExists } from './nav-model.js'
 import { relativeTime } from './relative-time.js'
 import { displayWindowRequestOf, type DisplayWindowRequest } from './window-control.js'
 import type { NoticeLevel } from './notices.js'
-import type { Filter, MarkAllRange, ReaderState, ReaderStoreDeps } from './store.js'
+import type { Filter, MarkAllRange, ReaderState, ReaderStoreDeps, StateSlice } from './store.js'
 
 /** 「全部标记已读」的撤销窗口（跟着 undo 状态走，所以在列表域这一侧）。 */
 const UNDO_WINDOW_MS = 5000
@@ -39,10 +39,24 @@ const UNDO_WINDOW_MS = 5000
 const RANGE_DAYS: Record<MarkAllRange, number | undefined> = { all: undefined, day: 1, week: 7, month: 30 }
 
 export interface ListActionHost {
-  get: () => ReaderState
+  // 切片 = 列表域自有字段 + 跨域登记：
+  //   账目（unread / perFeedUnread / unreadSplit / accountWindow 只由回包整份覆盖）；
+  //   订阅行内刷新（feedRefreshBusy / feedRefreshNextAt）；
+  //   overview 整份落地（feeds / folders / tags）；
+  //   跨域呈现（view / article，切过滤 / 切档退出正文与设置页）。
+  get: () => StateSlice<
+    | 'article' | 'displayWindow' | 'feedRefreshBusy' | 'feedRefreshNextAt' | 'feeds' | 'filter'
+    | 'items' | 'loading' | 'loadingMore' | 'markAllRange' | 'navSelection' | 'nextCursor'
+    | 'perFeedUnread' | 'search' | 'selectedId' | 'undo' | 'unread' | 'view'
+  >
   /** 与宿主的唯一通道（账目动作、取数与正文都走它）。 */
   rpc: ReaderStoreDeps['rpc']
-  set: (patch: Partial<ReaderState>) => void
+  set: (patch: Partial<StateSlice<
+    | 'accountWindow' | 'article' | 'displayWindow' | 'explore' | 'feedRefreshBusy' | 'feedRefreshNextAt'
+    | 'feeds' | 'filter' | 'folders' | 'items' | 'layout' | 'loadError' | 'loading' | 'loadingMore'
+    | 'markAllRange' | 'navCursor' | 'nextCursor' | 'perFeedUnread' | 'selectedId' | 'showUnread'
+    | 'tags' | 'undo' | 'unread' | 'unreadSplit' | 'view'
+  >>) => void
   /** 切过滤是「关键动作」：要写视图记忆（persistView 的归属仍按票据 05 的裁定留在 store）。 */
   persistView: () => void
   /**
@@ -486,7 +500,7 @@ export function createListActions(host: ListActionHost) {
    * 只能按已加载的 itemIds 快照标（行为与本轮之前逐字相同）。
    * 虚拟视图（全部/未读/星标）用 `all: true`：整个库按显示窗与过滤求值。
    */
-  const markAllScopeOf = (state: ReaderState):
+  const markAllScopeOf = (state: StateSlice<'search' | 'navSelection'>):
     | { feedId: string } | { folder: string } | { tagId: string } | { all: true } | undefined => {
     if (state.search !== undefined) return undefined
     const nav = state.navSelection

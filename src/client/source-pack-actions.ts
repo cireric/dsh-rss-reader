@@ -14,7 +14,7 @@
 import { isHttpUrl, type CuratedSourceEntry, type DiscoveryResult, type OpmlImportResult, type SourcePackSaveResult, type SourcePackSnapshot } from '../shared.js'
 import { buildSourcePackOpml } from './source-pack-opml.js'
 import type { NoticeLevel } from './notices.js'
-import type { ReaderState, ReaderStoreDeps } from './store.js'
+import type { ReaderStoreDeps, StateSlice } from './store.js'
 
 /**
  * 一次导入的条数上限（spec §4.3.2）。宿主会对每条逐源抓取校验，30 条已经是「一次请求跑几十秒」
@@ -84,8 +84,9 @@ export interface SourcePackState {
 }
 
 export interface SourcePackActionHost {
-  get: () => ReaderState
-  set: (patch: Partial<ReaderState>) => void
+  // 跨域登记：view（进入 / 退出精选源页）。
+  get: () => StateSlice<'sourcePack' | 'view'>
+  set: (patch: Partial<StateSlice<'sourcePack' | 'view'>>) => void
   rpc: ReaderStoreDeps['rpc']
   now: ReaderStoreDeps['now']
   /** 统一通知队列（FR-03 05）：成功回执与动作失败都走这里，旧 notice / error 字段已删除。 */

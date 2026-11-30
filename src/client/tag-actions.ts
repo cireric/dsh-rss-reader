@@ -12,11 +12,12 @@
  */
 import type { TagView } from '../shared.js'
 import type { NoticeLevel } from './notices.js'
-import type { ReaderStoreDeps, ReaderState } from './store.js'
+import type { ReaderStoreDeps, StateSlice } from './store.js'
 
 export interface TagActionHost {
-  get: () => ReaderState
-  set: (patch: Partial<ReaderState>) => void
+  // 跨域登记：items（乐观改 tagIds，失败回取当前页）。
+  get: () => StateSlice<'items' | 'navSelection' | 'selectedId' | 'tags'>
+  set: (patch: Partial<StateSlice<'items' | 'tags'>>) => void
   rpc: ReaderStoreDeps['rpc']
   log: ReaderStoreDeps['log']
   /** 改完标签后要让「上次看到哪儿」跟上（删掉当前标签时回落虚拟视图）。 */

@@ -6,12 +6,13 @@
  * 它们写 navSelection / navCursor / navVisible / foldedFolders，并在需要时经 host 的
  * persistView 记住选中（票据里那条「persistView 归谁」的待定项，按共享模块处理：由 host 注入）。
  */
-import type { NavCursor, NavSelection, ReaderStoreDeps, ReaderState } from './store.js'
+import type { NavCursor, NavSelection, ReaderStoreDeps, StateSlice } from './store.js'
 import { navCursorKey, navRowsOf, sameNavSelection } from './nav-model.js'
 
 export interface NavActionHost {
-  get: () => ReaderState
-  set: (patch: Partial<ReaderState>) => void
+  // 跨域登记：filter（虚拟视图行就是过滤切换）、view（切导航退出正文 / 设置页）。
+  get: () => StateSlice<'feeds' | 'foldedFolders' | 'folders' | 'navCursor' | 'navSelection' | 'navVisible' | 'search' | 'tags' | 'view'>
+  set: (patch: Partial<StateSlice<'filter' | 'foldedFolders' | 'navCursor' | 'navSelection' | 'navVisible' | 'view'>>) => void
   reload: () => Promise<void>
   persistView: () => void
   relocateSelection: () => void

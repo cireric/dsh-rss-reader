@@ -33,7 +33,7 @@ import { addBatchUsage, EMPTY_TRANSLATE_USAGE, translateUsageDeltaOf, type Trans
 import { appliedEntryOf, batchFailureReasonOf, requestItemsOf, usageDeltaOfFailure } from './translate-entry.js'
 import { hasTranslations, nextTranslationMode, type TranslationEntry, type TranslationMode } from './translate-state.js'
 import type { NoticeLevel } from './notices.js'
-import type { ReaderState, ReaderStoreDeps } from './store.js'
+import type { ReaderStoreDeps, StateSlice } from './store.js'
 
 /** 连续多少批失败就整篇停止（spec §4.7 / D15）：三批。 */
 const TRANSLATE_MAX_CONSECUTIVE_FAILURES = 3
@@ -45,7 +45,7 @@ export function translationKeyOf(itemId: string, contentVersion: string, target:
 
 /** 从 store 快照里取某篇正文的译文；正文版本或语言不同都取不到（旧译文不冒充）。 */
 export function translationEntryOf(
-  state: ReaderState,
+  state: StateSlice<'translations'>,
   itemId: string,
   contentVersion: string | undefined,
   target: TargetLanguage = DEFAULT_TARGET_LANGUAGE,
@@ -55,8 +55,9 @@ export function translationEntryOf(
 }
 
 export interface TranslateActionHost {
-  get: () => ReaderState
-  set: (patch: Partial<ReaderState>) => void
+  // 切片只含翻译域；article / settings / view 只读，译文不写回条目。
+  get: () => StateSlice<'article' | 'settings' | 'translateConfirm' | 'translatePending' | 'translateTarget' | 'translationInfo' | 'translationMode' | 'translations' | 'view'>
+  set: (patch: Partial<StateSlice<'translateConfirm' | 'translatePending' | 'translateTarget' | 'translationInfo' | 'translationMode' | 'translations'>>) => void
   rpc: ReaderStoreDeps['rpc']
   log: ReaderStoreDeps['log']
   /** 目标语言属于视图记忆（ViewPreferences.translateTarget），改动要走整份落盘。 */

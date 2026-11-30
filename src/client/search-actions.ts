@@ -10,11 +10,12 @@
  *  - reset 暴露给别的域（setFilter / selectNav / select 都要调），不再各自摸内部状态。
  */
 import type { ItemView, SearchPage, SearchQuery } from '../shared.js'
-import type { ReaderStoreDeps, ReaderState } from './store.js'
+import type { ReaderStoreDeps, StateSlice } from './store.js'
 
 export interface SearchActionHost {
-  get: () => ReaderState
-  set: (patch: Partial<ReaderState>) => void
+  // 跨域登记：借列表域的展示槽（items / selectedId / nextCursor / loading / loadError）与 view。
+  get: () => StateSlice<'feeds' | 'filter' | 'items' | 'navSelection' | 'search' | 'searchRevision' | 'selectedId'>
+  set: (patch: Partial<StateSlice<'article' | 'items' | 'loadError' | 'loading' | 'loadingMore' | 'nextCursor' | 'search' | 'searchRevision' | 'selectedId' | 'view'>>) => void
   rpc: ReaderStoreDeps['rpc']
   newAbortController: ReaderStoreDeps['newAbortController']
   nextListVersion: () => number

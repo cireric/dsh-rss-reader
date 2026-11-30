@@ -8,7 +8,7 @@
 import type { RsshubSettingsSnapshot, RsshubTestResult, SettingsSnapshot } from '../shared.js'
 import { changedNumberTunableKeys, type TunableKey } from '../settings-schema.js'
 import type { NoticeLevel } from './notices.js'
-import type { ReaderState, ReaderStoreDeps } from './store.js'
+import type { ReaderStoreDeps, StateSlice } from './store.js'
 
 /**
  * 一次保存的结果（给设置页组件渲染就地反馈）。
@@ -53,8 +53,9 @@ export type ResetSettingsResult =
   | { readonly ok: false; readonly message: string }
 
 export interface SettingsActionHost {
-  get: () => ReaderState
-  set: (patch: Partial<ReaderState>) => void
+  // 跨域登记：view（打开 / 关闭设置页）。
+  get: () => StateSlice<'rsshubSettings' | 'settings' | 'view'>
+  set: (patch: Partial<StateSlice<'rsshubSettings' | 'rsshubSettingsError' | 'settings' | 'settingsError' | 'settingsWarningDismissed' | 'view'>>) => void
   rpc: ReaderStoreDeps['rpc']
   log: ReaderStoreDeps['log']
   /** 统一通知队列（FR-03 02）：恢复默认成功不再写 `state.notice`。 */

@@ -10,11 +10,12 @@
  */
 import type { FolderView } from '../shared.js'
 import type { NoticeLevel } from './notices.js'
-import type { ReaderStoreDeps, ReaderState } from './store.js'
+import type { ReaderStoreDeps, StateSlice } from './store.js'
 
 export interface FolderActionHost {
-  get: () => ReaderState
-  set: (patch: Partial<ReaderState>) => void
+  // 跨域登记：filter / navCursor / navSelection（删掉当前文件夹后回落）。
+  get: () => StateSlice<'filter' | 'navCursor' | 'navSelection'>
+  set: (patch: Partial<StateSlice<'filter' | 'navCursor' | 'navSelection'>>) => void
   rpc: ReaderStoreDeps['rpc']
   /** 把宿主回包的目录落到 state（store 里的既有实现）。 */
   applyFolders: (folders: FolderView[]) => void
