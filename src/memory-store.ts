@@ -223,7 +223,7 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): MemoryStore
           starred: record.starred === true,
           kept: record.keptUnread === true,
           recency,
-          articleChars: 0,
+          articleChars: record.article === undefined ? 0 : articleCharsOf(record.article),
           summaryChars: record.summary?.length ?? 0,
         })
       }

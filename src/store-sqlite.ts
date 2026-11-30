@@ -1,8 +1,7 @@
 /**
  * SQLite 版 ReaderStore（Task 3）：窄接口一字不改，只换实现。
  *
- * **为什么必须有它**：旧实现（`src/store.ts` 的 `createStore`）站在存储域上，而域是
- * 「整份进内存 + 每次写整份重写」的模型 —— 一源 500 条标已读要 4312 ms（实测，Task 1 基线），
+ * **为什么必须有它**：旧的存储域方案（已退役）是「整份进内存 + 每次写整份重写」的模型 —— 一源 500 条标已读要 4312 ms（实测，Task 1 基线），
  * 因为 500 次 `saveItem` 就是 500 次整份 JSON 重写。本文件把同一个接口落到 `node:sqlite` 上，
  * 所以 `refresh.ts` / `endpoints.ts` 的编排一行都不用改。
  *
@@ -11,10 +10,8 @@
  * 所以 `saveFeed` / `listFeeds` / `viewPreferences` 读写的都是同一份文件：两处各存一份订阅
  * 迟早会分家，而那正是「备份里少了一半源」这类问题的来源。
  *
- * **不 import `src/store.ts` 的运行时依赖**：它顶层 import 了
- * `@deepseek-ai/dsh-storage-domain`，而本模块走的是自持路径 —— 真 import 会把那个包留在
- * 「不用它却还依赖它」的状态（Task 8 才摘装配）。`import type` 编译后整行消失（可核
- * `lib/store-sqlite.js`），接口仍由 tsc 在本文件内**结构比对**，签名字眼一字不差依旧是编译器保证的。
+ * **只 import `src/store.ts` 的类型**：它现在是纯契约（候选 5 退役了旧存储域适配器），
+ * `import type` 编译后整行消失（可核 `lib/store-sqlite.js`），接口仍由 tsc 在本文件内**结构比对**。
  *
  * **行与正文同生同死**：正文进 `texts` 表（spec §11.2），每次写入都在**一个事务**里先写 items
  * 行、再写正文行 —— 「行在、正文没在」这种半写状态在这条路径上不可能出现。

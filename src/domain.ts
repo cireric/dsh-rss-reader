@@ -15,19 +15,13 @@
  *     `normalizeLegacyArticle` 的老调用方（迁移）没了，但它仍是**老正文形状的唯一转换口径**
  *     —— store-sqlite 的 writeArticle 拒绝写入该形状时指的就是它，测试由
  *     tests/domain.test.mjs 与 tests/store-sqlite.test.mjs 两处钉住（它是兼容读的一道保险）。
- *   - 下文的 `readerDomain`（`defineDomain`）目前**仅**由 src/store.ts 的 `createStore`
- *     使用，而 createStore 是**旧存储域适配器**，只为测试里的「旧实现 ↔ 自持实现」同义性
- *     断言保留（见 tests/overview-paging.test.mjs，也是 scripts/mutation-test.mjs 的判据）。
- *     它已不在生产路径上，但**它让本模块仍 import 存储域包**（defineDomain/domainTable 是
- *     运行期符号，不是类型）⇒ `package.json` 的 peerDependency 与 `build.sh` 的 link_pkg
- *     **暂时都不能删**（删了从零 build 报 TS2307，Task 8 实测）。删它要连 createStore 一起走。
+ *   - 旧的 `readerDomain`（`defineDomain`）与 `createStore` 已随 2026-12-01 候选 5 退役：
+ *     本模块不再 import 存储域包，`package.json` 的 peerDependency 与 build link 同步删除。
  *
  * 记录 schema 用 zod——与设施的老约定一致，且 z.infer 出的类型是 store/端点/迁移三方
  * 共享的那一份；插件 Config 用 schemastery——那是宿主约定，别混。
  */
 import { z } from 'zod'
-import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain'
-import { DEFAULT_VIEW_PREFERENCES } from './preferences.js'
 
 export const feedRecordSchema = z.object({
   url: z.string().min(1),
@@ -228,60 +222,3 @@ export const cursorRecordSchema = z.object({
   cursorAt: z.string().optional(),
 }).strict()
 export type CursorRecord = z.infer<typeof cursorRecordSchema>
-
-/**
- * 域版本 2 = 正文缓存从「纯文本段落」改成「结构化块」（2026-10-07）。
- *
- * 关于「什么时候能删掉 legacy 的 paragraphs 字段」——2026-10-07 实测把两条路都堵死了
- * （这一节连同下面的 `readerDomain` 现在都是**历史**：自持存储后装载路径一次也不打开存储域，
- *  保留的原因见下面的注释）：
- *
- * ① **不能靠版本号**：spec 的 compatibleVersions 注释说的是「per-record backend 会读version 在列表里
- *    的文档」，而本域用的是默认的 **single** layout ⇒ 版本是**硬相等**检查。实测把 version 升到 2
- *    并声明 compatibleVersions: [1] 之后，打开域直接失败：unit 'rss_reader': stored version 1 !=
- *    expected 2（数据没被写坏，失败发生在任何写入之前，已回滚）。
- * ② **不能靠 onInvalidRecord: 'backup-and-skip'**：那是给「可丢弃的派生数据」的，而 items 表里混着
- *    用户的已读态与星标，skip 会把它们一起丢掉。
- *
- * 所以现状是：**schema 继续声明 paragraphs（只为兼容读）**—— 它是老域文件年代的形状，
- * 写成列也落不进 `texts`（那列存的是 blocks），写侧只会**响亮拒绝**（store-sqlite 的 writeArticle）。
- * 转换口径 `normalizeLegacyArticle` 仍在，但**调用方已随迁移一起下线**：装载路径不再全表跑它。
- * 要真正删掉这个字段，只剩「换 per-record layout」或「一次性数据迁移脚本」两条路，都得单独评估。
- */
-export const readerDomain = defineDomain({
-  name: 'rss_reader',
-  version: 1,
-  /**
-   * UI 偏好的**单例槽**（两列布局任务 7 的视图记忆）。
-   *
-   * 为什么走 global 而不是新增一张表：global 与 tables 并列，**不是表**，所以它既不触发
-   * 「域的表集合」变更、也与 version 无关 —— 老用户不必升级数据。原先只有「加表」与
-   * 「塞进 Config」两条路，前者要动 schema、后者会把 UI 状态混进订阅源配置面。
-   *
-   * schema 刻意是 **z.unknown() + 非 null 细化**，不是逐字段的严格形状。两个理由：
-   *
-   * ① 设施**要求**它拒绝 null（lib/types/spec.d.ts:83-89）：媒介用 null 表示「从未写过」，
-   *    可空就会让「存进去的 null」与「没写过」不可区分，重开后静默变回 initial。
-   *    所以这条细化只做一件事 —— 把 null 挡在外面。
-   * ② 校验分两层：这里只管**媒介层面的合法性**（非 null、任何值都能存），形状归一化交给
-   *    preferences.ts 的 sanitizeViewPreferences 在**读写两端**做。若把严格形状写在这里，一条存坏的
-   *    偏好就会让整个域打不开（invalid-record 是开域失败，不是「这一项读不出来」）——
-   *    拿用户的面板当赌注去换一个「schema 更严谨」的外观，不值。
-   *
-   * ⇓ 老用户（域文件里没有 global）能否打开：**2026-10 实测可以**。构造真实老文件
-   *（unit v1、有表无 global，以及 global: null 两种形态），经真实 JsonStorageBackend +
-   * DomainFacility 打开：两者都成功，global.get() 回落到 initial，原有表记录原样在，
-   * 首次 set 后文件被就地补上 global 且 version 仍是 1。判据在
-   * tests/nav-persistence.test.mjs 的「老域（文件里没有 global）能正常打开并回落到 initial」。
-   * **不要**因为「文档说可以」就省掉这条用例 —— 这正是本仓库升 version 那次翻车的同一类赌注。
-   */
-  global: {
-    schema: z.unknown().refine((value) => value !== null),
-    initial: DEFAULT_VIEW_PREFERENCES as unknown,
-  },
-  tables: {
-    feeds: domainTable<string, FeedRecord>(feedRecordSchema),
-    items: domainTable<string, ItemRecord>(itemRecordSchema),
-    cursors: domainTable<string, CursorRecord>(cursorRecordSchema),
-  },
-})

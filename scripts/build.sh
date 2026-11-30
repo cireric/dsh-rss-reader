@@ -124,19 +124,9 @@ link_pnpm zod zod
 # 自持存储的路径解析（resolveDshHome）：$DSH_HOME 的优先级语义（空白视为未设置）只有官方实现里
 # 有，src/storage/paths.ts 曾手抄过一份，在 DSH_HOME 为纯空白时会把数据落到 CWD 上（Task 7 已删）
 # ⚠️ 这条 link **不只是编译期**：src/storage/paths.ts 在**运行期** import 它（storageRoot 每次装载都会走），
-# 所以它与 dsh-storage-domain 一样在 package.json 里申报为 peerDependency ——
+# 所以它在 package.json 里申报为 peerDependency ——
 # 漏掉那个申报的后果是「在别的机器上装载时模块解析失败」（2026-10-11 终检评审 A1 抓出的正是它）。
 link_pkg @deepseek-ai/dsh-home-paths packages/util/home-paths
-# ⚠️ 存储域这条 link **不再**服务于装载路径（Task 8 起插件一次也不 open 存储域），
-# 但**还不能删**：src/domain.ts 里那行 import { defineDomain, domainTable }（定义 readerDomain 的）是**运行期**
-# import，src/store.ts 里那行 import type { Domain } 是类型 import。删了这条，从零 build 直接 TS2307 ×2
-# （实测，隔离副本里验过）。**这里刻意不写行号**：本文件的注释会随上面每次编辑漂移，
-# 而「死行号」正是本轮在 paths.ts:5 与本行同时修掉的那类错误（源码核对：符号名不会漂）。
-# 唯一的消费者是旧适配器 src/store.ts 的 createStore —— 它只被测试当
-# 「旧实现 ↔ 自持实现」的同义性基线驱动（tests/overview-paging.test.mjs，且是变异门槛里
-# 「paging-旧实现谓词的 id 方向写反」那条的判据）。等那套基线撤掉，这里和 package.json 的
-# peerDependency 才能一起删。
-link_pkg @deepseek-ai/dsh-storage-domain packages/storage/storage-domain
 link_pkg @deepseek-ai/dsh-client-connection packages/client/connection
 link_pkg @deepseek-ai/dsh-host-webserver packages/host/webserver
 

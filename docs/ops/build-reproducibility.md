@@ -18,7 +18,6 @@
 | `zod` | 顶层的 `node_modules/zod`（→ `.pnpm/zod@4.6.6`） | **运行期**（端点参数校验） |
 | `schemastery` | `vendor/schemastery` | **运行期**（`Config` 的 schema 本体） |
 | `@deepseek-ai/dsh-home-paths` | `packages/util/home-paths` | **运行期**（`$DSH_HOME` 解析） |
-| `@deepseek-ai/dsh-storage-domain` | `packages/storage/storage-domain` | **运行期**（`src/domain.ts` 的 `defineDomain`，见 §6 的注） |
 | `cordis` / `@deepseek-ai/cordis` | `vendor/cordis` | 类型（`Context`）；两个名字都要链，socket 增强按带 scope 的名字写 |
 | `@deepseek-ai/dsh-tools` | `packages/core/tools` | 类型（`ToolDefinition`） |
 | `@deepseek-ai/dsh-client-connection` / `-host-webserver` | `packages/client/connection` / `packages/host/webserver` | 类型（`import type {}` 的模块增强） |
@@ -122,11 +121,12 @@ PATH=<checkout>/node_modules/.bin:$PATH npm run mutation -- --workers 1
 
 6. **干净 checkout 不能直接构建**：被 link 的包 `main`/`types` 都指向 `lib/`，而 `lib/` 不进 git（`git ls-files` 为空）；只跑 `pnpm install` 时 `tsc` 直接 TS2307、运行期 `ERR_MODULE_NOT_FOUND`（2026-11-30 实测，探针目录）。换机器要先跑 harness 的 host/client 编译与 tsdown bundle（`scripts/compile-referenced-projects.ts`），这也是 CI 方案的成本大头。
 
-## 6. 一个容易误删的条目
+## 6. 一个曾经容易误删的条目（2026-12-01 已消除）
 
-`@deepseek-ai/dsh-storage-domain` 已经**不在装载路径**上（插件自持 SQLite），但 `src/domain.ts` 的
-`defineDomain/domainTable` 是**运行期** import，删掉这条 link 会让从零构建直接 `TS2307`（实测过）。
-「运行路径不用」≠「可以删依赖声明」，判据是那条 import 在不在编译图里。
+`@deepseek-ai/dsh-storage-domain` 曾因 `src/domain.ts` 的 `defineDomain/domainTable` 是**运行期**
+import 而不能删；候选 5 退役旧适配器 `createStore` / `readerDomain` 后，这条 link 与
+peerDependency 已一并删除，构建图里不再有存储域包。教训保留：「运行路径不用」≠「可以删依赖声明」，
+判据是那条 import 在不在编译图里。
 
 ## 7. 方案（A 已落地 2026-11-14；B/C 未采纳）
 
@@ -135,7 +135,7 @@ PATH=<checkout>/node_modules/.bin:$PATH npm run mutation -- --workers 1
 | 方案 | 做法 | 代价 / 风险 |
 |---|---|---|
 | **A. 维持现状（✅ 已落地）** | 不引入锁文件；根目录 `dsh-version.json` 记「验证过的版本 + 兼容线」，`scripts/build.sh` 在链接前断言：不同 `0.2.x` ⇒ **拒绝构建**，同一线但不同补丁/rc ⇒ 告警放行 | 仍然「换台机器要先有同版本的 DSH 源码」；但零新依赖、零新流程 |
-| **B. 离线包缓存** | 把 §1 里 17 个 link 目标 `npm pack` 成 tarball 放进仓库/制品库，构建改为解包 | 仓库体积变大；tarball 与源码树的一致性要自己维护 |
+| **B. 离线包缓存** | 把 §1 里 16 个 link 目标 `npm pack` 成 tarball 放进仓库/制品库，构建改为解包 | 仓库体积变大；tarball 与源码树的一致性要自己维护 |
 | **C. 真锁文件** | 把这些包发布到可访问的 registry（或私有 registry）→ `package-lock.json` → `npm ci` | **需要新的依赖来源与凭证**，按 AGENTS.md 必须先授权；且与「从 checkout 现链」的既有机制二选一 |
 
 **A 的落地内容**：`dsh-version.json`（`tested: 0.2.1-rc.5` / `line: 0.2`）+ `scripts/build.sh` 的版本断言。

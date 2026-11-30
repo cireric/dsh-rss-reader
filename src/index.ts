@@ -44,10 +44,8 @@ export const name = '@dsh-external/dsh-rss-reader'
  * ⚠️ 这里曾声明过 `storageDomain`，Task 8 随自持存储一并摘掉：插件不再打开任何存储域，
  * 留着会让「切回存储域」看起来只差改一行代码，实际是数据已经搬走了、装回来只会读到空库。
  *
- * ⚠️ 但**依赖还在**（`package.json` 的 peerDependency + `build.sh` 的 link_pkg）：
- * `src/domain.ts` 仍 import `defineDomain`（定义 readerDomain），`src/store.ts` 仍 import type，
- * 删掉那条 link 会让从零 build 直接 TS2307（实测）。存活的唯一消费者是旧适配器 `createStore`，
- * 它只被测试当同义性基线用（见 scripts/build.sh 的注释）。**别把这三处的删除当成一步**。
+ * 2026-12-01（候选 5）：旧适配器 `createStore` 与 `readerDomain` 退役，`package.json` 的
+ * `@deepseek-ai/dsh-storage-domain` peerDependency 与 `build.sh` 的 link_pkg 已一并删除。
  */
 export const inject = ['connection', 'webServer', 'tools']
 

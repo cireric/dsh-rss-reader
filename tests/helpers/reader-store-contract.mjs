@@ -1,7 +1,7 @@
 /**
  * ReaderStore 的**可执行契约**（票据 01）。
  *
- * 为什么要有它：接口有 36 个方法、三份实现（自持 SQLite / 旧 JSON 适配器 / 内存替身），
+ * 为什么要有它：接口有 38 个方法、两份实现（自持 SQLite / 内存替身），
  * 但三份之间没有共同判据 —— 替身只实现 23 个，且比生产更宽松。于是「接口就是测试面」失效：
  * 调用方与测试跨的不是同一个接缝，某个实现悄悄放宽行为也没人喊。
  *
@@ -15,7 +15,6 @@ import { join } from 'node:path'
 import { openDatabase, migrateSchema } from '../../lib/storage/db.js'
 import { writeConfigFile } from '../../lib/storage/config-file.js'
 import { createSqliteStore } from '../../lib/store-sqlite.js'
-import { createStore } from '../../lib/store.js'
 import { createMemoryStore } from '../../lib/memory-store.js'
 import { DEFAULT_VIEW_PREFERENCES } from '../../lib/preferences.js'
 import { FolderError } from '../../lib/folders.js'
@@ -647,41 +646,7 @@ export function sqliteImpl() {
   }
 }
 
-/** 旧适配器：Map 支撑的域表 + global 槽（与生产同一份 createStore 代码）。 */
-export function legacyImpl() {
-  return {
-    label: 'legacy（旧 JSON 适配器）',
-    async open() {
-      const tables = { feeds: new Map(), cursors: new Map(), items: new Map(), readingProgress: new Map() }
-      let global
-      const handle = (name) => ({
-        get: (key) => tables[name].get(key),
-        has: (key) => tables[name].has(key),
-        entries: () => [...tables[name].entries()][Symbol.iterator](),
-        keys: () => [...tables[name].keys()][Symbol.iterator](),
-        get size() { return tables[name].size },
-        put: async (key, value) => { tables[name].set(key, value) },
-        delete: async (key) => tables[name].delete(key),
-        // 真域的 KvTable.update 在缺失键上抛 missing-key（store.ts:75 的契约就是这么写的）。
-        // 夹具不许比真域宽松 —— 否则「legacy 不拒绝缺失键」这种结论是夹具造出来的假象。
-        update: async (key, fn) => {
-          if (!tables[name].has(key)) throw new Error('missing-key：' + name + '/' + key)
-          const next = fn(tables[name].get(key))
-          tables[name].set(key, next)
-          return next
-        },
-      })
-      const domain = {
-        name: 'rss_reader',
-        table: handle,
-        global: { get: () => global, set: async (value) => { global = value } },
-      }
-      return { store: createStore(domain), async dispose() {} }
-    },
-  }
-}
-
-/** 内存版：第一等实现（src/memory-store.ts），不是「谁的私货」—— 与另外两份跑同一套契约。 */
+/** 内存版：第一等实现（src/memory-store.ts），与 sqlite 跑同一套契约。 */
 export function memoryImpl() {
   return {
     label: 'memory（第一等替身）',

@@ -1,11 +1,11 @@
 /**
- * 票据 01 的执行入口：同一组契约跑三份实现（内存替身待票据 02 补齐后接入）。
+ * 票据 01 的执行入口：同一组契约跑两份实现（生产 sqlite + 内存替身）。
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { contractCases, sqliteImpl, legacyImpl, memoryImpl } from './helpers/reader-store-contract.mjs'
+import { contractCases, sqliteImpl, memoryImpl } from './helpers/reader-store-contract.mjs'
 
-for (const impl of [sqliteImpl(), legacyImpl(), memoryImpl()]) {
+for (const impl of [sqliteImpl(), memoryImpl()]) {
   test('ReaderStore 契约 · ' + impl.label, async (t) => {
     for (const contractCase of contractCases) {
       await t.test(contractCase.name, async () => {

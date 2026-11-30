@@ -1,31 +1,26 @@
 /**
  * 视图记忆（两列布局任务 7）的契约测试。
  *
- * 钉三条：① 记住并恢复「上次看到哪儿」；② 持久化值不可信时回落默认且不抛错；
- * ③ **老域（文件里没有 global 键）补上 global 槽后仍能打开** —— 这条是本任务唯一的
- * 「推测必须先实测」项，见下面第三条用例的注释。
+ * 钉两条：① 记住并恢复「上次看到哪儿」；② 持久化值不可信时回落默认且不抛错。
+ * 旧存储域格式的「老域打开」用例已随候选 5 退役（生产不再打开存储域）。
  *
  * 三层各有各的判据，不互相替代：
  *   - 纯函数层：sanitizeViewPreferences 的形状归一化（读侧唯一判定点）；
  *   - 宿主端点层：viewPreferences / saveViewPreferences 与真实 ReaderStore 的接线；
  *   - 客户端层：真实构建产物 lib/client.js 里的 store，用桩传输喂持久化值 —— 恢复与写盘
  *     都是接线，而本仓库的历史故障几乎都出在接线上。
- * 第四条用例用**真实 JsonStorageBackend + 真实 DomainFacility + 真实 readerDomain** 打开一个
- * 手工构造的老文件 —— 只有这一层能证明「老用户没被锁在门外」。
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 import { createFakeChannel, loadClientModule } from './helpers/client-channel.mjs'
 import { overviewStub } from './helpers/overview-fixture.mjs'
 import { articleCharsOf } from '../lib/retention.js'
 import { createDispatch } from '../lib/endpoints.js'
 import { Config } from '../lib/config.js'
-import { readerDomain } from '../lib/domain.js'
-import { createStore } from '../lib/store.js'
 import { openDatabase, migrateSchema } from '../lib/storage/db.js'
 import { createSqliteStore } from '../lib/store-sqlite.js'
 import { sanitizeViewPreferences, DEFAULT_VIEW_PREFERENCES, DEFAULT_READING_PREFERENCES, READING_FONT_SIZES, READING_LINE_WIDTHS } from '../lib/preferences.js'
@@ -363,68 +358,11 @@ test('sanitizeViewPreferences：给了「源是否还在订」的判据时，未
   assert.notEqual(sanitizeViewPreferences(raw), raw)
 })
 
-/* =================== ①b 宿主真实适配器（lib/store.js 的 createStore） =================== */
-
 /**
- * 一个最小的 Domain 桩，只为驱动**真实的** createStore。
+ * 视图偏好的读侧校验 / 写侧归一：直接钉生产路径（createSqliteStore）。
  *
- * 为什么要这一层：下面端点层用的是本文件自己的内存桩，而生产路径走的是 createStore ——
- * 只测桩就等于「介质换成了我的理解」。这里把 Domain 的 table/global 两个面按真实接口填出来，
- * 让 createStore 里那两句 sanitizeViewPreferences 真的被执行。
- */
-function fakeDomain({ feedIds = [] } = {}) {
-  const tables = { feeds: new Map(), items: new Map(), cursors: new Map() }
-  for (const id of feedIds) tables.feeds.set(id, { url: id })
-  let global
-  const handle = (name) => ({
-    get: (key) => tables[name].get(key),
-    entries: () => [...tables[name].entries()][Symbol.iterator](),
-    keys: () => [...tables[name].keys()][Symbol.iterator](),
-    get size() { return tables[name].size },
-    put: async (key, value) => { tables[name].set(key, value) },
-    delete: async (key) => tables[name].delete(key),
-    update: async (key, fn) => { const next = fn(tables[name].get(key)); tables[name].set(key, next); return next },
-  })
-  return {
-    domain: { name: 'rss_reader', table: handle, global: { get: () => global, set: async (value) => { global = value } } },
-    readGlobal: () => global,
-    writeGlobal: (value) => { global = value },
-  }
-}
-
-test('真实 createStore：读侧校验坏值、写侧归一后才落库（生产路径，不是桩）', () => {
-  const { domain, readGlobal, writeGlobal } = fakeDomain({ feedIds: ['A'] })
-  const store = createStore(domain)
-
-  assert.deepEqual(store.viewPreferences(), DEFAULT_VIEW_PREFERENCES, '媒介还没有 global ⇒ 回落 initial')
-
-  // 写侧：未知源先归一再落库 —— 认不出的原值绝不许进媒介
-  return store.saveViewPreferences({ navSelection: { kind: 'feed', feedId: 'gone' }, filter: 'unread', navVisible: false })
-    .then((saved) => {
-      assert.deepEqual(saved, { navSelection: { kind: 'virtual' }, filter: 'unread', navVisible: false, showUnread: true, onlyRunnable: false, translateTarget: 'zh-CN', reading: DEFAULT_READING_PREFERENCES, noticeDurationMs: 10_000 })
-      assert.deepEqual(readGlobal(), saved, '落库的必须是归一后的值')
-      assert.deepEqual(store.viewPreferences(), saved, '读回来一致')
-
-      // 读侧：媒介里被塞了坏值时也不许透出去（这是读侧校验唯一能生效的位置）
-      writeGlobal({ navSelection: { kind: 'feed', feedId: 'gone' }, filter: 'bogus', navVisible: 1 })
-      assert.deepEqual(store.viewPreferences(), DEFAULT_VIEW_PREFERENCES, '坏值诚实回落，不编造也不透传')
-
-      // 在订的源必须保住（回落不能把正常记忆也吃掉）
-      writeGlobal({ navSelection: { kind: 'feed', feedId: 'A' }, filter: 'starred', navVisible: false })
-      assert.deepEqual(store.viewPreferences(), { navSelection: { kind: 'feed', feedId: 'A' }, filter: 'starred', navVisible: false, showUnread: true, onlyRunnable: false, translateTarget: 'zh-CN', reading: DEFAULT_READING_PREFERENCES, noticeDurationMs: 10_000 })
-    })
-})
-
-/**
- * 同一组契约，换到**生产路径**的自持存储上再钉一遍（Task 4 的 cutover）。
- *
- * 为什么两条都要留着，而不是把上面的 fakeDomain 换成它：那条同时是 `lib/store.js` 两个变异
- * 的判据（scripts/mutation-test.mjs 的 'persist-宿主读侧不校验' 与 'persist-宿主写侧不归一'）。
- * 删掉它、只留 SQLite 版，那两条变异就**幸存**了 —— 而门槛上「幸存」等于测试缺口。
- * 反过来只留旧那条也不够：Task 4 之后生产路径是 createSqliteStore，它一次都没被这组契约测过。
- *
- * 两条路径的共同判据（读侧归一、写侧归一再落库、未知源回落）在这里逐条重复，是刻意的：
- * 存储换介质时最容易发生的事，就是「旧实现的那条承诺没跟过来」。
+ * 旧存储域适配器的同形用例已随候选 5 退役；判据不变 —— 读侧归一、写侧归一再落盘、
+ * 未知源回落、在订的源保住。
  */
 test('真实 createSqliteStore：读侧校验坏值、写侧归一后才落库（cutover 后的生产路径）', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'rss-nav-sqlite-'))
@@ -1179,98 +1117,6 @@ test('阅读位置：同一个 store 卸载后再挂载（会话结束）会重�
   assert.equal(store.get().selectedId, 'a2', '第二次挂载必须重新读记忆并恢复选中')
   assert.equal(store.takeListScrollTop(2000), 300, '第二次挂载必须重新交接滚动位置')
   assert.equal(prefs.writes.length, 0, '两次恢复都只读不写')
-})
-
-/* ============================ ④ 老域能否打开（必须实测） ============================ */
-
-/**
- * 找真实的 JsonStorageBackend。
- *
- * 为什么必须是**真实后端**：站点要证明的是「老用户升级后还能打开域」，而版本检查、global 的
- * null 哨兵语义都发生在后端与设施的边界上（lib/types/spec.d.ts:83-89、storage-json 的 format.ts）。
- * 自己写一个内存 KvUnit 来「模拟」后端，等于把待验证的那一层换成我的理解 —— 那就是猜测冒充实测。
- * 本仓不链 dsh-storage-json（scripts/build.sh 只链了 storage-domain），故按 checkout 现取。
- */
-async function realJsonBackendClass() {
-  const home = process.env['HOME'] ?? ''
-  const candidates = [
-    process.env['DSH_CHECKOUT'], join(home, 'dsh-harness'), join(home, 'dsh'),
-    join(home, '.dsh', 'dsh-harness'), join(home, 'deepseek-harness'),
-  ].filter((candidate) => candidate !== undefined && candidate !== '')
-  const install = () => import('@deepseek-ai/dsh-storage-json').then((module) => module.JsonStorageBackend)
-  for (const checkout of candidates) {
-    const paths = [
-      join(checkout, 'packages', 'storage', 'storage-json', 'lib', 'index.js'),
-      join(checkout, 'apps', 'cli', 'node_modules', '@deepseek-ai', 'dsh-base', 'node_modules', '@deepseek-ai', 'dsh-storage-json', 'lib', 'index.js'),
-    ]
-    for (const path of paths) {
-      if (existsSync(path)) return (await import(pathToFileURL(path).href)).JsonStorageBackend
-    }
-  }
-  // 兜底：万一将来被链进 node_modules
-  try {
-    return await install()
-  } catch (error) {
-    throw new Error('找不到真实 @deepseek-ai/dsh-storage-json（本用例需要它；试过 ' + candidates.join(' / ') + '）：' + String(error))
-  }
-}
-
-/** 用真实后端 + 真实 DomainFacility 打开一个**手工构造的老域文件**。 */
-async function openRealDomain({ name, schema, initial, tables, fileContent }) {
-  const { DomainFacility, defineDomain, domainTable } = await import('@deepseek-ai/dsh-storage-domain')
-  const JsonStorageBackend = await realJsonBackendClass()
-  const dir = mkdtempSync(join(tmpdir(), 'rss-legacy-domain-'))
-  const file = join(dir, name + '.json')
-  writeFileSync(file, JSON.stringify(fileContent, null, 2) + '\n')
-  const backend = new JsonStorageBackend(dir)
-  const ctx = {
-    emit: () => {},
-    logger: { warn: (message) => console.warn('[legacy-domain]', message), error: (message) => console.warn('[legacy-domain]', message) },
-    storage: { backend: { get: (backendName) => (backendName === 'json' ? backend : undefined) } },
-  }
-  const facility = new DomainFacility(ctx, { backend: 'json', routes: {} })
-  const spec = defineDomain({ name, version: 1, global: { schema, initial }, tables })
-  return { domain: await facility.open(spec), file, dir }
-}
-
-test('老域（文件里没有 global）能正常打开并回落到 initial', async () => {
-  const { z } = await import('zod')
-  const tables = { feeds: (await import('@deepseek-ai/dsh-storage-domain')).domainTable(z.object({ url: z.string() }).strict()) }
-  const initial = { navSelection: { kind: 'virtual' }, filter: 'all', navVisible: true }
-  // ① 老文件**完全没有 global 键**（升级前写下的形态）② 老文件里 global 是 null（本机实测的形态）
-  const legacyVariants = {
-    '没有 global 键': { unit: { name: 'rss_reader_legacy_a', version: 1 }, tables: { feeds: { f1: { url: 'f1' } } } },
-    'global 为 null': { unit: { name: 'rss_reader_legacy_b', version: 1 }, global: null, tables: { feeds: { f1: { url: 'f1' } } } },
-  }
-  let index = 0
-  for (const [label, content] of Object.entries(legacyVariants)) {
-    index += 1
-    const name = 'rss_reader_legacy_' + (index === 1 ? 'a' : 'b')
-    const { domain, file } = await openRealDomain({
-      name,
-      // 与 src/domain.ts 的 global 槽**同一形状**：必须非 null，但形状不合格也不许拒绝
-      schema: z.unknown().refine((value) => value !== null),
-      initial, tables, fileContent: content,
-    })
-    assert.deepEqual(domain.global.get(), initial, label + '：媒介没有 global 时必须回落到 initial')
-    assert.equal(domain.table('feeds').size, 1, label + '：原有的表记录必须原样还在（老用户的数据没被弄丢）')
-
-    // 真的写一次：老文件被就地补上 global，且版本维持 1、表记录不丢
-    await domain.global.set({ navSelection: { kind: 'feed', feedId: 'f1' }, filter: 'unread', navVisible: false })
-    await domain.close()
-    const written = JSON.parse(readFileSync(file, 'utf8'))
-    assert.equal(written.unit.version, 1, '版本必须仍是 1 —— 升 version 会让老用户打不开域（src/domain.ts 有实测记录）')
-    assert.deepEqual(written.global, { navSelection: { kind: 'feed', feedId: 'f1' }, filter: 'unread', navVisible: false }, label + '：首次 set 才落盘')
-    assert.deepEqual(written.tables.feeds, { f1: { url: 'f1' } }, label + '：补 global 不得动表数据')
-  }
-})
-
-test('readerDomain 的 global 槽：非 null 约束满足设施要求，且 version 仍是 1', () => {
-  assert.equal(readerDomain.version, 1, '禁止改 version：single layout 下版本是硬相等检查')
-  assert.ok(readerDomain.global !== undefined, 'UI 偏好走 global 单例槽，不新增表')
-  assert.deepEqual(Object.keys(readerDomain.tables).sort(), ['cursors', 'feeds', 'items'], '禁止新增 domain 表')
-  assert.equal(readerDomain.global.schema.safeParse(null).success, false,
-    'null 是「从未写过」的哨兵：global schema 必须拒绝 null（defineDomain 也会因此抛错）')
 })
 
 test('sanitizeViewPreferences：translateTarget 只认语言表里的 id，认不出回落 zh-CN', () => {

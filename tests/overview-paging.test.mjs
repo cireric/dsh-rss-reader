@@ -25,7 +25,7 @@ import { writeConfigFile } from '../lib/storage/config-file.js'
 import { createSqliteStore } from '../lib/store-sqlite.js'
 import { createDispatch } from '../lib/endpoints.js'
 import { Config } from '../lib/config.js'
-import { createStore } from '../lib/store.js'
+import { createMemoryStore } from '../lib/memory-store.js'
 import { decodeCursor, encodeCursor } from '../lib/cursor.js'
 import { selectCleanup } from '../lib/retention.js'
 import { deps, freshRows, PAGING_FEED_ID } from './helpers/reader-store-memory.mjs'
@@ -137,38 +137,32 @@ test('overview 续页：边界行随后被删掉也不影响翻页（游标是�
 })
 
 /**
- * 旧实现（src/store.ts 的 createStore，站在存储域上）的同一个谓词。
+ * 内存替身（src/memory-store.ts）的同一个谓词。
  *
  * 为什么两处都要钉：Ruling P-7 把游标加在 **listRecent 这个接口**上 ⇒ 两份实现都得守同一条契约。
  * 只钉自持实现的话，两份谓词哪天分家（改了一处忘了另一处）不会有任何断言翻红 —— 本仓库的
  * selectCleanup 就走过这条路：它曾把「SQL 是第二实现、有对账用例」当作保证，直到 2026-11-14
  * 发现那次复跑在生产路径上恒等（见 .scratch/cleanup-criterion/issues/01-cleanup-criterion-ownership.md）。
- * 生产早已是 createSqliteStore，但「不用的那份可以悄悄坏掉」不是一条能接受的约定。
+ * 旧存储域适配器退役后，由内存替身接住这个对照角色。
  */
-function legacyStoreWith(rows) {
-  const items = new Map(rows.map((row) => [row.id, {
-    feedId: FEED_ID, title: '标题 ' + row.id, link: 'https://site.example/post/' + row.id,
-    publishedAt: row.recency, fetchedAt: row.recency, starred: false,
-  }]))
-  const tables = { feeds: new Map([[FEED_ID, { url: FEED_ID, title: '源 0' }]]), items, cursors: new Map() }
-  const handle = (name) => ({
-    get: (key) => tables[name].get(key),
-    entries: () => [...tables[name].entries()][Symbol.iterator](),
-    keys: () => [...tables[name].keys()][Symbol.iterator](),
-    get size() { return tables[name].size },
-    put: async (key, value) => { tables[name].set(key, value) },
-    delete: async (key) => { tables[name].delete(key) },
-    update: async (key, fn) => { const next = fn(tables[name].get(key)); tables[name].set(key, next); return next },
-  })
-  return createStore({ name: 'rss_reader', table: handle, global: { get: () => undefined, set: async () => {} } })
+async function memoryStoreWith(rows) {
+  const store = createMemoryStore()
+  await store.saveFeed(FEED_ID, { url: FEED_ID, title: '源 0' })
+  for (const row of rows) {
+    await store.saveItem(row.id, {
+      feedId: FEED_ID, title: '标题 ' + row.id, link: 'https://site.example/post/' + row.id,
+      publishedAt: row.recency, fetchedAt: row.recency, starred: false,
+    })
+  }
+  return store
 }
 
-test('旧实现（createStore）：listRecent 的游标谓词与自持实现逐条同义', () => {
+test('内存替身：listRecent 的游标谓词与自持实现逐条同义', async () => {
   const rows = []
   for (const [group, recency] of [ROUND_A, ROUND_B, ROUND_C].entries()) {
     for (let i = 0; i < 3; i += 1) rows.push({ id: 'g' + group + '-i' + i, recency })
   }
-  const store = legacyStoreWith(rows)
+  const store = await memoryStoreWith(rows)
   const expected = ['g0-i0', 'g0-i1', 'g0-i2', 'g1-i0', 'g1-i1', 'g1-i2', 'g2-i0', 'g2-i1', 'g2-i2']
   assert.deepEqual(store.listRecent(9).map(([id]) => id), expected, '不带游标 = 前缀，与 allItems 同序')
 
@@ -234,15 +228,15 @@ test('overview：游标认不出时响亮拒绝（bad-request），绝不静默�
   }
 })
 /**
- * ── 旧实现 ↔ 自持实现的**逐方法**同义性基线（2026-10-11 终检评审 G1）───────────────
+ * ── 内存替身 ↔ 自持实现的**逐方法**同义性基线（2026-10-11 终检评审 G1）───────────────
  *
- * 病象：`createStore` 是「换实现之后旧行为还在不在」的对照物，但只有 `listRecent` 的游标谓词
- * 有一条对照用例 —— `unreadPerFeed` / `listCleanupCandidates` / `listArticleCacheEntries`
- * 各自只被钉在「与自己的桩一致」上。两份实现悄悄分家时没有任何断言会翻红，
- * 而生产早已是 createSqliteStore：坏掉的那份没人用，也就没人发现。
+ * 病象：换实现之后旧行为还在不在，只有 `listRecent` 的游标谓词有一条对照用例 ——
+ * `unreadPerFeed` / `listCleanupCandidates` / `listArticleCacheEntries` 各自只被钉在
+ * 「与自己的桩一致」上。两份实现悄悄分家时没有任何断言会翻红。旧存储域适配器退役后，
+ * 对照物换成内存替身（src/memory-store.ts，已被 38 方法契约测试覆盖）。
  *
  * 为什么钉得住：夹具里放齐三类行（受保护 / 可清理 / 带正文），两边的**同一份输入**各跑一遍，
- * 逐字段 deepEqual。判据是「结果」而不是「写法」——所以它同时挡住 SQLite 侧与旧侧的任何漂移。
+ * 逐字段 deepEqual。判据是「结果」而不是「写法」——所以它同时挡住 SQLite 侧与内存侧的任何漂移。
  */
 const FEED_EMPTY = 'https://empty.example.com/atom.xml'
 
@@ -259,30 +253,22 @@ const EQUIV_ROWS = [
   { id: 'orphan-1', feedId: 'https://gone.example.com/atom.xml', recency: '2026-10-11T07:00:00.000Z' },
 ]
 
-/** 旧实现（createStore）的完整夹具：把每条记录按 ItemRecord 的形状放进域表。 */
-function legacyStoreWithRecords(rows, feedIds) {
-  const items = new Map(rows.map((row) => [row.id, {
-    feedId: row.feedId ?? FEED_ID, title: '标题 ' + row.id, link: 'https://site.example/post/' + row.id,
-    publishedAt: row.recency, fetchedAt: row.recency, starred: row.starred === true,
-    ...(row.readAt === undefined ? {} : { readAt: row.readAt }),
-    ...(row.keptUnread === undefined ? {} : { keptUnread: row.keptUnread }),
-    ...(row.summary === undefined ? {} : { summary: row.summary }),
-    ...(row.article === undefined ? {} : { article: row.article }),
-  }]))
-  const feeds = new Map(feedIds.map((id) => [id, { url: id, title: id }]))
-  const tables = { feeds, items, cursors: new Map() }
-  const handle = (name) => ({
-    get: (key) => tables[name].get(key),
-    entries: () => [...tables[name].entries()][Symbol.iterator](),
-    keys: () => [...tables[name].keys()][Symbol.iterator](),
-    get size() { return tables[name].size },
-    put: async (key, value) => { tables[name].set(key, value) },
-    delete: async (key) => { tables[name].delete(key) },
-    update: async (key, fn) => { const next = fn(tables[name].get(key)); tables[name].set(key, next); return next },
-  })
-  return createStore({ name: 'rss_reader', table: handle, global: { get: () => undefined, set: async () => {} } })
+/** 内存替身的完整夹具：把每条记录按 ItemRecord 的形状写进去。 */
+async function memoryStoreWithRecords(rows, feedIds) {
+  const store = createMemoryStore()
+  for (const id of feedIds) await store.saveFeed(id, { url: id, title: id })
+  for (const row of rows) {
+    await store.saveItem(row.id, {
+      feedId: row.feedId ?? FEED_ID, title: '标题 ' + row.id, link: 'https://site.example/post/' + row.id,
+      publishedAt: row.recency, fetchedAt: row.recency, starred: row.starred === true,
+      ...(row.readAt === undefined ? {} : { readAt: row.readAt }),
+      ...(row.keptUnread === undefined ? {} : { keptUnread: row.keptUnread }),
+      ...(row.summary === undefined ? {} : { summary: row.summary }),
+      ...(row.article === undefined ? {} : { article: row.article }),
+    })
+  }
+  return store
 }
-
 /** 自持实现的同一份夹具：直灌 items + texts（单事务，量的是读路径）。 */
 function sqliteStoreWithRecords(rows, feedIds) {
   const dir = mkdtempSync(join(tmpdir(), 'rss-equiv-'))
@@ -313,16 +299,16 @@ function sqliteStoreWithRecords(rows, feedIds) {
   return { store, db, dir }
 }
 
-test('逐方法同义性：listCleanupCandidates 在两个适配器上得出同一个最终删除集（候选宽度可以不同）', () => {
+test('逐方法同义性：listCleanupCandidates 在 sqlite 与内存替身上得出同一个最终删除集（候选宽度可以不同）', async () => {
   const cutoff = '2026-01-01T00:00:00.000Z'
   const feedIds = [FEED_ID, FEED_EMPTY]
-  const legacy = legacyStoreWithRecords(EQUIV_ROWS, feedIds)
+  const memory = await memoryStoreWithRecords(EQUIV_ROWS, feedIds)
   const { store, db, dir } = sqliteStoreWithRecords(EQUIV_ROWS, feedIds)
   try {
-    const legacyRows = legacy.listCleanupCandidates(cutoff)
+    const memoryRows = memory.listCleanupCandidates(cutoff)
     const sqliteRows = store.listCleanupCandidates(cutoff)
 
-    // ① **候选宽度允许不同**：自持实现只筛「已读 + 够旧」这两项成本条件，旧实现顺带跑了判据。
+    // ① **候选宽度允许不同**：自持实现只筛「已读 + 够旧」这两项成本条件，内存替身的候选宽度可以不同。
     //    契约只要求「候选 ⊇ 判定集」，所以这里不比对候选集合本身，而是比对**经判据之后的效果**。
     const sqliteById = new Map(sqliteRows.map((row) => [row.id, row]))
     for (const id of ['old-starred', 'old-kept', 'old-plain', 'old-with-body']) {
@@ -334,7 +320,7 @@ test('逐方法同义性：listCleanupCandidates 在两个适配器上得出同�
 
     // ② 两边算出的**最终删除集**必须逐字相等，且受保护的三类一条都不许进去
     const doomed = (rows) => selectCleanup(rows, cutoff).sort()
-    assert.deepEqual(doomed(sqliteRows), doomed(legacyRows),
+    assert.deepEqual(doomed(sqliteRows), doomed(memoryRows),
       '两个适配器经过判据之后的删除集必须逐字相等')
     assert.deepEqual(doomed(sqliteRows), ['old-plain', 'old-with-body'], '实际该删的就是这两条')
     for (const id of ['old-starred', 'old-kept', 'new-read', 'unread-1']) {
@@ -348,21 +334,21 @@ test('逐方法同义性：listCleanupCandidates 在两个适配器上得出同�
         .filter((row) => deleted.has(row.id))
         .reduce((sum, row) => sum + row.articleChars + row.summaryChars, 0)
     }
-    assert.equal(freed(sqliteRows), freed(legacyRows), '两边的释放量必须相等')
+    assert.equal(freed(sqliteRows), freed(memoryRows), '两边的释放量必须相等')
   } finally {
     db.close()
     rmSync(dir, { recursive: true, force: true })
   }
 })
 
-test('逐方法同义性：unreadPerFeed 与旧实现逐键相等（0 未读的源两边都留 0 值键）', () => {
+test('逐方法同义性：unreadPerFeed 与内存替身逐键相等（0 未读的源两边都留 0 值键）', async () => {
   const feedIds = [FEED_ID, FEED_EMPTY]
-  const legacy = legacyStoreWithRecords(EQUIV_ROWS, feedIds)
+  const memory = await memoryStoreWithRecords(EQUIV_ROWS, feedIds)
   const { store, db, dir } = sqliteStoreWithRecords(EQUIV_ROWS, feedIds)
   try {
-    const expected = legacy.unreadPerFeed(feedIds)
+    const expected = memory.unreadPerFeed(feedIds)
     const actual = store.unreadPerFeed(feedIds)
-    assert.deepEqual(actual, expected, '每源账目必须与旧实现逐键相等（含键域）')
+    assert.deepEqual(actual, expected, '每源账目必须与内存替身逐键相等（含键域）')
     assert.deepEqual(actual, {
       [FEED_ID]: 2,
       [FEED_EMPTY]: 0,
@@ -373,14 +359,14 @@ test('逐方法同义性：unreadPerFeed 与旧实现逐键相等（0 未读的�
   }
 })
 
-test('逐方法同义性：listArticleCacheEntries 与旧实现逐条相等（只交出 { id, chars, fetchedAt }）', () => {
+test('逐方法同义性：listArticleCacheEntries 与内存替身逐条相等（只交出 { id, chars, fetchedAt }）', async () => {
   const feedIds = [FEED_ID, FEED_EMPTY]
-  const legacy = legacyStoreWithRecords(EQUIV_ROWS, feedIds)
+  const memory = await memoryStoreWithRecords(EQUIV_ROWS, feedIds)
   const { store, db, dir } = sqliteStoreWithRecords(EQUIV_ROWS, feedIds)
   try {
-    const expected = [...legacy.listArticleCacheEntries()].sort((a, b) => a.id.localeCompare(b.id))
+    const expected = [...memory.listArticleCacheEntries()].sort((a, b) => a.id.localeCompare(b.id))
     const actual = [...store.listArticleCacheEntries()].sort((a, b) => a.id.localeCompare(b.id))
-    assert.deepEqual(actual, expected, '清算原料必须与旧实现逐条相等（chars 的口径最容易在两处分家）')
+    assert.deepEqual(actual, expected, '清算原料必须与内存替身逐条相等（chars 的口径最容易在两处分家）')
     assert.deepEqual(actual, [
       { id: 'old-with-body', chars: 5, fetchedAt: '2020-02-02T00:00:00.000Z' },
       { id: 'unread-2', chars: 3, fetchedAt: '2026-10-11T08:30:00.000Z' },

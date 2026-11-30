@@ -395,12 +395,12 @@ export const MUTATIONS = [
     to: 'return [...read, ...unread].slice(0, overflow).map((row) => row.id);' },
   { id: 'retention-清理的星标保护', file: 'lib/retention.js',
     judges: ['overview-paging.test.mjs', 'retention.test.mjs', 'store-sqlite.test.mjs'],
-    judgeTests: ['逐方法同义性：listCleanupCandidates 在两个适配器上得出同一个最终删除集（候选宽度可以不同）', '显式清理：四个条件缺一不可', 'listCleanupCandidates：SQL 只做成本筛选，判定由 selectCleanup 做出（候选 ⊇ 判定集）'],
+    judgeTests: ['逐方法同义性：listCleanupCandidates 在 sqlite 与内存替身上得出同一个最终删除集（候选宽度可以不同）', '显式清理：四个条件缺一不可', 'listCleanupCandidates：SQL 只做成本筛选，判定由 selectCleanup 做出（候选 ⊇ 判定集）'],
     from: '.filter((row) => row.read && !row.starred && !row.kept && row.recency < cutoffIso)',
     to: '.filter((row) => row.read && !row.kept && row.recency < cutoffIso)' },
   { id: 'retention-清理的保持未读保护', file: 'lib/retention.js',
     judges: ['overview-paging.test.mjs', 'retention.test.mjs', 'store-sqlite.test.mjs'],
-    judgeTests: ['逐方法同义性：listCleanupCandidates 在两个适配器上得出同一个最终删除集（候选宽度可以不同）', '显式清理：四个条件缺一不可', 'listCleanupCandidates：SQL 只做成本筛选，判定由 selectCleanup 做出（候选 ⊇ 判定集）'],
+    judgeTests: ['逐方法同义性：listCleanupCandidates 在 sqlite 与内存替身上得出同一个最终删除集（候选宽度可以不同）', '显式清理：四个条件缺一不可', 'listCleanupCandidates：SQL 只做成本筛选，判定由 selectCleanup 做出（候选 ⊇ 判定集）'],
     // 「保持未读」是用户明确说的「别动它」，与星标同级。2026-11-14 起这条保护住在判据里
     // （此前只写在 SQL 谓词里，判据根本看不见 kept）。少了它，清理会静默删掉用户标记的条目。
     from: '.filter((row) => row.read && !row.starred && !row.kept && row.recency < cutoffIso)',
@@ -470,7 +470,7 @@ export const MUTATIONS = [
   // lib/store-sqlite.js:296，独立实测 OCCURRENCES=1。
   { id: 'refresh-缓存闸门认 blocks', file: 'lib/store-sqlite.js',
     judges: ['overview-paging.test.mjs', 'overview-scale.test.mjs', 'store-sqlite.test.mjs'],
-    judgeTests: ['逐方法同义性：listCleanupCandidates 在两个适配器上得出同一个最终删除集（候选宽度可以不同）', '逐方法同义性：listArticleCacheEntries 与旧实现逐条相等（只交出 { id, chars, fetchedAt }）', '10 万行：cleanup 的候选集由 SQL 选（不再全表），且释放量与删除数如实', 'listCleanupCandidates：SQL 只做成本筛选，判定由 selectCleanup 做出（候选 ⊇ 判定集）', 'listArticleCacheEntries：只交出 { id, chars, fetchedAt }，且 chars 与 articleCharsOf 同口径'],
+    judgeTests: ['逐方法同义性：listCleanupCandidates 在 sqlite 与内存替身上得出同一个最终删除集（候选宽度可以不同）', '逐方法同义性：listArticleCacheEntries 与内存替身逐条相等（只交出 { id, chars, fetchedAt }）', '10 万行：cleanup 的候选集由 SQL 选（不再全表），且释放量与删除数如实', 'listCleanupCandidates：SQL 只做成本筛选，判定由 selectCleanup 做出（候选 ⊇ 判定集）', 'listArticleCacheEntries：只交出 { id, chars, fetchedAt }，且 chars 与 articleCharsOf 同口径'],
     from: "if (typeof fields['text'] === 'string') {",
     to: "if (false) {" },
   // 全局预算的承重点（2026-10-11 任务 9）：这份名单必须覆盖**全库**。
@@ -755,7 +755,7 @@ export const MUTATIONS = [
   // 独立实测 lib/shared.js:41 OCCURRENCES=1，语义仍是原来那条：**丢键域**（0 未读的源不留键）。
   { id: 'endpoints-perFeedUnread 键域铺 0', file: 'lib/unread.js',
     judges: ['overview-paging.test.mjs', 'store-sqlite.test.mjs'],
-    judgeTests: ['逐方法同义性：unreadPerFeed 与旧实现逐键相等（0 未读的源两边都留 0 值键）', 'unreadPerFeed：与 unread.ts 的唯一口径在同一夹具上逐键相等，且键域 = 传入的 feeds 表（Ruling P-6）'],
+    judgeTests: ['逐方法同义性：unreadPerFeed 与内存替身逐键相等（0 未读的源两边都留 0 值键）', 'unreadPerFeed：与 unread.ts 的唯一口径在同一夹具上逐键相等，且键域 = 传入的 feeds 表（Ruling P-6）'],
     from: 'unread[feedId] = 0;', to: ';' },
   // 左栏（2026-10-10 两列布局任务 3）。这两条是本任务新增的关键判定，各一条变异：
   // 角标门失效 ⇒ 规格不变量 8 的「三者同消」在左栏漏掉（隐藏计数后左栏还留着数字）；
@@ -1028,18 +1028,19 @@ export const MUTATIONS = [
     from: 'viewWriteChain = viewWriteChain.then(() => deps.rpc("saveViewPreferences", { preferences }))',
     to: 'viewWriteChain = deps.rpc("saveViewPreferences", { preferences })' },
   // ⑥ 宿主写侧不归一再落库 ⇒ 认不出的原值进媒介（存储里攒垃圾，只被读侧遮住）
-  { id: 'persist-宿主写侧不归一', file: 'lib/store.js',
+  { id: 'persist-宿主写侧不归一', file: 'lib/store-sqlite.js',
     judges: ['nav-persistence.test.mjs'],
-    judgeTests: ['真实 createStore：读侧校验坏值、写侧归一后才落库（生产路径，不是桩）'],
-    // 2026-11-14 重锚：视图偏好新增了第三个判据（isKnownTag），旧 from 报「未应用」。
-    from: 'const safe = sanitizeViewPreferences(preferences, (feedId) => feeds.get(feedId) !== undefined, isKnownFolder, (tagId) => tags.get(tagId) !== undefined);',
+    judgeTests: ['真实 createSqliteStore：读侧校验坏值、写侧归一后才落库（cutover 后的生产路径）'],
+    // 2026-12-01 重锚（候选 5）：旧存储域适配器退役，判据改到生产路径 createSqliteStore。
+    from: 'const safe = sanitizeViewPreferences(preferences, isKnownFeed, isKnownFolder, isKnownTag);',
     to: 'const safe = preferences;' },
   // ⑦ 宿主读侧不校验 ⇒ 媒介里的坏值被透出去（回落承诺的第二道闸失效）
-  { id: 'persist-宿主读侧不校验', file: 'lib/store.js',
-    judges: ['nav-persistence.test.mjs', 'overview-scale.test.mjs'],
-    judgeTests: ['真实 createStore：读侧校验坏值、写侧归一后才落库（生产路径，不是桩）'],
-    from: 'viewPreferences: () => sanitizeViewPreferences(global.get(), (feedId) => feeds.get(feedId) !== undefined, isKnownFolder, (tagId) => tags.get(tagId) !== undefined),',
-    to: 'viewPreferences: () => global.get(),' },
+  { id: 'persist-宿主读侧不校验', file: 'lib/store-sqlite.js',
+    judges: ['nav-persistence.test.mjs'],
+    judgeTests: ['真实 createSqliteStore：读侧校验坏值、写侧归一后才落库（cutover 后的生产路径）'],
+    // 2026-12-01 重锚（候选 5）：旧存储域适配器退役，判据改到生产路径 createSqliteStore。
+    from: 'return sanitizeViewPreferences(current.viewPreferences, (feedId) => knownFeeds.has(feedId), (folder) => knownFolders.has(folder), isKnownTag);',
+    to: 'return current.viewPreferences;' },
   // ⑧⑨⑩ 三个关键动作各自写一次盘：**三个调用点各一条**，否则任一条漏写都会被另一条的
   // 整份写入盖过去（persistView 落的是整个 state）。判据在「记住上次选中的导航项…」里
   // 逐个动作各断言一次。三条 from 各自唯一：产物里 persistView() 共 3 处，下面分别锚在
@@ -1091,13 +1092,6 @@ export const MUTATIONS = [
     judgeTests: ['分页：每一页都以宿主回包为准整体覆盖账目，绝不在第二页开始派生', '截断场景下「全部标已读」：以宿主回包的 perFeedUnread 为准，守恒式不破', '截断场景下撤销：同样以宿主回包为准'],
     from: 'unread: account.unread,\n\t\t\t\t\tperFeedUnread: account.perFeedUnread',
     to: 'unread: account.unread' },
-  // ⑨ 域 global 槽的 schema 必须拒绝 null。放宽它 ⇒ 存进去的 null 与「从未写过」不可区分，
-  //    重开后静默变回 initial（spec.d.ts:83-89 记的那条 round-trip 缺陷）。defineDomain 的
-  //    运行时检查会同时炸，所以这条变异下那次 open 直接抛错、用例翻红。
-  { id: 'persist-global schema 接受 null', file: 'lib/domain.js',
-    judges: ['domain.test.mjs', 'nav-persistence.test.mjs'],
-    from: 'schema: z.unknown().refine((value) => value !== null),',
-    to: 'schema: z.unknown(),' },
   // 过滤行的点亮条件（2026-10-10，两轮用户实测反馈合并）：
   //  ① 选源后**仍在生效**的过滤（未读/星标）必须继续点亮，否则读者以为过滤被清掉了，
   //     而右栏其实还在按它过滤 —— 功能与指示脱节，最难自察的一类；
@@ -1489,7 +1483,7 @@ export const MUTATIONS = [
   // OCCURRENCES=1（docs/pitfalls.md 一、1.4）。
   { id: 'unreadPerFeed-SQL 判据反过来', file: 'lib/store-sqlite.js',
     judges: ['overview-paging.test.mjs', 'store-sqlite.test.mjs'],
-    judgeTests: ['逐方法同义性：unreadPerFeed 与旧实现逐键相等（0 未读的源两边都留 0 值键）', 'unreadPerFeed：与 unread.ts 的唯一口径在同一夹具上逐键相等，且键域 = 传入的 feeds 表（Ruling P-6）', 'listRecent / unreadPerFeed / listCleanupCandidates 的排序、聚合与筛选真的写在 SQL 里（扫描族归零）'],
+    judgeTests: ['逐方法同义性：unreadPerFeed 与内存替身逐键相等（0 未读的源两边都留 0 值键）', 'unreadPerFeed：与 unread.ts 的唯一口径在同一夹具上逐键相等，且键域 = 传入的 feeds 表（Ruling P-6）', 'listRecent / unreadPerFeed / listCleanupCandidates 的排序、聚合与筛选真的写在 SQL 里（扫描族归零）'],
     // 未读判据一旦写反（read_at IS NOT NULL），账目就变成「已读数」——而它与「各源之和 === 总未读」
     // 的关系看着仍然自洽（两边一起错），所以只有那条**与 shared.ts 逐键对账**的用例能抓到它。
     // 判据：tests/store-sqlite.test.mjs 的「unreadPerFeed：与 unread.ts 的唯一口径…逐键相等」。
@@ -1499,7 +1493,7 @@ export const MUTATIONS = [
     to: "const unreadPerFeedSql = (window) => 'SELECT i.feed_id AS feed_id, COUNT(*) AS unread FROM items i WHERE i.read_at IS NOT NULL'" },
   { id: 'unreadPerFeed-丢键域（0 未读的源不留键）', file: 'lib/store-sqlite.js',
     judges: ['overview-paging.test.mjs', 'overview-scale.test.mjs', 'store-sqlite.test.mjs'],
-    judgeTests: ['逐方法同义性：unreadPerFeed 与旧实现逐键相等（0 未读的源两边都留 0 值键）', '10 万行：overview 不再物化全表，且账目守恒（键域 = feeds 表）', 'unreadPerFeed：与 unread.ts 的唯一口径在同一夹具上逐键相等，且键域 = 传入的 feeds 表（Ruling P-6）'],
+    judgeTests: ['逐方法同义性：unreadPerFeed 与内存替身逐键相等（0 未读的源两边都留 0 值键）', '10 万行：overview 不再物化全表，且账目守恒（键域 = feeds 表）', 'unreadPerFeed：与 unread.ts 的唯一口径在同一夹具上逐键相等，且键域 = 传入的 feeds 表（Ruling P-6）'],
     // 这是本仓库栽过两次的那条（任务 1 的键域、任务 5 的口径）：删掉「先按传进来的键铺 0」之后，
     // 只有**有未读的源**才留键，左栏那一行渲染出来是「角标空白」而不是「角标 0」——
     // 与「角标 0」在界面上无从分辨，是最贵的那类沉默失败。判据是 tests/unread-accounting.test.mjs
@@ -1514,7 +1508,7 @@ export const MUTATIONS = [
   // 谓词现在只做成本筛选，放宽它只会让候选更宽、由判据挡回去，行为不变。
   { id: 'cleanup-候选行的保持未读按谓词回填', file: 'lib/store-sqlite.js',
     judges: ['overview-scale.test.mjs', 'store-sqlite.test.mjs', 'overview-paging.test.mjs'],
-    judgeTests: ['逐方法同义性：listCleanupCandidates 在两个适配器上得出同一个最终删除集（候选宽度可以不同）', '10 万行：cleanup 的候选集由 SQL 选（不再全表），且释放量与删除数如实', 'listCleanupCandidates：SQL 只做成本筛选，判定由 selectCleanup 做出（候选 ⊇ 判定集）'],
+    judgeTests: ['逐方法同义性：listCleanupCandidates 在 sqlite 与内存替身上得出同一个最终删除集（候选宽度可以不同）', '10 万行：cleanup 的候选集由 SQL 选（不再全表），且释放量与删除数如实', 'listCleanupCandidates：SQL 只做成本筛选，判定由 selectCleanup 做出（候选 ⊇ 判定集）'],
     // 旧写法按谓词回填 `kept: false` —— SQL 一旦放宽，判据看见的仍是 false，用户说「别动它」的条目被删。
     // 2026-11-14 的隔离实验实测过这条路径；现在候选行必须照列读真实状态。
     from: "kept: booleanAt(row.kept_unread, 'items.kept_unread'),",
@@ -1644,7 +1638,7 @@ export const MUTATIONS = [
     judges: ['item-page.test.mjs', 'overview-paging.test.mjs'],
     judgeTests: [
       'afterCursor：recency 降序、同 recency 内 id 升序的「严格之后」',
-      '旧实现（createStore）：listRecent 的游标谓词与自持实现逐条同义',
+      '内存替身：listRecent 的游标谓词与自持实现逐条同义',
     ],
     // JS 侧唯一一份续页谓词（两份适配器共用）：同 recency 内方向写反 ⇒ 打平点上重复 + 漏。
     from: '    return row.recency < cursor.recency || (row.recency === cursor.recency && row.id > cursor.id);',
@@ -1706,22 +1700,30 @@ export const MUTATIONS = [
   // 本轮在新用例里把**同一份夹具**喂给两边、逐字段 deepEqual（tests/overview-paging.test.mjs
   // 的「逐方法同义性」三条），下面三条变异各自指向其中一条。
   // ⚠️ from 照**编译产物**的真实形状写（docs/pitfalls.md 一、1.4），OCCURRENCES 均独立实测 = 1。
-  { id: 'store-旧实现每源账目不铺键域', file: 'lib/store.js',
+  { id: 'memory-每源账目不铺键域', file: 'lib/memory-store.js',
     judges: ['overview-paging.test.mjs'],
-    judgeTests: ['逐方法同义性：unreadPerFeed 与旧实现逐键相等（0 未读的源两边都留 0 值键）'],
+    judgeTests: ['逐方法同义性：unreadPerFeed 与内存替身逐键相等（0 未读的源两边都留 0 值键）'],
     // 键域退回「条目里出现过的源」⇒ 0 未读的源丢键（左栏那一行的角标变空白而不是 0），
     // 与自持实现「先按 feeds 表铺 0」不再同义。
-    // 判据：tests/overview-paging.test.mjs 的「逐方法同义性：unreadPerFeed…逐键相等」。
-    from: 'unreadPerFeed: (feedIds, window) => countUnreadPerFeed(feedIds, [...items.entries()].map(([, record]) => record), window),',
-    to: 'unreadPerFeed: (feedIds, window) => countUnreadPerFeed([...items.entries()].map(([, record]) => record.feedId), [...items.entries()].map(([, record]) => record), window),' },
-  { id: 'store-旧实现正文清单字符数恒 0', file: 'lib/store.js',
+    // 2026-12-01 重锚（候选 5）：旧适配器退役，差分对照改由内存替身承担。
+    from: 'unreadPerFeed: (feedIds, window) => countUnreadPerFeed(feedIds, items.values(), window),',
+    to: 'unreadPerFeed: (feedIds, window) => countUnreadPerFeed([...items.values()].map((record) => record.feedId), items.values(), window),' },
+  { id: 'memory-清理候选正文释放量恒 0', file: 'lib/memory-store.js',
     judges: ['overview-paging.test.mjs'],
-    judgeTests: ['逐方法同义性：listArticleCacheEntries 与旧实现逐条相等（只交出 { id, chars, fetchedAt }）'],
-    // 清算原料的 chars 退回 0 ⇒ 正文缓存闸门以为整库正文一文不值，淘汰名单算出来与自持实现不同
+    judgeTests: ['逐方法同义性：listCleanupCandidates 在 sqlite 与内存替身上得出同一个最终删除集（候选宽度可以不同）'],
+    // 清算候选的 articleChars 退回 0 ⇒ 释放量以为整库正文一文不值，淘汰名单算出来与自持实现不同
     //（chars 是 articleCharsOf 的第二处调用点，两处分家时这条要翻红）。
-    // 判据：tests/overview-paging.test.mjs 的「逐方法同义性：listArticleCacheEntries…」。
-    from: 'chars: articleCharsOf(record.article),',
-    to: 'chars: 0,' },
+    // 2026-12-01 重锚（候选 5）：旧适配器退役，差分对照改由内存替身承担；判据改指 cleanup 对照用例。
+    from: 'articleChars: record.article === undefined ? 0 : articleCharsOf(record.article),',
+    to: 'articleChars: 0,' },
+  { id: 'memory-正文清单字符数恒 0', file: 'lib/memory-store.js',
+    judges: ['overview-paging.test.mjs'],
+    judgeTests: ['逐方法同义性：listArticleCacheEntries 与内存替身逐条相等（只交出 { id, chars, fetchedAt }）'],
+    // 正文清单的 chars 退回 0 ⇒ 缓存闸门以为整库正文一文不值；与上一条（清理候选的释放量）
+    // 是两个独立的 articleCharsOf 调用点，任一处漂移都要翻红。
+    from: 'entries.push({ id: itemId, chars: articleCharsOf(record.article), fetchedAt: record.article.fetchedAt });',
+    to: 'entries.push({ id: itemId, chars: 0, fetchedAt: record.article.fetchedAt });' },
+
   // ⚠️ 2026-11-14 撤掉（原 id：store-旧实现候选集放过保持未读）：旧实现里那句
   // `rows.filter((row) => !row.kept)` 已删（保护条款只留 selectCleanup 一处），锚随代码消失。
   // 它守的行为改由 retention-清理的保持未读保护 覆盖 —— 两个适配器都走同一个判据。

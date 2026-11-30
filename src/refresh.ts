@@ -279,9 +279,8 @@ export async function refreshFeeds(
   /**
    * 有界并发 + 保序（见 concurrency.ts；与 subscribe.ts 共用同一个实现）。
    *
-   * 为什么可以并发落库：存储域的每次写入都排在它的**单条 write chain** 上
-   * （storage-domain/src/domain.ts：「every write queues on the chain」），而每次调度的
-   * feedId 都不同（调用方传的是 listFeeds() 的键，天然唯一），所以写之间没有共享状态。
+   * 为什么可以并发落库：自持 store 是单连接同步写（node:sqlite），每次调度的 feedId 都不同
+   * （调用方传的是 listFeeds() 的键，天然唯一），所以写之间没有共享状态。
    */
   const outcomes = await mapConcurrent(urls, options.refreshConcurrency, (rawUrl) =>
     refreshOne(rawUrl, store, options, now, clock, doFetch, signal))
