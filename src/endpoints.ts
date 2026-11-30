@@ -51,6 +51,7 @@ import type { SettingsControl } from './settings-control.js'
 import type { RsshubSettingsControl } from './rsshub-settings.js'
 import type { SourcePackControl } from './source-pack.js'
 import { EXTRACTOR_REVISION, contentVersionOf, fetchArticle, blocksToText } from './article.js'
+import { DEFAULT_HIDE_NSFW } from './rsshub-prefs.js'
 import { BackfillError, backfillHistory } from './backfill.js'
 import { rebuildItem } from './domain.js'
 import { selectCleanup } from './retention.js'
@@ -80,55 +81,42 @@ import {
   probeTranslateInfo,
   translateBatch,
   translateRouteSelectionOf,
+  TRANSLATE_DEADLINE_MS,
   type TranslateServices,
 } from './translate.js'
 
-/** 端点需要的运行时依赖（显式传入，不靠闭包）。 */
-export interface EndpointDeps {
-  readonly config: Config
-  readonly log: (message: string) => void
-  readonly ready: () => ReaderStore | undefined
-  readonly refreshNow: (options?: { force?: boolean; signal?: AbortSignal; feedId?: string }) => Promise<RefreshRun>
-  /** 上一轮**轮转**刷新完成时间（单源轮不盖它；刷新状态留在 lifecycle 那侧，这里只读） */
-  readonly lastRefreshCompletedAt: () => number | undefined
-  readonly searchItems?: ReturnType<typeof createSearch>['run']
-  /**
-   * 本机设置覆盖层（R11 01）。**显式注入**而不是塞进 ReaderStore：settings 是插件配置，
-   * 不是条目数据（spec D30）。缺省只发生在测试桩没装配它时，端点会回 not-ready。
-   */
-  readonly settings?: SettingsControl
-  /**
-   * RSSHub 实例池的内存态（R15 01）。与 settings 同理显式注入：池子住在 config.json，
-   * 不属于 ReaderStore 的条目 / 订阅契约。缺省只发生在测试桩没装配它时。
-   */
-  readonly rsshubSettings?: RsshubSettingsControl
-  /**
-   * 精选源包的内存态（R15 08）。与 rsshubSettings 同理显式注入：清单住在 config.json，
-   * 不属于 ReaderStore 的条目 / 订阅契约。缺省只发生在测试桩没装配它时（端点回 not-ready）。
-   */
-  readonly sourcePack?: SourcePackControl
-  /**
-   * RSSHub 探活用的抓取实现（R8a 01）：默认 `fetchFeed`，测试注入桩件。
-   * 与 subscribe 的 `options.fetchImpl` 同一手法 —— 否则「超时 / 非 2xx / 非 JSON」只能真出网才能测。
-   */
-  readonly fetchImpl?: typeof fetchFeed
-  /**
-   * 文章页抓取实现（R9 02）：默认 `fetchArticle`，只有回溯端点用它；测试注入桩件以断言
-   * 「抓了哪几篇、间隔多少」而不真出网。index.ts 不传（生产走默认值）。
-   */
-  readonly fetchArticleImpl?: typeof fetchArticle
-  readonly articleAttempts: Map<string, number>
-  /**
-   * R7：翻译用的宿主服务（llm / sessionController / agentDefaultModel）。
-   *
-   * **每次调用现取**（index.ts 传闭包）：服务可能后挂，缓存下来的 undefined 会让「装上模型
-   * 之后仍然没有译按钮」。测试经 createDispatch 注入假服务，因此端点不需要 cordis ctx。
-   */
-  readonly translateServices?: () => TranslateServices
-  /** 单批 deadline 的测试接缝（生产缺省 60s，见 translate.ts 的 TRANSLATE_DEADLINE_MS）。 */
-  readonly translateDeadlineMs?: number
-  /** 可用性探测缓存的时钟接缝（默认 Date.now）：测试用假 now 走完 30s，不 sleep。 */
-  readonly translateNow?: () => number
+/**
+ * dispatch 的装配依赖：`EndpointCtx` 去掉每请求才有的 store / signal，再把**只在测试或缺省时**
+ * 才需要覆盖的接缝放宽成可选（createDispatch 负责在构造 ctx 时填默认值）。
+ *
+ * 这样 handler 看到的 `EndpointCtx` 只有 `signal` 一个可选字段：服务在不在是**装配层**的事，
+ * 不再让每个 handler 自己判一遍 `undefined` 然后回 not-ready（那些分支生产上永远走不到）。
+ *
+ * `rsshubSettings` 仍留成可选：历史测试只给 `config.rsshubBase`，由下面的只读兜底适配器接住。
+ */
+type OptionalSeams = 'fetchImpl' | 'fetchArticleImpl' | 'translateServices' | 'translateDeadlineMs' | 'translateNow' | 'rsshubSettings'
+
+export type EndpointDeps = Omit<EndpointCtx, 'store' | 'signal' | OptionalSeams>
+  & Partial<Pick<EndpointCtx, OptionalSeams>>
+
+/**
+ * `rsshubSettings` 缺省时的**只读兜底**：把遗留的 `config.rsshubBase` 当成单元素池。
+ *
+ * 只服务测试桩与旧配置（生产路径永远注入 createRsshubSettings）；写路径回 write-failed，
+ * 因为没有落盘点。handler 因此不需要再写 `ctx.rsshubSettings === undefined` 的分支。
+ */
+function configOnlyRsshubSettings(config: Config): RsshubSettingsControl {
+  // 刻意返回**原始**遗留值（只 trim）：discoverFeeds 要把它原样交给 subscribe，由后者报
+  // 「实例地址不合法」；探索端点会在自己那侧用 parseRsshubBase 再验一次。
+  const instances = (): string[] => {
+    const base = config.rsshubBase.trim()
+    return base === '' ? [] : [base]
+  }
+  return {
+    instances,
+    snapshot: () => ({ instances: instances(), hiddenNamespaces: [], hideNsfw: DEFAULT_HIDE_NSFW }),
+    save: () => ({ ok: false, reason: 'write-failed', message: 'RSSHub 设置服务未装配，无法保存' }),
+  }
 }
 
 /**
@@ -303,19 +291,6 @@ function overviewScopeOf(
 }
 
 /**
- * 当前生效的实例池（顺序即优先级）。
- *
- * 生产路径永远注入 `ctx.rsshubSettings`；缺省分支只服务测试桩（历史用例只给 config.rsshubBase）。
- * 这里刻意把**原始**遗留值交给 subscribe —— 它自己会用 `parseRsshubBase` 再验一次并给出
- * 「地址不合法」的可读警告（profile patch 能绕过 saveSettings 的入参校验，这条警告不能丢）。
- */
-function rsshubPoolOf(ctx: EndpointCtx): string[] {
-  if (ctx.rsshubSettings !== undefined) return ctx.rsshubSettings.instances()
-  const base = ctx.config.rsshubBase.trim()
-  return base === '' ? [] : [base]
-}
-
-/**
  * 一页列表 + 续页游标。
  *
  * @param run       本轮刷新的明细（refresh 端点用；overview 缺省 ⇒ 回包不带 refresh 字段、
@@ -346,7 +321,7 @@ const buildOverview = (
   }
 
   // R15 02：来源**由宿主裁决一次**再下发（字段优先，否则 origin 命中池）——客户端不拿池子重判。
-  const instances = rsshubPoolOf(ctx)
+  const instances = ctx.rsshubSettings.instances()
   const feeds = target.listFeeds().map(([feedId, record]) => {
     const rsshub = rsshubSourceOf(record, instances)
     return {
@@ -434,7 +409,6 @@ const ENDPOINTS_IMPL = {
     payload: searchQueryPayload,
     invalidMessage: '搜索词、日期范围或分页游标无效',
     to: async (input, ctx) => {
-      if (!ctx.searchItems) return fail('not-ready', '搜索服务尚未就绪')
       const query = input
       const selected = query.feedIds === undefined ? undefined : new Set(query.feedIds)
       const feeds: Array<[string, string]> = ctx.store.listFeeds()
@@ -673,8 +647,8 @@ const ENDPOINTS_IMPL = {
           config: ctx.config,
           // 归档页复用端点既有的 fetchImpl 注入缝（与 testRsshub / discoverFeeds 同一手法）；
           // 文章页单独一条缝，因为它的返回形状与 feed 抓取不同。
-          ...(ctx.fetchImpl === undefined ? {} : { fetchFeedImpl: ctx.fetchImpl }),
-          ...(ctx.fetchArticleImpl === undefined ? {} : { fetchArticleImpl: ctx.fetchArticleImpl }),
+          fetchFeedImpl: ctx.fetchImpl,
+          fetchArticleImpl: ctx.fetchArticleImpl,
           log: ctx.log,
         })
         return ok(report)
@@ -776,7 +750,7 @@ const ENDPOINTS_IMPL = {
       let added = 0
       let existed = 0
       // 实例池读一次：识别判据只是 origin 比较（src/rsshub-source.ts），不按路径猜。
-      const instances = rsshubPoolOf(ctx)
+      const instances = ctx.rsshubSettings.instances()
 
       for (const result of checked) {
         if (!result.ok) {
@@ -830,7 +804,7 @@ const ENDPOINTS_IMPL = {
         limits: { timeoutMs: ctx.config.timeoutMs, maxBytes: ctx.config.maxBytes, trustedTarget: true },
         concurrency: 1,
         // R8a 03 / R15 01：实例地址每次现读生效实例池的首选；空池 = 功能关闭（零 Radar 请求）。
-        rsshubBase: rsshubPoolOf(ctx)[0] ?? '',
+        rsshubBase: ctx.rsshubSettings.instances()[0] ?? '',
         // fetchImpl 与 testRsshub 同一手法：端点测要能桩住页面与实例两组出网。
         fetchImpl: ctx.fetchImpl,
         // Radar 的「命中/跳过」明细要能出现在宿主日志里；只走日志，不进回包（spec §6）。
@@ -839,7 +813,7 @@ const ENDPOINTS_IMPL = {
       // R15 07：用户隐藏过的站点不再出现在候选里（spec §4.2.4「隐藏只影响候选 / 探索列表」）。
       // 判据只用 `source === 'rsshub'` 的候选：页面候选是站点自己的 feed，路径首段同名
       //（如 https://github.com/feed.xml 的 `github`）**不是** namespace，按它隐藏会误杀。
-      const hidden = ctx.rsshubSettings?.snapshot().hiddenNamespaces ?? []
+      const hidden = ctx.rsshubSettings.snapshot().hiddenNamespaces
       const candidates = hidden.length === 0
         ? result.candidates
         : result.candidates.filter((candidate) => candidate.source !== 'rsshub'
@@ -876,7 +850,7 @@ const ENDPOINTS_IMPL = {
         // 新源保持未分类；已存在的源由 feed-intent 保留本地 folder（含「本地是未分类」）。
         folder: undefined,
         // R15 02：Radar 候选的地址就拼在实例 origin 上，这里按 origin 认出并写入来源。
-        rsshub: rsshubSourceOf({ url: result.url, rsshub: previous?.rsshub }, rsshubPoolOf(ctx)),
+        rsshub: rsshubSourceOf({ url: result.url, rsshub: previous?.rsshub }, ctx.rsshubSettings.instances()),
       })
       const stored = ctx.store.feed(result.url)
       return ok({
@@ -1009,7 +983,6 @@ const ENDPOINTS_IMPL = {
   settings: defineEndpoint({
     payload: noPayload,
     to: async (_input, ctx) => {
-      if (ctx.settings === undefined) return fail('not-ready', '设置服务尚未就绪')
       return ok({ settings: ctx.settings.snapshot() })
     },
   }),
@@ -1028,7 +1001,6 @@ const ENDPOINTS_IMPL = {
     invalidMessage: 'saveSettings 需要 patch 或 resetToDefaults（二选一）：数字键要在范围内，'
       + 'RSSHub 地址只支持 http(s) 且不能带路径、查询或参数',
     to: async (input, ctx) => {
-      if (ctx.settings === undefined) return fail('not-ready', '设置服务尚未就绪')
       // 恢复默认（07 票）：删 / 写规则在控制器里逐键判断，端点只负责把结果转成信封。
       // 与 patch 分支共用同一条「先落盘再改内存」的失败语义（D7）。
       const outcome = 'resetToDefaults' in input
@@ -1063,7 +1035,7 @@ const ENDPOINTS_IMPL = {
       }
       if (base === '') return ok({ passed: false, message: '未配置 RSSHub 实例地址' })
 
-      const fetchImpl = ctx.fetchImpl ?? fetchFeed
+      const fetchImpl = ctx.fetchImpl
       // limits 不带 trustedTarget（默认 false）：私网实例在这里就会被拒，与 A9 一致。
       // 地址只从 `radarRulesUrl` 来 —— 与发现流程同一份拼法，别在这里再写一次字符串。
       const fetched = await fetchImpl(radarRulesUrl(base, 'zhihu.com'), {}, {
@@ -1104,10 +1076,10 @@ const ENDPOINTS_IMPL = {
     payload: translateBatchPayload,
     invalidMessage: 'translateBatch 需要目标语言与至少一条待译文本（id 不重复、文本非空）',
     to: async (input, ctx) => translateBatch(input, {
-      services: ctx.translateServices?.() ?? {},
+      services: ctx.translateServices(),
       // 显式路由每次现读 config（settings 保存后直接改内存，不需要重启）。
       selection: translateRouteSelectionOf(ctx.config),
-      ...(ctx.translateDeadlineMs === undefined ? {} : { deadlineMs: ctx.translateDeadlineMs }),
+      deadlineMs: ctx.translateDeadlineMs,
     }),
   }),
 
@@ -1122,10 +1094,10 @@ const ENDPOINTS_IMPL = {
     payload: translateInfoPayload,
     invalidMessage: 'translateInfo 不接受参数（可传 null / 空对象）',
     to: async (_input, ctx) => ok(await probeTranslateInfo(
-      ctx.translateServices?.() ?? {},
+      ctx.translateServices(),
       {
         explicit: translateRouteSelectionOf(ctx.config),
-        ...(ctx.translateNow === undefined ? {} : { now: ctx.translateNow }),
+        now: ctx.translateNow,
       },
     )),
   }),
@@ -1309,11 +1281,13 @@ export const ENDPOINTS: EndpointTable = ENDPOINTS_IMPL
  * 异常一律兜成 internal 信封 —— 不把 throw 泄进通道（调用方要的是带 code 的失败信封）。
  */
 export function createDispatch(deps: EndpointDeps): (endpoint: string, payload: unknown, signal?: AbortSignal) => Promise<RpcResult<unknown>> {
-  const { config, log, ready, refreshNow, lastRefreshCompletedAt, articleAttempts, searchItems, settings, rsshubSettings, sourcePack, fetchImpl, fetchArticleImpl, translateServices, translateDeadlineMs, translateNow } = deps
+  // 缺省适配器只在装配层读一次；handler 拿到的 ctx 永远完整。
+  const rsshubSettings = deps.rsshubSettings ?? configOnlyRsshubSettings(deps.config)
+  const translateServices = deps.translateServices ?? (() => ({}))
 
-  const dispatch = async (endpoint: string, payload: unknown, signal?: AbortSignal): Promise<RpcResult<unknown>> => {
+  return async (endpoint: string, payload: unknown, signal?: AbortSignal): Promise<RpcResult<unknown>> => {
     try {
-      const target = ready()
+      const target = deps.ready()
       if (!target) return fail('not-ready', '存储域尚未就绪，稍后重试')
 
       // Object.hasOwn 而不是 `ENDPOINTS[endpoint]`：后者对 'constructor' / 'toString' /
@@ -1324,10 +1298,15 @@ export function createDispatch(deps: EndpointDeps): (endpoint: string, payload: 
       if (spec === undefined) return fail('unknown-endpoint', '未知端点：' + endpoint)
 
       const ctx: EndpointCtx = {
-        store: target, ready, config, log, refreshNow, lastRefreshCompletedAt, articleAttempts, searchItems, settings, rsshubSettings, sourcePack, fetchImpl, fetchArticleImpl, signal,
-        ...(translateServices === undefined ? {} : { translateServices }),
-        ...(translateDeadlineMs === undefined ? {} : { translateDeadlineMs }),
-        ...(translateNow === undefined ? {} : { translateNow }),
+        ...deps,
+        store: target,
+        signal,
+        rsshubSettings,
+        translateServices,
+        fetchImpl: deps.fetchImpl ?? fetchFeed,
+        fetchArticleImpl: deps.fetchArticleImpl ?? fetchArticle,
+        translateDeadlineMs: deps.translateDeadlineMs ?? TRANSLATE_DEADLINE_MS,
+        translateNow: deps.translateNow ?? Date.now,
       }
       const outcome = await spec.to(payload, ctx)
       const { result } = outcome
@@ -1345,12 +1324,10 @@ export function createDispatch(deps: EndpointDeps): (endpoint: string, payload: 
       return result
     } catch (error) {
       if (signal?.aborted) return fail('cancelled', '请求已取消')
-      log('请求失败（' + endpoint + '）：' + String(error))
+      deps.log('请求失败（' + endpoint + '）：' + String(error))
       return fail('internal', error instanceof Error ? error.message : String(error))
     }
   }
-
-  return dispatch
 }
 /**
  * 读一个请求体（上限 256 KiB）。

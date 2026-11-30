@@ -42,16 +42,16 @@ export interface EndpointCtx {
   readonly log: (message: string) => void
   readonly refreshNow: (options?: { force?: boolean; signal?: AbortSignal; feedId?: string }) => Promise<RefreshRun>
   readonly lastRefreshCompletedAt: () => number | undefined
-  readonly searchItems?: ReturnType<typeof createSearch>['run']
-  readonly settings?: SettingsControl
-  readonly rsshubSettings?: RsshubSettingsControl
-  readonly sourcePack?: SourcePackControl
-  readonly fetchImpl?: typeof fetchFeed
-  readonly fetchArticleImpl?: typeof fetchArticle
+  readonly searchItems: ReturnType<typeof createSearch>['run']
+  readonly settings: SettingsControl
+  readonly rsshubSettings: RsshubSettingsControl
+  readonly sourcePack: SourcePackControl
+  readonly fetchImpl: typeof fetchFeed
+  readonly fetchArticleImpl: typeof fetchArticle
   readonly articleAttempts: Map<string, number>
-  readonly translateServices?: () => TranslateServices
-  readonly translateDeadlineMs?: number
-  readonly translateNow?: () => number
+  readonly translateServices: () => TranslateServices
+  readonly translateDeadlineMs: number
+  readonly translateNow: () => number
 }
 
 /**

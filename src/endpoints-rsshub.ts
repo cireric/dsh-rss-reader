@@ -53,18 +53,12 @@ const CATALOG_PAGE_MAX = 100
  */
 function exploreBaseOf(ctx: EndpointCtx): { ok: true; base: string } | { ok: false; result: RpcResult<never> } {
   // R15 01：实例池是唯一真相。空池 = 功能关闭（A5）；池子的第 1 条就是首选实例。
-  if (ctx.rsshubSettings !== undefined) {
-    const poolBase = ctx.rsshubSettings.instances()[0]
-    if (poolBase === undefined) {
-      return { ok: false, result: fail('not-configured', '实例池为空（未配置 RSSHub 实例），无法打开「RSSHub源」') }
-    }
-    return { ok: true, base: poolBase }
+  const poolBase = ctx.rsshubSettings.instances()[0]
+  if (poolBase === undefined) {
+    return { ok: false, result: fail('not-configured', '实例池为空（未配置 RSSHub 实例），无法打开「RSSHub源」') }
   }
-  // 缺省分支只服务测试桩（历史用例只给 config.rsshubBase）：判据仍是同一个 parseRsshubBase。
-  const base = parseRsshubBase(ctx.config.rsshubBase)
-  if (base === '') {
-    return { ok: false, result: fail('not-configured', '未配置 RSSHub 实例地址，无法打开「RSSHub源」') }
-  }
+  // 池子在写盘时已归一，但 config.json 允许手改；这里再过一次唯一判据，非法值给可读原因。
+  const base = parseRsshubBase(poolBase)
   if (base === undefined) {
     return {
       ok: false,
@@ -184,7 +178,6 @@ const RSSHUB_IMPL = {
   rsshubSettings: defineEndpoint({
     payload: noPayload,
     to: async (_input, ctx) => {
-      if (ctx.rsshubSettings === undefined) return fail('not-ready', 'RSSHub 设置服务尚未就绪')
       return ok({ rsshub: ctx.rsshubSettings.snapshot() })
     },
   }),
@@ -200,7 +193,6 @@ const RSSHUB_IMPL = {
     payload: saveRsshubSettingsPayload,
     invalidMessage: 'saveRsshubSettings 需要 instances（字符串数组）',
     to: async (input, ctx) => {
-      if (ctx.rsshubSettings === undefined) return fail('not-ready', 'RSSHub 设置服务尚未就绪')
       const outcome = ctx.rsshubSettings.save({
         instances: input.instances,
         ...(input.hiddenNamespaces === undefined ? {} : { hiddenNamespaces: input.hiddenNamespaces }),
@@ -238,7 +230,7 @@ const RSSHUB_IMPL = {
 
       // 配置里的 hideNsfw 是用户默认值；请求显式带了就以请求为准（探索页开关写回的就是它）。
       // 隐藏列表（R15 07）反过来：**只能**来自配置，探索页没有任何入口能覆盖它。
-      const rsshub = ctx.rsshubSettings?.snapshot()
+      const rsshub = ctx.rsshubSettings.snapshot()
       const filter = catalogFilterOf(input, effectiveHideNsfw(rsshub?.hideNsfw), rsshub?.hiddenNamespaces ?? [])
       // 游标先过栅栏：筛选变了（B7）、周测换代（R15 06）或游标认不出（B8）都回 bad-request。
       // **绝不**把 undefined 当成「没有游标 ⇒ 从第一页开始」—— 那会让界面无限追加重复行。

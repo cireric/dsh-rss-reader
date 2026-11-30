@@ -16,7 +16,6 @@ const SOURCE_PACK_IMPL = {
   sourcePack: defineEndpoint({
     payload: noPayload,
     to: async (_input, ctx) => {
-      if (ctx.sourcePack === undefined) return fail('not-ready', '精选源包服务尚未就绪')
       return ok({ sourcePack: ctx.sourcePack.snapshot() })
     },
   }),
@@ -31,7 +30,6 @@ const SOURCE_PACK_IMPL = {
     payload: saveSourcePackPayload,
     invalidMessage: 'saveSourcePack 需要 entries（数组）',
     to: async (input, ctx) => {
-      if (ctx.sourcePack === undefined) return fail('not-ready', '精选源包服务尚未就绪')
       const outcome = ctx.sourcePack.save(
         input.entries,
         input.restoreSeed === true ? { restoreSeed: true } : undefined,
