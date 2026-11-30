@@ -42,7 +42,7 @@ import {
   translateInfoPayload,
   unmarkReadPayload,
 } from './endpoint-payloads.js'
-import { defineEndpoint, type AccountFrame, type EndpointCtx, type EndpointOutcome, type EndpointSpec } from './endpoint-spec.js'
+import { defineEndpoint, type AccountFrame, type EndpointCtx, type EndpointOutcome, type EndpointTable } from './endpoint-spec.js'
 import { RSSHUB_ENDPOINTS } from './endpoints-rsshub.js'
 import { SOURCE_PACK_ENDPOINTS } from './endpoints-source-pack.js'
 import type { createSearch } from './search.js'
@@ -426,10 +426,10 @@ const buildOverview = (
 /**
  * 端点表：42 个端点一处声明（每项的 `payload` 是入参形状的唯一声明）。
  *
- * 穷尽性由 `Record<Endpoint, EndpointSpec>` 保证 —— 名字表（shared.ts 的 ENDPOINT_NAMES）
+ * 穷尽性由 `EndpointTable`（= 每个名字的回包类型映射）保证 —— 名字表（shared.ts 的 ENDPOINT_NAMES）
  * 加了新端点而这里没跟上，编译就不过。这是本文件里唯一需要「加端点时改的地方」。
  */
-export const ENDPOINTS: Record<Endpoint, EndpointSpec> = {
+const ENDPOINTS_IMPL = {
   searchItems: defineEndpoint({
     payload: searchQueryPayload,
     invalidMessage: '搜索词、日期范围或分页游标无效',
@@ -1297,6 +1297,8 @@ export const ENDPOINTS: Record<Endpoint, EndpointSpec> = {
     },
   }),
 }
+
+export const ENDPOINTS: EndpointTable = ENDPOINTS_IMPL
 
 /**
  * 分发核。四步固定顺序，一步都不许提前：

@@ -522,7 +522,7 @@ export function createListActions(host: ListActionHost) {
     if (scope === undefined) return markAllPlan(state.markAllRange).ids.length
     const before = beforeOf(state.markAllRange)
     const request = displayWindowRequestOf(state.displayWindow, new Date(now()))
-    const reply = await rpc<{ count?: number }>('markRead', {
+    const reply = await rpc('markRead', {
       ...scope,
       skipKept: true,
       ...(state.filter === 'starred' ? { starred: true } : {}),
@@ -530,7 +530,7 @@ export function createListActions(host: ListActionHost) {
       dryRun: true,
       ...request.payload,
     })
-    return reply?.count
+    return 'count' in reply ? reply.count : undefined
   }
 
   /** A：把**当前列表**的未读全部标为已读，留一个短时撤销窗口。 */
@@ -837,7 +837,7 @@ export function createListActions(host: ListActionHost) {
       const request = windowRequest()
       // 冷却的起算点是**请求发出时刻**：放在 await 之前，回包再慢也不把 RTT 算进 30s。
       const requestedAt = now()
-      const overview = await rpc<Overview>(endpoint, {
+      const overview = await rpc(endpoint, {
         ...(scopePayload ?? {}),
         ...request.payload,
         ...(refreshFeedId === undefined ? {} : { refreshFeedId }),
@@ -963,7 +963,7 @@ export function createListActions(host: ListActionHost) {
       // 续页与第一页必须带**同一份**窗口字段；只给第一页带窗会让第 2 页从错误边界续起。
       // 档位同样在发请求前取：这一页的账属于它，回包晚到 applyAccount 会按它判断是否落地。
       const request = windowRequest()
-      const overview = await rpc<Overview>('overview', {
+      const overview = await rpc('overview', {
         cursor,
         // 续页必须带与第一页**同一份**范围：源的续页带 feedId，文件夹带 folder，标签带 tagId。
         ...(nav.kind === 'feed' ? { feedId: nav.feedId } : {}),
@@ -1001,7 +1001,7 @@ export function createListActions(host: ListActionHost) {
     set({ view: 'article', selectedId: item.id, article: { itemId: item.id, loading: true } })
     activate(item.id)
     try {
-      const result = await rpc<ArticlePayload>('article', { itemId: item.id })
+      const result = await rpc('article', { itemId: item.id })
       // 期间用户可能已经换到别的条目：丢弃过期结果，避免把 A 的正文显示成 B 的
       if (get().article?.itemId !== item.id) return
       if (result.failure !== undefined) {
@@ -1106,7 +1106,7 @@ export function createListActions(host: ListActionHost) {
    */
   const cleanupPreview = async (): Promise<CleanupResult | undefined> => {
     try {
-      const result = await rpc<CleanupResult>('cleanup', { ...windowRequest().payload, dryRun: true })
+      const result = await rpc('cleanup', { ...windowRequest().payload, dryRun: true })
       if (result.deleted === 0) {
         notify('info', '没有可清理的条目（只清「已读且未星标」且早于阈值的旧条目）')
       }
@@ -1130,7 +1130,7 @@ export function createListActions(host: ListActionHost) {
     try {
       // cleanup 不走账目镜像（它回包里的账不落地，随后整份重载 overview），但窗口必须从同一个
       // 构造器来 —— 否则清理之后的左栏角标会被这次写端点打回全量（spec 决策 15）。
-      const result = await rpc<CleanupResult>('cleanup', windowRequest().payload)
+      const result = await rpc('cleanup', windowRequest().payload)
       if (result.deleted === 0) {
         notify('info', '没有可清理的条目（只清「已读且未星标」且早于阈值的旧条目）')
       } else {

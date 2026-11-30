@@ -7,7 +7,7 @@
  *
  * 判定语义零变化：每个 spec 的 payload / 错误码 / 文案 / handler 体都与拆出前逐字相同。
  */
-import { defineEndpoint, type EndpointCtx, type EndpointSpec } from './endpoint-spec.js'
+import { defineEndpoint, type EndpointCtx, type EndpointTable } from './endpoint-spec.js'
 import {
   exploreBuildUrlPayload,
   exploreCatalogPayload,
@@ -155,7 +155,7 @@ function catalogPageOf(
   return { page, hasMore: start + page.length < items.length }
 }
 
-export const RSSHUB_ENDPOINTS: Pick<Record<Endpoint, EndpointSpec>, 'probeFeeds' | 'rsshubSettings' | 'saveRsshubSettings' | 'exploreCatalog' | 'exploreBuildUrl'> = {
+const RSSHUB_IMPL = {
   /**
    * **试读**（R15 10，spec §4.3.3 / A15）：只读探测，不写库、不改订阅。
    *
@@ -309,3 +309,5 @@ export const RSSHUB_ENDPOINTS: Pick<Record<Endpoint, EndpointSpec>, 'probeFeeds'
     },
   }),
 }
+
+export const RSSHUB_ENDPOINTS: Pick<EndpointTable, 'probeFeeds' | 'rsshubSettings' | 'saveRsshubSettings' | 'exploreCatalog' | 'exploreBuildUrl'> = RSSHUB_IMPL

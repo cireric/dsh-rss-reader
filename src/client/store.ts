@@ -7,6 +7,7 @@
  */
 import { useEffect, useState } from 'react'
 import { ROUTE_PATH, type DiscoveryResult, type Endpoint, type ExploreRouteView, type FeedView, type FolderView, type ItemView, type OpmlImportResult, type RpcResult, type RsshubSettingsSnapshot, type SearchQuery, type SettingsSnapshot, type TagView, type DuplicateHintView, type TranslateInfo } from '../shared.js'
+import type { EndpointWireReply } from '../endpoint-replies.js'
 import { DEFAULT_READING_PREFERENCES, DEFAULT_VIEW_PREFERENCES, normalizeNoticeDurationMs, sanitizeViewPreferences, validListScrollTop } from '../preferences.js'
 import type { ReadingPreferences, ViewPreferences } from '../preferences.js'
 import { clampScrollTop } from '../list-scroll.js'
@@ -375,7 +376,7 @@ export type StateSlice<K extends keyof ReaderState> = Pick<ReaderState, K>
  *
  * 仅供 05 的测试接缝导出：测试要直接喂一个失败信封，断言 `details.reason` 确实进了 Error。
  */
-export async function browserRpc<T>(endpoint: Endpoint, payload?: unknown, signal?: AbortSignal): Promise<T> {
+export async function browserRpc<K extends Endpoint>(endpoint: K, payload?: unknown, signal?: AbortSignal): Promise<EndpointWireReply<K>> {
   const response = await fetch(ROUTE_PATH, {
     method: 'POST',
     ...(signal === undefined ? {} : { signal }),
@@ -383,7 +384,7 @@ export async function browserRpc<T>(endpoint: Endpoint, payload?: unknown, signa
     body: JSON.stringify({ endpoint, payload: payload ?? null }),
   })
   if (!response.ok) throw new Error('HTTP ' + response.status)
-  const result = (await response.json()) as RpcResult<T>
+  const result = (await response.json()) as RpcResult<EndpointWireReply<K>>
   if (result?.ok) return result.value
   const error = result?.error
   if (error === undefined || typeof error.code !== 'string' || typeof error.message !== 'string') {
@@ -415,7 +416,7 @@ export { relativeTime } from './relative-time.js'
  */
 export interface ReaderStoreDeps {
   /** 与宿主的唯一通道。默认实现发 POST 到 ROUTE_PATH 并解信封。 */
-  rpc: <T>(endpoint: Endpoint, payload?: unknown, signal?: AbortSignal) => Promise<T>
+  rpc: <K extends Endpoint>(endpoint: K, payload?: unknown, signal?: AbortSignal) => Promise<EndpointWireReply<K>>
   /** 现在几点（毫秒）。默认 Date.now —— 测试可以冻结它。 */
   now: () => number
   /** 撤销窗口的定时器。默认全局 setTimeout。 */
@@ -661,7 +662,7 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
       if (Object.keys(state.duplicates).length > 0) set({ duplicates: {} })
       return
     }
-    void deps.rpc<{ hints?: DuplicateHintView[] }>('duplicateHints', { itemIds })
+    void deps.rpc('duplicateHints', { itemIds })
       .then((result) => {
         const next: Record<string, DuplicateHintView['others']> = {}
         for (const hint of result.hints ?? []) next[hint.itemId] = hint.others
@@ -971,7 +972,7 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
    */
   const readViewPreferences = async (): Promise<unknown> => {
     try {
-      const result = await deps.rpc<{ preferences?: unknown }>('viewPreferences')
+      const result = await deps.rpc('viewPreferences')
       return result?.preferences
     } catch (failure) {
       deps.log('warn', '[rss-reader] 读取视图记忆失败，本次按默认态使用', failure)

@@ -146,7 +146,7 @@ export function createTranslateActions(host: TranslateActionHost) {
     const result = requestQueue.then(async () => {
       if (session.token !== generation) return { kind: 'aborted' as const }
       try {
-        const value = await rpc<TranslateBatchResult>('translateBatch', payload)
+        const value = await rpc('translateBatch', payload)
         return { kind: 'ok' as const, result: value }
       } catch (failure) {
         return { kind: 'failed' as const, failure }
@@ -200,7 +200,7 @@ export function createTranslateActions(host: TranslateActionHost) {
    */
   const loadTranslateInfo = async (): Promise<void> => {
     try {
-      const info = await rpc<TranslateInfo>('translateInfo', {})
+      const info = await rpc('translateInfo', {})
       if (info === null || typeof info !== 'object' || typeof info.available !== 'boolean') {
         throw new Error('translateInfo 回包缺少 available')
       }

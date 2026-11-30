@@ -144,7 +144,7 @@ export function createSourcePackActions(host: SourcePackActionHost) {
     // 否则一次失败的重试会让「为什么空着」在请求在飞时先消失再回来。
     set({ sourcePack: { ...current, loading: true } })
     try {
-      const result = await rpc<{ sourcePack: SourcePackSnapshot }>('sourcePack')
+      const result = await rpc('sourcePack')
       const state = get().sourcePack
       if (state === undefined) return
       // 清单回包落地 = 同类取数成功：清掉上一次的常驻失败说明。
@@ -244,7 +244,7 @@ export function createSourcePackActions(host: SourcePackActionHost) {
     }
     set({ sourcePack: { ...state, probing: true, probe: undefined } })
     try {
-      const result = await rpc<DiscoveryResult>('discoverFeeds', { url })
+      const result = await rpc('discoverFeeds', { url })
       const current = get().sourcePack
       if (current === undefined) return
       const candidate = result.candidates.find((entry) => entry.url === result.url)
@@ -358,7 +358,7 @@ export function createSourcePackActions(host: SourcePackActionHost) {
 
     set({ sourcePack: { ...state, importing: true, importReport: undefined } })
     try {
-      const report = await rpc<OpmlImportResult>('opmlImport', { opml: buildSourcePackOpml(chosen) })
+      const report = await rpc('opmlImport', { opml: buildSourcePackOpml(chosen) })
       const current = get().sourcePack
       if (current === undefined) return
       // 结果原样留在视图里；勾选清空，避免用户以为「还没导」再点一次。
@@ -456,7 +456,7 @@ export function createSourcePackActions(host: SourcePackActionHost) {
     // 清单要变了：上一份导入结果属于旧清单，继续挂着只会让人以为它还是这次操作的结论。
     set({ sourcePack: { ...state, saving: true, importReport: undefined } })
     try {
-      const result = await rpc<SourcePackSaveResult>(
+      const result = await rpc(
         'saveSourcePack',
         { entries, ...(options.restoreSeed === true ? { restoreSeed: true } : {}) },
       )

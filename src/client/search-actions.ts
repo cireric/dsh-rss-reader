@@ -63,7 +63,7 @@ export function createSearchActions(host: SearchActionHost) {
       let nextCursor = cursor
       let received = 0
       do {
-        const page: SearchPage = emptyScope ? { items: [] } : await rpc<SearchPage>('searchItems', {
+        const page: SearchPage = emptyScope ? { items: [] } : await rpc('searchItems', {
           ...search,
           ...(feedId === undefined ? {} : { feedId }),
           ...(scopedFeedIds === undefined ? {} : { feedIds: scopedFeedIds }),

@@ -10,7 +10,8 @@
  * 本文件不含业务：没有一个 handler、不读 store、不出网。
  */
 import type { ZodType } from 'zod'
-import { fail, type RefreshRun, type RpcResult } from './shared.js'
+import { fail, type Endpoint, type RefreshRun, type RpcResult } from './shared.js'
+import type { EndpointReplies } from './endpoint-replies.js'
 import type { Config } from './config.js'
 import type { ReaderStore } from './store.js'
 import type { createSearch } from './search.js'
@@ -74,8 +75,8 @@ export interface AccountFrame {
  * overview 与写端点就会各有一份口径 —— 本票要收敛掉的正是后者。所以把「同一份解析结果里的
  * 窗口与今天起点」显式交回分发核，而不是让它去翻原始 payload。
  */
-export interface EndpointOutcome {
-  readonly result: RpcResult<unknown>
+export interface EndpointOutcome<T = unknown> {
+  readonly result: RpcResult<T>
   /** 解析后的账目视野；缺省 = 全量账、无拆分（不带窗口的旧请求）。 */
   readonly accountFrame?: AccountFrame
 }
@@ -95,13 +96,22 @@ export interface EndpointOutcome {
  * `payload`：入参形状的**唯一**声明（`src/endpoint-payloads.ts`）。`to` 收到的已经是解析后的值，
  * 所以 handler 体内不再有 `payload as`。零入参端点写 `noPayload`（= `z.unknown()`）。
  */
-export interface EndpointSpec {
+export interface EndpointSpec<T = unknown> {
   readonly carriesAccount?: true
   readonly payload: ZodType<unknown>
   /** 解析失败时给调用方看的那一句话；零入参端点没有这条路径，可以省。 */
   readonly invalidMessage?: string
-  readonly to: (payload: unknown, ctx: EndpointCtx) => Promise<EndpointOutcome>
+  readonly to: (payload: unknown, ctx: EndpointCtx) => Promise<EndpointOutcome<T>>
 }
+
+/**
+ * 端点表的**完整形状**：每个名字的回包类型来自 `EndpointReplies`。
+ *
+ * 表项由 `defineEndpoint` 从 handler 的 `ok(...)` 推导 T；赋给 `EndpointSpec<EndpointReplies[K]>`
+ * 时编译器要求 handler 的回包**至少**含 map 里的全部必需字段（协变检查）。
+ * 回包多给字段不会报错（多出来的是实现细节，客户端类型看不到）；少给必需字段会翻红。
+ */
+export type EndpointTable = { [K in Endpoint]: EndpointSpec<EndpointReplies[K]> }
 
 /**
  * 端点声明的构造器：把「解析一次」收在这里，`ENDPOINTS` 的每一项都经它声明。
@@ -113,14 +123,26 @@ export interface EndpointSpec {
  * 失败信封只有一种：`bad-request` + 端点自己的中文文案 + `details.issues`（字段路径与
  * issue code，不含原始值 —— 日志与测试要能定位「哪个字段」，不该把用户输入抄进回包）。
  */
-export function defineEndpoint<P>(spec: {
+/**
+ * 从 handler 的返回类型里取出 `ok` 的值类型。
+ *
+ * 为什么让 `F` 是**整个函数类型**而不是 `(input) => Promise<RpcResult<T>>`：后者在 TS 里会把
+ * 多个 `ok({...})` 分支按**第一个**返回推断成 T，第二个分支立刻翻红（实测：markRead / article /
+ * addFeed 都撞上）。`F extends (…) => Promise<unknown>` 保留函数表达式的联合返回类型，
+ * 再在类型层把 `ok` 分支分配出来。
+ */
+type ReplyOf<F> = F extends (...args: never[]) => Promise<infer R>
+  ? (R extends { readonly ok: true; readonly value: infer T } ? T : never)
+  : never
+
+export function defineEndpoint<P, F extends (input: P, ctx: EndpointCtx) => Promise<unknown>>(spec: {
   readonly carriesAccount?: true
   readonly payload: ZodType<P>
   readonly invalidMessage?: string
   /** 带账端点必须声明：从**已解析**的入参里取账目视野（见 EndpointOutcome 的注释）。 */
   readonly accountFrameOf?: (input: P) => AccountFrame
-  readonly to: (input: P, ctx: EndpointCtx) => Promise<RpcResult<unknown>>
-}): EndpointSpec {
+  readonly to: F
+}): EndpointSpec<ReplyOf<F>> {
   return {
     ...(spec.carriesAccount === true ? { carriesAccount: true as const } : {}),
     payload: spec.payload,
@@ -134,7 +156,7 @@ export function defineEndpoint<P>(spec: {
           }),
         }
       }
-      const result = await spec.to(parsed.data, ctx)
+      const result = await spec.to(parsed.data, ctx) as RpcResult<ReplyOf<F>>
       // 账目视野与回包来自**同一次** safeParse 的 parsed.data：没有第二遍解析，也没有 handler 自算。
       return spec.accountFrameOf === undefined
         ? { result }

@@ -75,7 +75,7 @@ export function createFeedActions(host: FeedActionHost) {
     ids[to] = moved
     reorderInFlight = true
     try {
-      await rpc<{ feedOrder: string[] }>('reorderFeeds', { ids })
+      await rpc('reorderFeeds', { ids })
       await reload()
     } catch (failure) {
       notify('error', failure instanceof Error ? failure.message : String(failure))
@@ -90,7 +90,7 @@ export function createFeedActions(host: FeedActionHost) {
   const discover = async (url: string): Promise<void> => {
     set({ feedsBusy: true, discovery: undefined, importReport: undefined })
     try {
-      const result = await rpc<DiscoveryResult>('discoverFeeds', { url })
+      const result = await rpc('discoverFeeds', { url })
       set({ feedsBusy: false, discovery: result })
     } catch (failure) {
       set({ feedsBusy: false })
@@ -125,7 +125,7 @@ export function createFeedActions(host: FeedActionHost) {
   const addFeed = async (url: string): Promise<AddFeedActionResult> => {
     set({ feedsBusy: true, importReport: undefined })
     try {
-      const report = await rpc<OpmlImportResult>('addFeed', { url })
+      const report = await rpc('addFeed', { url })
       // 落库成功即收掉候选清单：用户已经在清单里做过选择，留着它只会让人怀疑「到底加了没」。
       set({ importReport: report, feedsBusy: false, discovery: undefined })
       await reload()
@@ -143,7 +143,7 @@ export function createFeedActions(host: FeedActionHost) {
   /** 退订：连带删除该源条目（宿主侧执行），不可撤销，界面要二次确认。 */
   const removeFeed = async (url: string): Promise<void> => {
     try {
-      const result = await rpc<{ removed: number; items: number }>('removeFeed', { url })
+      const result = await rpc('removeFeed', { url })
       // 退掉的正好是**当前范围**时必须先回落虚拟视图：否则 reload() 会带着刚被删掉的 feedId
       // 去取 overview，宿主如实回 not-found，界面把它画成「退订报错」——而订阅其实已经删掉了
       // （真机 2026-11-28）。deleteFolder / deleteTag 都有这条回落规则（它们删的也是「当前所在
@@ -174,7 +174,7 @@ export function createFeedActions(host: FeedActionHost) {
    * 失败原因由组件就地展示（返回值），不发全局通知 —— 一行候选的失败不该盖住整页。
    */
   const probe = async (urls: string[]): Promise<ProbeResult[]> => {
-    return await rpc<ProbeResult[]>('probeFeeds', { urls })
+    return await rpc('probeFeeds', { urls })
   }
 
   /**
@@ -193,7 +193,7 @@ export function createFeedActions(host: FeedActionHost) {
    */
   const runBackfill = async (feedId: string, archiveUrl: string, limit: number): Promise<BackfillActionResult> => {
     try {
-      const report = await rpc<BackfillReport>('backfillHistory', { feedId, archiveUrl, limit })
+      const report = await rpc('backfillHistory', { feedId, archiveUrl, limit })
       await reload()
       return { report }
     } catch (failure) {

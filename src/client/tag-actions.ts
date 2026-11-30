@@ -36,7 +36,7 @@ export function createTagActions(host: TagActionHost) {
 
   const createTag = async (name: string): Promise<void> => {
     try {
-      const result = await rpc<{ tag: TagView }>('createTag', { name })
+      const result = await rpc('createTag', { name })
       set({ tags: [...get().tags, { ...result.tag, itemCount: 0 }] })
       notify('success', '已创建标签「' + result.tag.name + '」')
     } catch (failure) {
@@ -46,7 +46,7 @@ export function createTagActions(host: TagActionHost) {
 
   const renameTag = async (id: string, name: string): Promise<void> => {
     try {
-      const result = await rpc<{ tag: TagView }>('renameTag', { id, name })
+      const result = await rpc('renameTag', { id, name })
       // 改名不换 id：当前标签范围与文章关联都保持不变，只替换显示名。
       set({
         tags: get().tags.map((tag) => tag.id === id ? { ...tag, name: result.tag.name } : tag),
@@ -59,7 +59,7 @@ export function createTagActions(host: TagActionHost) {
 
   const deleteTag = async (id: string): Promise<void> => {
     try {
-      await rpc<{ deleted: true }>('deleteTag', { id })
+      await rpc('deleteTag', { id })
       const nav = get().navSelection
       const selected = nav.kind === 'tag' && nav.tagId === id
       set({
@@ -98,7 +98,7 @@ export function createTagActions(host: TagActionHost) {
     tagWrite = tagWrite.then(async () => {
       if (epoch !== tagEpoch) return
       try {
-        const result = await rpc<{ itemId: string; tags: TagView[] }>('setItemTags', { itemId, tagIds: nextIds })
+        const result = await rpc('setItemTags', { itemId, tagIds: nextIds })
         if (get().items.some((entry) => entry.id === itemId)) {
           set({ items: get().items.map((entry) => entry.id === itemId
             ? { ...entry, tagIds: result.tags.map((tag) => tag.id) }

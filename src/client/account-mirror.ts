@@ -43,15 +43,15 @@
  *
  * 纯 Node ESM、不碰 DOM：单测经 tests/client-bundle.test.mjs 加载 lib/client.js 产物驱动。
  */
-import type { Endpoint } from '../shared.js'
+import type { AccountEndpoint } from '../endpoint-replies.js'
 import type { UnreadAccount } from '../unread.js'
 import type { DisplayWindowRange } from '../display-window.js'
 import type { DisplayWindowRequest } from './window-control.js'
 
 /** 管线的一格动作：守卫与载荷组装完之后，交给 run 的三步。 */
 export interface MirrorAction {
-  /** 打到哪个端点（shared.ts 的 Endpoint：拼错名字是编译错误） */
-  endpoint: Endpoint
+  /** 打到哪个端点（只允许带账端点：这六个动作都要回未读账） */
+  endpoint: AccountEndpoint
   /**
    * 动作自己的业务载荷。显示窗字段**不在这里手写**：由 deps.windowRequest() 在发请求前并入
    * （R1-03 的「窗随账走」唯一接缝，见下面 run 的注释）。
@@ -64,7 +64,7 @@ export interface MirrorAction {
 }
 
 export interface AccountMirrorDeps {
-  callRpc: <T>(endpoint: Endpoint, payload?: unknown) => Promise<T>
+  callRpc: (endpoint: AccountEndpoint, payload?: unknown) => Promise<MirrorReply>
   /**
    * 发请求那一刻的档位 + wire 字段（**唯一构造器**在 src/client/window-control.ts，由列表域注入）。
    *
@@ -107,7 +107,7 @@ export function createAccountMirror(deps: AccountMirrorDeps): { run(action: Mirr
       try {
         // 成功 = 以宿主回包为准整体覆盖账目（不变量 ①）；动作结果字段不落地（不变量 ④）。
         // 唯一例外是范围标读的 `ids`：它由调用方取走用于撤销条（不写进 state，故不违反 ④）。
-        const reply = await deps.callRpc<MirrorReply>(action.endpoint, payload)
+        const reply = await deps.callRpc(action.endpoint, payload)
         deps.applyAccount(reply, request.window)
         return reply
       } catch (failure) {

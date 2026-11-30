@@ -75,7 +75,7 @@ export function createSettingsActions(host: SettingsActionHost) {
     if (inFlight !== undefined) return inFlight
     inFlight = (async () => {
       try {
-        const result = await rpc<{ settings?: SettingsSnapshot }>('settings')
+        const result = await rpc('settings')
         const snapshot = result?.settings
         // 回包缺字段是宿主契约被破坏，不能当成「设置全是 undefined」画到页面上。
         if (snapshot === undefined) throw new Error('settings 回包缺少 settings 字段')
@@ -116,7 +116,7 @@ export function createSettingsActions(host: SettingsActionHost) {
     const ticket = ++latestSave
     const run = saveChain.then(async (): Promise<SaveSettingResult> => {
       try {
-        const result = await rpc<{ settings?: SettingsSnapshot }>('saveSettings', payload)
+        const result = await rpc('saveSettings', payload)
         const snapshot = result?.settings
         if (snapshot === undefined) throw new Error('saveSettings 回包缺少 settings 字段')
         if (ticket === latestSave) set({ settings: snapshot, settingsError: undefined })
@@ -143,7 +143,7 @@ export function createSettingsActions(host: SettingsActionHost) {
     if (rsshubInFlight !== undefined) return rsshubInFlight
     rsshubInFlight = (async () => {
       try {
-        const result = await rpc<{ rsshub?: RsshubSettingsSnapshot }>('rsshubSettings')
+        const result = await rpc('rsshubSettings')
         const snapshot = result?.rsshub
         // 回包缺字段是宿主契约被破坏，不能当成「池子为空」画到页面上（那会静默关闭 RSSHub）。
         if (snapshot === undefined) throw new Error('rsshubSettings 回包缺少 rsshub 字段')
@@ -170,7 +170,7 @@ export function createSettingsActions(host: SettingsActionHost) {
     const ticket = ++latestRsshubSave
     const run = rsshubChain.then(async (): Promise<SaveRsshubSettingsResult> => {
       try {
-        const result = await rpc<{ rsshub?: RsshubSettingsSnapshot }>('saveRsshubSettings', payload)
+        const result = await rpc('saveRsshubSettings', payload)
         const snapshot = result?.rsshub
         if (snapshot === undefined) throw new Error('saveRsshubSettings 回包缺少 rsshub 字段')
         if (ticket === latestRsshubSave) set({ rsshubSettings: snapshot, rsshubSettingsError: undefined })
@@ -261,7 +261,7 @@ export function createSettingsActions(host: SettingsActionHost) {
       // 与恢复默认确认框同一份判据（S5）：变化的项只算一次，不在这里另写一个过滤。
       const changed = before === undefined ? [] : changedNumberTunableKeys(before.effective, before.defaults)
       try {
-        const result = await rpc<{ settings?: SettingsSnapshot }>('saveSettings', { resetToDefaults: true })
+        const result = await rpc('saveSettings', { resetToDefaults: true })
         const snapshot = result?.settings
         if (snapshot === undefined) throw new Error('saveSettings 回包缺少 settings 字段')
         if (ticket === latestSave) {
@@ -291,7 +291,7 @@ export function createSettingsActions(host: SettingsActionHost) {
    */
   const testRsshub = async (base: string): Promise<RsshubTestResult> => {
     try {
-      const result = await rpc<{ passed?: boolean; message?: string }>('testRsshub', { base })
+      const result = await rpc('testRsshub', { base })
       if (result === undefined || typeof result.passed !== 'boolean' || typeof result.message !== 'string') {
         throw new Error('testRsshub 回包缺少 passed / message')
       }

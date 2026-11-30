@@ -31,7 +31,7 @@ export function createFolderActions(host: FolderActionHost) {
   const { get, set, rpc, applyFolders, reload, persistView, notify } = host
   const createFolder = async (name: string): Promise<void> => {
     try {
-      const result = await rpc<{ folders: FolderView[] }>('createFolder', { name })
+      const result = await rpc('createFolder', { name })
       applyFolders(result.folders)
       // 文案原样搬运（D9 不重写），只是从旧 state.notice 换成队列。
       notify('success', '已创建文件夹「' + name.trim() + '」')
@@ -43,7 +43,7 @@ export function createFolderActions(host: FolderActionHost) {
 
   const renameFolder = async (from: string, to: string): Promise<void> => {
     try {
-      const result = await rpc<{ folders: FolderView[] }>('renameFolder', { from, to })
+      const result = await rpc('renameFolder', { from, to })
       // 当前正在浏览这个文件夹：范围必须跟着迁移，否则右栏会变成一个不存在的名字。
       const nav = get().navSelection
       const selected = nav.kind === 'folder' && nav.folder === from
@@ -61,7 +61,7 @@ export function createFolderActions(host: FolderActionHost) {
 
   const deleteFolder = async (name: string): Promise<void> => {
     try {
-      const result = await rpc<{ folders: FolderView[]; detached: number }>('deleteFolder', { name })
+      const result = await rpc('deleteFolder', { name })
       const nav = get().navSelection
       const selected = nav.kind === 'folder' && nav.folder === name
       const cursor = get().navCursor
@@ -83,7 +83,7 @@ export function createFolderActions(host: FolderActionHost) {
 
   const moveFeedToFolder = async (feedId: string, folder: string | undefined): Promise<void> => {
     try {
-      const result = await rpc<{ folders: FolderView[] }>('moveFeedToFolder', {
+      const result = await rpc('moveFeedToFolder', {
         feedId,
         // 协议里 null 才是「移出到未分类」；undefined 会被 JSON 丢掉，宿主看不到这个键。
         folder: folder ?? null,

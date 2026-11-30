@@ -24,7 +24,7 @@ export function createOpmlActions(host: OpmlActionHost) {
 
   const exportOpml = async (): Promise<void> => {
     try {
-      const result = await rpc<OpmlExportResult>('opmlExport')
+      const result = await rpc('opmlExport')
       const name = 'dsh-rss-subscriptions.opml'
       saveFile(name, result.opml, 'text/x-opml;charset=utf-8')
       notify('success', '已导出 ' + result.feedCount + ' 个订阅（' + name + '）')
@@ -37,7 +37,7 @@ export function createOpmlActions(host: OpmlActionHost) {
   const importOpml = async (text: string): Promise<void> => {
     set({ feedsBusy: true, importReport: undefined })
     try {
-      const report = await rpc<OpmlImportResult>('opmlImport', { opml: text })
+      const report = await rpc('opmlImport', { opml: text })
       set({ importReport: report, feedsBusy: false })
       await reload()
     } catch (failure) {

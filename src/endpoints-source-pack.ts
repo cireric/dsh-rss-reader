@@ -3,11 +3,11 @@
  *
  * 只依赖 source-pack 控制器（经 EndpointCtx 注入）；零辅助函数、零模块级状态。
  */
-import { defineEndpoint, type EndpointSpec } from './endpoint-spec.js'
+import { defineEndpoint, type EndpointTable } from './endpoint-spec.js'
 import { noPayload, saveSourcePackPayload } from './endpoint-payloads.js'
-import { fail, ok, type Endpoint } from './shared.js'
+import { fail, ok } from './shared.js'
 
-export const SOURCE_PACK_ENDPOINTS: Pick<Record<Endpoint, EndpointSpec>, 'sourcePack' | 'saveSourcePack'> = {
+const SOURCE_PACK_IMPL = {
   /**
    * 精选源包的**只读**快照（R15 08）：条目 + 内置快照元信息（采集日 / 条数）+ 读侧告警。
    *
@@ -41,3 +41,5 @@ export const SOURCE_PACK_ENDPOINTS: Pick<Record<Endpoint, EndpointSpec>, 'source
     },
   }),
 }
+
+export const SOURCE_PACK_ENDPOINTS: Pick<EndpointTable, 'sourcePack' | 'saveSourcePack'> = SOURCE_PACK_IMPL

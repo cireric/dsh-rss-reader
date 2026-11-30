@@ -108,7 +108,7 @@ export function createExploreActions(host: ExploreActionHost) {
       },
     })
     try {
-      const page = await rpc<ExploreCatalogPage>('exploreCatalog', catalogPayloadOf(
+      const page = await rpc('exploreCatalog', catalogPayloadOf(
         explore,
         undefined,
         effectiveHideNsfw(get().rsshubSettings?.hideNsfw),
@@ -231,7 +231,7 @@ export function createExploreActions(host: ExploreActionHost) {
     const cursor = explore.nextCursor
     set({ explore: { ...explore, loadingMore: true } })
     try {
-      const page = await rpc<ExploreCatalogPage>('exploreCatalog', catalogPayloadOf(
+      const page = await rpc('exploreCatalog', catalogPayloadOf(
         explore,
         cursor,
         effectiveHideNsfw(get().rsshubSettings?.hideNsfw),
@@ -338,7 +338,7 @@ export function createExploreActions(host: ExploreActionHost) {
       && current.selected?.namespace === route.namespace
       && current.selected?.path === route.path
     try {
-      const result = await rpc<{ url?: string }>('exploreBuildUrl', {
+      const result = await rpc('exploreBuildUrl', {
         namespace: route.namespace,
         path: route.path,
         values: explore.draft,
