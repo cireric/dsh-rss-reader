@@ -8,31 +8,28 @@
 
 ## 当前
 
-**阶段 2 已收口（2026-11-30）**：拆 `src/endpoints.ts` 完成（1871 → 1432 行，三张票）；账目见 [endpoints-split/spec.md](../.scratch/endpoints-split/spec.md)。
+**阶段 1 已收口（2026-11-30）**：FR-01 / FR-02 / FR-03 与 GUI 走查六项均已完成。
+**阶段 2 已收口（2026-11-30）**：拆 `src/endpoints.ts` 完成（1871 → 1432 行），账目见 [endpoints-split/spec.md](../.scratch/endpoints-split/spec.md)。
 
-**阶段 1 已收口（2026-11-30）**：FR-01 / FR-02 / FR-03 与 GUI 走查六项均已完成。`main` = `50df13b`，
-与 `origin/main` 同点；`package.json` 仍是 `0.3.0`，发版动作推迟到阶段 3 收口。
-`origin/main` 与 `v0.3.0` tag 之间差 81 个提交，在阶段 3 一次性补齐。
+`main` = `84254e2`（已推送）；`package.json` 仍是 `0.3.0`；`origin/main` 与 `v0.3.0` tag 之间差 84 个提交，在阶段 3 一次性补齐。
 
 ## 阶段路线
 
-### 阶段 1 —— 新功能（已完成，2026-11-30 收口）
+### 阶段 3 —— 发版收口（2026-11-30 对齐）
 
-按依赖与风险排：先小后大、先独立后侵入。每项做完独立提交 + 完整完成定义；上一项未收口不开下一项。阶段 1 已无未完成项。
+> 顺序即执行顺序。**第 4 步之后代码冻结**：只允许 docs 改动；任何 `src/` 变更都要重跑 L1 + 变异 + 真机三步。
 
-| # | 项 | 规模 | 状态 | 入口 |
-|---|---|---|---|---|
-| 1 | FR-03 统一通知：顶部 toast（宿主同款），默认 10s 可配 | 中（纯客户端，跨 10+ 文件） | **已完成**（2026-11-30 合入 main `04a59f0`；6 票收口；全量 1614 测试 / 变异 463 条 0 幸存 / 真机三步 / GUI 走查 / 用户真机验收通过） | [draft.md §4e](../.scratch/optimization-backlog/draft.md) |
-| 2 | GUI 走查六项（R11/R8a/R8b/R15/FR-01/R9）：人工过一遍，结论回填 feature-status | 半小时，无代码 | **已完成**（2026-11-30 用户真机 GUI 走查通过；六行结论已回填 feature-status，非 GUI 项保留未验） | feature-status 各行「没覆盖到的」 |
-
-### 阶段 3 —— 发版收口（功能与工程质量全部完成后）
-
-| # | 动作 | 说明 |
+| # | 动作 | 判据 / 说明 |
 |---|---|---|
-| 1 | 定版本号：R15（端点 37→42 + config 新字段）+ FR-01 + TR-03 + FR-02 + FR-03 均为新增能力 ⇒ **0.4.0**（semver minor） | CHANGELOG「未发布」段转正 |
-| 2 | tag `v0.4.0` + 推送 main 与 tag | 一次性补齐远端差距 |
-| 3 | 发布前真机三步 | AGENTS.md 的三步不走省 |
-| 4 | 更新 `docs/feature-status.md` 头部（版本、commit、状态词） | 防再漂 |
+| 1 | 补 `CHANGELOG.md`「未发布」缺的两节：**FR-02 单源刷新**、**FR-03 统一通知** | 2026-11-30 实测：`grep "FR-02\|FR-03"` 零命中，现有只有 TR-03 / FR-01 / R15。FR-03 是用户可见的行为变化（提示改 toast、10s 自动消失、最多 3 条），不写等于发布说明误导 |
+| 2 | 版本号 `0.3.0 → 0.4.0`（semver minor）+ `## 0.4.0 — <发版日>` 转正 | R15（端点 37→42 + config 新字段）+ FR-01 + TR-03 + FR-02 + FR-03 均为新增能力 |
+| 3 | 更新 `docs/feature-status.md` 头部（版本 / main commit / 状态词）与版本账目 | 头部现写 `0.3.0` + `main = 50df13b`，均已过期（实测 HEAD `84254e2`） |
+| 4 | 提交 `chore(release): 0.4.0` | 只含 docs + `package.json`，不夹带代码 |
+| 5 | `bash scripts/gate.sh`；可选 `npm run test:perf` | gate 不含 perf 套件（10 万行合成夹具），跑一次是便宜补强 |
+| 6 | 备份快照：`scripts/verify-backup.mjs` + `docs/ops/backup-restore.md` §3.2 在线 `VACUUM INTO` | 先备份后发；0.4.0 无新迁移，但留回滚点 |
+| 7 | 发布前真机三步 | reload 前后 `[active]` / 当日日志「装载失败」0 条 / `POST /rss-reader-api` 401 |
+| 8 | annotated tag `v0.4.0` + push tag | `main` 已在远端（`84254e2`，实测），只差 tag；与 `v0.3.0` 一样用 annotated |
+| 9 | （可选）建 GitHub Release，notes = CHANGELOG 的 0.4.0 段 | 仓库目前只有 tag、无 Release；需写明「源码快照，不是可 npm 安装的包」（`private: true`、无锁文件） |
 
 ### 等触发，不排期（谁先碰谁顺带）
 
@@ -40,7 +37,7 @@
 |---|---|---|
 | R15-01 + R15-02（同一段 `save()`，合并成一张小票） | 下次为实例池加功能；或用户报「实例池回退 / 遗留键改了没生效」 | draft §4b |
 | R15-03 周测代次跨重启归零 | 下次动 `weekly-tests.ts` / 游标栅栏；或真机出现翻页重复 / 漏行 | draft §4b |
-| EN-02 真实大库压测 | 下次性能投诉，或刷新链路改动（FR-02 之后值得跑一次基线） | draft §4 |
+| EN-02 真实大库压测 | **触发已到**（FR-02 已改刷新链路）→ 发版后一周内跑一次基线，不挡 tag | draft §4 |
 | EN-04 发布脚本 | 发版节奏稳定后（本次 0.4.0 若顺利可不催） | draft §4 |
 
 ## 暂缓 / 不做
