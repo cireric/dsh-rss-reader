@@ -23,6 +23,7 @@ import { paragraphsOf } from '../html-text.js'
 import { READING_FONT_SIZES, READING_LINE_WIDTHS } from '../preferences.js'
 import type { ReadingPreferences } from '../preferences.js'
 import type { ArticleState } from './store.js'
+import type { TransientView } from './transient-view-state.js'
 import {
   hasTranslations, translationModelsOf,
   type TranslateConfirmRequest, type TranslationEntry, type TranslationMode,
@@ -604,7 +605,7 @@ function Lightbox({ src, onClose }: {
   )
 }
 
-export function ArticleView({ article, item, onBack, onRetry, scrollAttr, canPrev, canNext, onPrev, onNext, reading, onReading, onSaveProgress, expandedGroups, onExpandImageGroup, imagesExpanded, lightboxSrc, onOpenImage, onCloseLightbox, translation, translationPending, translationMode, onTranslationMode, translateAvailable, translateTarget, onTranslateTarget, onTranslate, onContinueTranslate, onRetranslate, translateConfirm, onConfirmTranslate, onCancelTranslate, onStopTranslate, onRetryBatch }: {
+export function ArticleView({ article, item, onBack, onRetry, scrollAttr, canPrev, canNext, onPrev, onNext, reading, onReading, onSaveProgress, transient, translation, translationPending, translationMode, onTranslationMode, translateAvailable, translateTarget, onTranslateTarget, onTranslate, onContinueTranslate, onRetranslate, translateConfirm, onConfirmTranslate, onCancelTranslate, onStopTranslate, onRetryBatch }: {
   article: ArticleState | undefined
   item: ItemView | undefined
   onBack: () => void
@@ -668,37 +669,12 @@ export function ArticleView({ article, item, onBack, onRetry, scrollAttr, canPre
   reading: ReadingPreferences
   onReading: (patch: Partial<ReadingPreferences>) => void
   /**
-   * 被点开的图片组序号（R6 03 的**组级覆盖**，spec 决策 5 / 14）。
+   * 瞬时视图状态（候选 7）：图片折叠的组级覆盖 / 篇级覆盖与灯箱都在这里。
    *
-   * 状态住在 `index.tsx` 而不是本组件：`i` 键（04 的票）要在 `routeKey` 里读到它并清空它，
-   * 而 `routeKey` 与 `ArticleView` 是两个组件。本票只有「点提示」这一条写入路径，但它与 `i`
-   * 必须共享**同一个** state，否则 04 会再造一份、两份判定分家。
+   * 状态住在 `index.tsx` 的 `useTransientView`（`i` 键要在 `routeKey` 里读写同一份），
+   * 本组件只读 `transient.state`、写 `transient.commands`；不再为每个状态各收一个 prop。
    */
-  expandedGroups: ReadonlySet<number>
-  /** 点某组的折叠提示 ⇒ 只展开那一组（组是原子的，spec 决策 19）。 */
-  onExpandImageGroup: (groupIndex: number) => void
-  /**
-   * 图片折叠的**篇级覆盖**（R6 04，spec 决策 5 / 14）：`undefined` = 这一篇还没按过 `i`。
-   *
-   * 状态住在 `index.tsx`（与 `expandedGroups` 同一条通道），本组件只照着画：`i` 键在
-   * `routeKey` 里写它，若状态留在本组件里，按键与渲染就会脱钩（spec 验收 18）。
-   * 它与组覆盖是两层：`组覆盖 ?? 篇覆盖 ?? 偏好`（`foldOf` 是唯一裁决点）。
-   */
-  imagesExpanded: boolean | undefined
-  /**
-   * 灯箱正在显示的那张图的 `src`（R6 07，spec 决策 14 / 26）：`undefined` = 灯箱关着。
-   *
-   * 与 `imagesExpanded` / `expandedGroups` 同一条通道（`useState` 在 `index.tsx` → 进
-   * `KeyRoutingCtx` → 进 `routeKey` 调用 → 进依赖数组 → 作为 prop 传到这里）。
-   * **必须抬上去，不是可选**：`Esc` 由 `routeKey` 的 `back` 动作按优先级处理，而 `back`
-   * 读的是 `ctx`；状态留在本组件里，`Esc` 永远读不到它（spec 决策 14 的实测理由）。
-   * 本组件只负责照着画 —— 打开走 `onOpenImage`，关闭走 `onCloseLightbox`。
-   */
-  lightboxSrc: string | undefined
-  /** 点某张已载入的图 ⇒ 打开灯箱（写入 `lightboxSrc`）。 */
-  onOpenImage: (src: string) => void
-  /** 关闭灯箱（点背景）。`Esc` 走的是 `back` 动作，不经过这里。 */
-  onCloseLightbox: () => void
+  transient: TransientView
   /** 容器标记属性名：按键处理按它现取容器（取值集中在 list-scroll.ts 的 scrollSelectorFor） */
   scrollAttr: string
   /** 上/下一条是否可切（与键盘共用同一判定，见 canStepArticle） */
@@ -765,10 +741,10 @@ export function ArticleView({ article, item, onBack, onRetry, scrollAttr, canPre
    *
    * `foldOf` 在构造时对组覆盖 `Set` 取快照（见 `image-fold.ts` 的注释），所以把它缓存下来
    * 再指望它跟着新 `Set` 变，症状是「点了提示没反应」或「`i` 按了不生效」。
-   * 三层输入齐了：偏好 `reading.expandImages`、篇级覆盖 `imagesExpanded`（04 的 `i` 写的）、
-   * 组级覆盖 `expandedGroups`（03 的点提示写的）。判定顺序 `组 ?? 篇 ?? 偏好` 只在 `foldOf` 里算。
+   * 三层输入齐了：偏好 `reading.expandImages`、篇级覆盖 `transient.state.imagesExpanded`（04 的 `i` 写的）、
+   * 组级覆盖 `transient.state.expandedGroups`（03 的点提示写的）。判定顺序 `组 ?? 篇 ?? 偏好` 只在 `foldOf` 里算。
    */
-  const fold: ImageFold = foldOf(reading.expandImages, imagesExpanded, expandedGroups)
+  const fold: ImageFold = foldOf(reading.expandImages, transient.state.imagesExpanded, transient.state.expandedGroups)
   /** 块下标 → 该块所属的组；非图片块不在表里。 */
   const groupOfBlock = new Map<number, ImageGroup>()
   for (const group of imageGroups) {
@@ -1264,7 +1240,7 @@ export function ArticleView({ article, item, onBack, onRetry, scrollAttr, canPre
                       {TRANSLATE_LABEL_TEXT.tableNotTranslated}
                     </p>
                   )}
-                  <ArticleBlockView block={block} onOpenImage={onOpenImage} />
+                  <ArticleBlockView block={block} onOpenImage={transient.commands.openLightbox} />
                   {effectiveMode === 'parallel' && translatable && translatedContent !== undefined && (
                     <TranslationSegment index={index} content={translatedContent} ordered={block['ordered'] === true} />
                   )}
@@ -1275,7 +1251,7 @@ export function ArticleView({ article, item, onBack, onRetry, scrollAttr, canPre
             if (group.blockIndexes[0] !== index) return null
             return (
               <div key={blockKeyOf(index)} data-rss-block={index}>
-                <ImageFoldHint group={group} onExpand={onExpandImageGroup} />
+                <ImageFoldHint group={group} onExpand={transient.commands.expandImageGroup} />
               </div>
             )
           })}
@@ -1350,7 +1326,7 @@ export function ArticleView({ article, item, onBack, onRetry, scrollAttr, canPre
           </p>
         </ConfirmDialog>
       )}
-      {lightboxSrc !== undefined && <Lightbox src={lightboxSrc} onClose={onCloseLightbox} />}
+      {transient.state.lightboxSrc !== undefined && <Lightbox src={transient.state.lightboxSrc} onClose={transient.commands.closeLightbox} />}
     </div>
   )
 }

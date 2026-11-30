@@ -149,24 +149,52 @@ function keyEvent(key, over = {}) {
   }
 }
 
-/** 造 routeKey 的 ctx。over 可覆盖任一字段（root / expanded / helpOpen / store）。 */
+/** 造一份 transient（state + commands）。缺省命令是 no-op，需要观测写入的用例覆盖对应命令。 */
+function transientOf({ expanded, helpOpen = false, markAllConfirm = false, imagesExpanded, expandedGroups = new Set(), lightboxSrc, commands = {} } = {}) {
+  return {
+    state: { expanded, helpOpen, imagesExpanded, expandedGroups, lightboxSrc, markAllConfirm },
+    commands: {
+      setExpanded: () => {},
+      toggleExpanded: () => {},
+      setHelpOpen: () => {},
+      setImagesExpanded: () => {},
+      expandImageGroup: () => {},
+      resetImageGroups: () => {},
+      openLightbox: () => {},
+      closeLightbox: () => {},
+      setMarkAllConfirm: () => {},
+      resetForArticle: () => {},
+      ...commands,
+    },
+  }
+}
+
+/** 造 routeKey 的 ctx。over 可覆盖 state / 命令记录器（expanded / helpOpen / markAllConfirm / store）。 */
 function makeCtx(over = {}) {
   const setup = setupDom(over.dom ?? {})
   if (setup === undefined) return undefined
   const expandedCalls = []
   const helpCalls = []
   const confirmCalls = []
+  const transient = transientOf({
+    expanded: over.expanded,
+    helpOpen: over.helpOpen,
+    markAllConfirm: over.markAllConfirm,
+    imagesExpanded: over.imagesExpanded,
+    expandedGroups: over.expandedGroups,
+    lightboxSrc: over.lightboxSrc,
+    commands: {
+      setExpanded: (next) => expandedCalls.push(next),
+      setHelpOpen: (next) => helpCalls.push(next),
+      // A 的二次确认（2026-11-21）：routeKey 只负责开/关它，真正的标读在确认按钮上。
+      setMarkAllConfirm: (next) => confirmCalls.push(next),
+      ...over.commands,
+    },
+  })
   const ctx = {
     root: setup.panelRoot,
     store: over.store ?? fakeStore(over.state),
-    expanded: over.expanded,
-    setExpanded: (next) => expandedCalls.push(next),
-    helpOpen: over.helpOpen ?? false,
-    setHelpOpen: (next) => helpCalls.push(next),
-    // A 的二次确认（2026-11-21）：routeKey 只负责开/关它，真正的标读在确认按钮上。
-    markAllConfirm: over.markAllConfirm ?? false,
-    setMarkAllConfirm: (next) => confirmCalls.push(next),
-    ...over.ctx,
+    transient,
   }
   return { ctx, store: ctx.store, expandedCalls, helpCalls, confirmCalls, setup }
 }
@@ -386,13 +414,14 @@ function makeImageCtx({ view = 'article', imagesExpanded, expandedGroups = new S
   const lightboxCalls = []
   const h = makeCtx({
     state: { view },
-    ctx: {
-      imagesExpanded,
+    imagesExpanded,
+    expandedGroups,
+    lightboxSrc,
+    commands: {
       setImagesExpanded: (next) => imageCalls.push(next),
-      expandedGroups,
-      setExpandedGroups: (next) => groupCalls.push(next),
-      lightboxSrc,
-      setLightboxSrc: (next) => lightboxCalls.push(next),
+      resetImageGroups: () => groupCalls.push(new Set()),
+      openLightbox: (src) => lightboxCalls.push(src),
+      closeLightbox: () => lightboxCalls.push(undefined),
     },
   })
   // 偏好（expandImages）住在 store.get().reading 里：routeKey 读基线时要用它。
@@ -465,13 +494,13 @@ function makeLightboxCtx({ view = 'article', helpOpen = false, lightboxSrc, imag
   const h = makeCtx({
     state: { view },
     helpOpen,
-    ctx: {
-      lightboxSrc,
-      setLightboxSrc: (next) => lightboxCalls.push(next),
-      imagesExpanded,
+    lightboxSrc,
+    imagesExpanded,
+    expandedGroups: new Set(),
+    commands: {
+      closeLightbox: () => lightboxCalls.push(undefined),
+      openLightbox: (src) => lightboxCalls.push(src),
       setImagesExpanded: (next) => imageCalls.push(next),
-      expandedGroups: new Set(),
-      setExpandedGroups: () => {},
     },
   })
   const base = h.store.get

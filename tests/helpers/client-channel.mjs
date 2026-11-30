@@ -20,7 +20,7 @@ export function reactStub() {
   return {
     jsx: () => null, jsxs: () => null, Fragment: Symbol('Fragment'),
     useEffect: () => {}, useLayoutEffect: () => {}, useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}],
-    useCallback: (fn) => fn, useRef: (initial) => ({ current: initial }), default: {},
+    useCallback: (fn) => fn, useMemo: (fn) => fn(), useRef: (initial) => ({ current: initial }), default: {},
   }
 }
 

@@ -116,6 +116,7 @@ function loadClientBundle() {
         jsxs: createElement,
         Fragment: Symbol('Fragment'),
         useCallback: (fn) => fn,
+        useMemo: (fn) => fn(),
         useRef: (initial) => ({ current: initial }),
         useEffect: (fn) => { hookCalls.push('useEffect'); fn() },
         // R2-02：面板用 useLayoutEffect 在首屏后写回列表 scrollTop。本文件只直接调工厂函数

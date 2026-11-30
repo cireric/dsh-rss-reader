@@ -1163,14 +1163,14 @@ export const MUTATIONS = [
     judgeTests: ['? 开合帮助浮窗：浮窗逐行画出来自 keys.ts 的帮助表', 'Esc 关浮窗且不穿透：正文页里只收浮窗，不把文章一起关掉', '✕ 关闭；焦点落在浮窗里之后 ? 与 Esc 仍然有效（非模态不许被自己的守卫吃掉）', '非模态：浮窗开着时 j 仍然作用于背后的列表（这是拍板结论，不是默认行为）'],
     // lib/client.js:2470-2471。删掉 run(...) 之后 ? 既不 preventDefault 也不开浮窗 ——
     // 「被吞掉」与「毫无反应」是两种不同的病，都由这条变异造出来。
-    // ⚠️ 2026-10-15（C1）重锚：搬进 keyboard-routing.ts 后是 ctx.setHelpOpen(!ctx.helpOpen)（函数式更新 → 直接取反）。
-    from: 'run(() => ctx.setHelpOpen(!ctx.helpOpen));',
+    // ⚠️ 2026-12-01（候选 7）重锚：6 个瞬时状态收进 transient 对象，读写路径改成 commands/state。
+    from: 'run(() => ctx.transient.commands.setHelpOpen(!ctx.transient.state.helpOpen));',
     to: 'run(() => {});' },
   { id: 'client-Esc 不先关浮窗', file: 'lib/client.js',
     judges: ['scroll-dom.test.mjs'],
     // lib/client.js:2491，唯一一处。改坏后：开着浮窗按 Esc 会去关文章，浮窗留在屏幕上。
-    // ⚠️ 2026-10-15（C1）重锚：搬进 keyboard-routing.ts 后是 ctx.helpOpen。
-    from: 'if (ctx.helpOpen) {',
+    // ⚠️ 2026-12-01（候选 7）重锚：ctx.helpOpen → ctx.transient.state.helpOpen。
+    from: 'if (ctx.transient.state.helpOpen) {',
     to: 'if (false) {' },
   { id: 'client-浮窗标成 dialog 角色', file: 'lib/client.js',
     judges: ['scroll-dom.test.mjs'],
@@ -1181,18 +1181,18 @@ export const MUTATIONS = [
     // 裸锚从此命中 2 次 ⇒ 带上 className 那一行把范围收窄到**帮助浮窗卡片**。
     from: 'className: "dsh-rss-help-card",\n\t\t\t\t\trole: "region",',
     to: 'className: "dsh-rss-help-card",\n\t\t\t\t\trole: "dialog",' },
-  // ⚠️ 2026-10-15（C1）重锚：依赖数组现在多了 expanded（routeKey 的 o 键要读它），
-  // 且 tsdown 把它展开成多行 tab 形态（含 }, [ 前缀）。
-  // ⚠️ 2026-11-21（R6 04）再锚：依赖数组尾部又多了 imagesExpanded 与 expandedGroups
-  // （`i` 键要读篇级覆盖、要清组覆盖），所以 from/to 一起延长到新的尾部。
-  // 变异意图不变：拿掉 helpOpen ⇒ 按键处理器读到的永远是注册那一刻的 false。
-  { id: 'client-helpOpen 不进依赖数组', file: 'lib/client.js',
-    judges: ['overview-scale.test.mjs', 'scroll-dom.test.mjs'],
-    // lib/client.js:2534-2538。少了 helpOpen，按键处理器读到的永远是注册那一刻的 false：
-    // 浮窗开着按 Esc → 走「关文章」分支，浮窗留在屏幕上（与上面第三条同一个病象、不同根因）。
-    // ⚠️ 2026-11-21（R6 07）再锚：依赖数组尾部又多了 lightboxSrc（`back` 要读灯箱态）。
-    from: '}, [\n\t\t\t\t\troot,\n\t\t\t\t\tstore,\n\t\t\t\t\texpanded,\n\t\t\t\t\thelpOpen,\n\t\t\t\t\timagesExpanded,\n\t\t\t\t\texpandedGroups,\n\t\t\t\t\tlightboxSrc,\n\t\t\t\t\tmarkAllConfirm\n\t\t\t\t]);',
-    to: '}, [\n\t\t\t\t\troot,\n\t\t\t\t\tstore,\n\t\t\t\t\texpanded,\n\t\t\t\t\timagesExpanded,\n\t\t\t\t\texpandedGroups,\n\t\t\t\t\tlightboxSrc,\n\t\t\t\t\tmarkAllConfirm\n\t\t\t\t]);' },
+  // 2026-12-01（候选 7）：6 个瞬时状态收成一个 transient 对象后，依赖数组只剩一个条目。
+  // 原先三条各自摘 helpOpen / imagesExpanded / lightboxSrc 的变异合并为这一条：摘掉 transient
+  // ⇒ routeKey 读到的永远是注册那一刻的 state，i / 灯箱 / 帮助三族同时静默失效。
+  { id: 'client-瞬时状态不在依赖数组里', file: 'lib/client.js',
+    judges: ['scroll-dom.test.mjs'],
+    judgeTests: [
+      'i 键切换整篇图片：折叠偏好下按一次全部出现，再按一次全部消失（依赖数组没漏）',
+      'R6 07：Esc 关灯箱但**不退出正文**（view 仍为 article）',
+      'R6 07：Esc 的优先级是 帮助浮窗 → 灯箱 → 退出正文（一条链逐级下降）',
+    ],
+    from: '}, [\n\t\t\t\t\troot,\n\t\t\t\t\tstore,\n\t\t\t\t\ttransient\n\t\t\t\t]);',
+    to: '}, [\n\t\t\t\t\troot,\n\t\t\t\t\tstore\n\t\t\t\t]);' },
   // ── 自持存储骨架（2026-10-11 大规模存储任务 2）─────────────────────────────────
   // 这三个模块是「下次装载还能不能读到用户数据」的全部承重点，而它们的失效**全都安静**：
   // 版本闸写错 ⇒ 好库被当成坏库拒掉，界面表现是「重启之后订阅全没了」；
@@ -2668,33 +2668,13 @@ export const MUTATIONS = [
     // ⚠️ 2026-11-21（R6 07）重锚：`i` 现在先算 `const next = !(…)`（灯箱要读同一个结果来决定
     // 关不关），写入点从 `setImagesExpanded(!baseline)` 变成 `setImagesExpanded(next)`。
     // 语义与判据都没动 —— 这里仍然把那次写入抹成空操作。
-    // lib/client.js 实测 OCCURRENCES=1（`ctx.setImagesExpanded(next)` 只此一处）。
-    from: "\t\t\t\t\t\tctx.setImagesExpanded(next);",
+    // ⚠️ 2026-12-01（候选 7）重锚：ctx.setImagesExpanded → ctx.transient.commands.setImagesExpanded。
+    from: "\t\t\t\t\t\tctx.transient.commands.setImagesExpanded(next);",
     to: "\t\t\t\t\t\tvoid next;" },
-  { id: 'client-i 的状态不传给 routeKey', file: 'lib/client.js',
-    judges: ['scroll-dom.test.mjs'],
-    judgeTests: ['i 键切换整篇图片：折叠偏好下按一次全部出现，再按一次全部消失（依赖数组没漏）'],
-    // 状态**没进** `KeyRoutingCtx`：`ctx.imagesExpanded` 永远是 undefined ⇒ 基线恒等于偏好，
-    // 于是每次按 `i` 都写「!偏好」这同一个值 —— 第一次展开成功、第二次收不起来。
-    // 这一条与「不改会话覆盖」不同：那个是分支里没写，这个是**按键读不到状态**（spec 验收 18）。
-    // ⚠️ 只摘 `imagesExpanded`、**保留** `setImagesExpanded`：若把 setter 也摘掉，按下会抛
-    // `TypeError: ctx.setImagesExpanded is not a function` —— 那是崩溃式假通过（pitfalls §2.7b），
-    // 套件红了却没有任何断言真的观察到「按键与渲染脱钩」。
-    // lib/client.js 实测 OCCURRENCES=1（ctx 字面量里那四行连续）。
-    from: "\t\t\t\t\t\t\thelpOpen,\n\t\t\t\t\t\t\tsetHelpOpen,\n\t\t\t\t\t\t\timagesExpanded,\n\t\t\t\t\t\t\tsetImagesExpanded,",
-    to: "\t\t\t\t\t\t\thelpOpen,\n\t\t\t\t\t\t\tsetHelpOpen,\n\t\t\t\t\t\t\tsetImagesExpanded," },
-  { id: 'client-i 的状态不在依赖数组里', file: 'lib/client.js',
-    judges: ['scroll-dom.test.mjs'],
-    judgeTests: ['i 键切换整篇图片：折叠偏好下按一次全部出现，再按一次全部消失（依赖数组没漏）'],
-    // 把 `imagesExpanded` 从 keydown effect 的依赖数组里拿掉：监听器闭包读到的是**注册那一刻**
-    // 的 `undefined` ⇒ 第二次按 `i` 仍以为基线是偏好（折叠），于是又写一次「展开」，图片收不起来。
-    // 这正是 2026-10-15「拿掉 expanded 后按 o 永远收不起来、当时 402 条测试全绿」的同族事故。
-    // ⚠️ 判据必须是**连按两次**：只按一次时读旧值也得到正确结果，那条用例对它恒绿。
-    // lib/client.js 实测 OCCURRENCES=1（依赖数组尾部那三行）。
-    // ⚠️ 2026-11-21（R6 07）再锚：依赖数组尾部又多了 lightboxSrc（`back` 要读灯箱态）。
-    // 只摘 `imagesExpanded`、保留 `lightboxSrc` 与 `expandedGroups`：判据仍指向「篇级覆盖被闭包捕获」。
-    from: "\t\t\t\t\thelpOpen,\n\t\t\t\t\timagesExpanded,\n\t\t\t\t\texpandedGroups,\n\t\t\t\t\tlightboxSrc,\n\t\t\t\t\tmarkAllConfirm\n\t\t\t\t]);",
-    to: "\t\t\t\t\thelpOpen,\n\t\t\t\t\texpandedGroups,\n\t\t\t\t\tlightboxSrc,\n\t\t\t\t\tmarkAllConfirm\n\t\t\t\t]);" },
+  // 2026-12-01（候选 7）退役：state 与 commands 收进同一个 transient 对象，
+  // 「只漏 state、保留 setter」在类型上已无法表达；硬删 transient 会让 routeKey 直接 TypeError
+  //（按门槛规则算「崩了」而不是「抓到」），故不再保留这条变异。闭包失效面由
+  // `client-瞬时状态不在依赖数组里` 一条统一守。
   { id: 'keys-i 写成三元', file: 'lib/keys.js',
     judges: ['keys.test.mjs'],
     judgeTests: ["产物字节：lib/keys.js 里存在字面量 return 'toggleImages'（不许写成三元）"],
@@ -2737,8 +2717,10 @@ export const MUTATIONS = [
     // 判据必须看**第二组仍折叠**：单组夹具对「展开这一组」与「展开整篇」恒绿，
     // 所以上面三条 judgeTests 用的都是两组夹具（1 张 + 2 张，中间夹一段文字）。
     // lib/client.js 实测 OCCURRENCES=1（整个 expandImageGroup 定义体只此一处）。
-    from: "\t\t\t\tconst expandImageGroup = (0, react.useCallback)((groupIndex) => {\n\t\t\t\t\tsetExpandedGroups((current) => {\n\t\t\t\t\t\tif (current.has(groupIndex)) return current;\n\t\t\t\t\t\tconst next = new Set(current);\n\t\t\t\t\t\tnext.add(groupIndex);\n\t\t\t\t\t\treturn next;\n\t\t\t\t\t});\n\t\t\t\t}, []);",
-    to: "\t\t\t\tconst expandImageGroup = (0, react.useCallback)((groupIndex) => {\n\t\t\t\t\tvoid groupIndex;\n\t\t\t\t\tsetImagesExpanded(true);\n\t\t\t\t}, []);" },
+    // 2026-12-01（候选 7）重锚：命令已搬进 transient module，锚点改在 ArticleView 的接线处 ——
+    // 语义仍是「按下提示写错状态」，且 `setImagesExpanded` 在 commands 上可达（不是崩溃式假通过）。
+    from: "\t\t\t\t\t\t\t\t\t\t\tonExpand: transient.commands.expandImageGroup",
+    to: "\t\t\t\t\t\t\t\t\t\t\tonExpand: () => transient.commands.setImagesExpanded(true)" },
   // ── R6 06：图片三态（载入中 / ok / 失败）────────────────────────────────────
   // 这两条守的是**逐图的载入观察**，与 03 那三条（组层折叠）互不重叠：03 保证「折叠时没有 img」，
   // 这里保证「img 出现之后读者知道它到底加载成功没有」。
@@ -2784,8 +2766,8 @@ export const MUTATIONS = [
     // **退出了正文** —— 灯箱随视图切换一起消失，看起来像「关掉了」，实际读者的阅读位置与
     // 滚动位置都被丢掉（spec 决策 26 / 验收 11）。
     // ⚠️ 判据必须同时看「灯箱消失」与「view 仍是 article」：只看灯箱消失的用例对这条恒绿。
-    // lib/client.js 实测 OCCURRENCES=1（`ctx.lightboxSrc !== void 0` 那一段只此一处）。
-    from: "\t\t\t\t\tif (ctx.lightboxSrc !== void 0) {\n\t\t\t\t\t\trun(() => ctx.setLightboxSrc(void 0));\n\t\t\t\t\t\tbreak;\n\t\t\t\t\t}\n",
+    // 2026-12-01（候选 7）重锚：ctx.lightboxSrc → ctx.transient.state/commands。
+    from: "\t\t\t\t\tif (ctx.transient.state.lightboxSrc !== void 0) {\n\t\t\t\t\t\trun(() => ctx.transient.commands.closeLightbox());\n\t\t\t\t\t\tbreak;\n\t\t\t\t\t}\n",
     to: "" },
   { id: 'client-灯箱入口不判 ok', file: 'lib/client.js',
     judges: ['scroll-dom.test.mjs'],
@@ -2808,22 +2790,9 @@ export const MUTATIONS = [
     // ⚠️ 判据要两条一起：DOM 层（灯箱消失 + 提示出现）与路由层（折叠方向写灯箱、展开方向不写）。
     // 只断 DOM 的用例对「无条件关灯箱」的写法也绿，那会把展开方向也一起关掉。
     // lib/client.js 实测 OCCURRENCES=1（`if (!next)` 只此一处）。
-    from: "\t\t\t\t\t\tif (!next) ctx.setLightboxSrc(void 0);",
+    // 2026-12-01（候选 7）重锚：ctx.setLightboxSrc → ctx.transient.commands.closeLightbox。
+    from: "\t\t\t\t\t\tif (!next) ctx.transient.commands.closeLightbox();",
     to: "\t\t\t\t\t\tvoid next;" },
-  { id: 'client-灯箱态不在依赖数组里', file: 'lib/client.js',
-    judges: ['scroll-dom.test.mjs'],
-    judgeTests: [
-      'R6 07：Esc 关灯箱但**不退出正文**（view 仍为 article）',
-      'R6 07：Esc 的优先级是 帮助浮窗 → 灯箱 → 退出正文（一条链逐级下降）',
-    ],
-    // 把 `lightboxSrc` 从 keydown effect 的依赖数组里拿掉：监听器闭包读到的是注册那一刻的
-    // `undefined` ⇒ Esc 跳过灯箱规则、直接 `closeArticle`。症状与「规则没写」一模一样，
-    // 但成因相反 —— 这正是 2026-10-15「拿掉 expanded 后按 o 永远收不起来、当时 402 条全绿」的同族。
-    // ⚠️ 必须保留 `expandedGroups`（它也是被读的对象）：只摘 `lightboxSrc`，否则会连带打红
-    // `i` 那一族用例，判据就不再指向「灯箱态闭包捕获」这一个缺陷。
-    // lib/client.js 实测 OCCURRENCES=1（依赖数组尾部那三行）。
-    from: "\t\t\t\t\timagesExpanded,\n\t\t\t\t\texpandedGroups,\n\t\t\t\t\tlightboxSrc,\n\t\t\t\t\tmarkAllConfirm\n\t\t\t\t]);",
-    to: "\t\t\t\t\timagesExpanded,\n\t\t\t\t\texpandedGroups,\n\t\t\t\t\tmarkAllConfirm\n\t\t\t\t]);" },
   // ── 2026-11-21 A 键二次确认 + 下拉框还焦点 ──
   // 用户报告的现场是「按 A 什么都不发生」。这三条各守一段：键位解析、确认框、焦点归还。
   { id: 'keys-小写 a 也被接受（破坏大写 A 唯一性）', file: 'lib/keys.js',
@@ -2841,7 +2810,8 @@ export const MUTATIONS = [
     ],
     // 把「开确认框」换回旧的「直接标读」：路由层与 DOM 层必须同时红 —— 只有一层红说明
     // 另一层的判据其实没看见这个动作。
-    from: 'run(() => ctx.setMarkAllConfirm(true));',
+    // 2026-12-01（候选 7）重锚：ctx.setMarkAllConfirm → ctx.transient.commands.setMarkAllConfirm。
+    from: 'run(() => ctx.transient.commands.setMarkAllConfirm(true));',
     to: 'run(() => { void store.markAllRead(); });' },
   { id: 'client-下拉框选完不归还焦点', file: 'lib/client.js',
     judges: ['scroll-dom.test.mjs'],

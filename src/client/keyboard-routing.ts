@@ -30,7 +30,8 @@ import {
 import { isElementNode } from './element-node.js'
 import { nextExpandedOf, type ReaderState, type ReaderStore } from './store.js'
 import { articleTranslateGeometryOf } from './translate-geometry.js'
-import { EMPTY_IMAGE_GROUPS, baselineExpandedOf } from '../image-fold.js'
+import type { TransientView } from './transient-view-state.js'
+import { baselineExpandedOf } from '../image-fold.js'
 
 export interface KeyRoutingCtx {
   /**
@@ -40,57 +41,13 @@ export interface KeyRoutingCtx {
    */
   readonly root: HTMLDivElement | null
   readonly store: ReaderStore
-  /** 「哪条展开着」与它的 setter —— **组件局部 state，不进 store**（裁决 Q2）。 */
-  readonly expanded: string | undefined
-  readonly setExpanded: (next: string | undefined) => void
-  /** 帮助浮窗是否开着：Esc 的优先级判据（开着时 Esc 只关它）。 */
-  readonly helpOpen: boolean
-  readonly setHelpOpen: (next: boolean) => void
   /**
-   * 图片折叠的**篇级覆盖**（R6 04，spec 决策 5 / 14）：本次阅读里 `i` 写的瞬时值，
-   * `undefined` 表示「这一篇还没按过 `i`」⇒ 落回偏好。
+   * 瞬时视图状态（候选 7，2026-12-01）：routeKey 读 `state`、用 `commands` 写。
    *
-   * 与 `expanded` / `helpOpen` 同一条通道，理由也一样：`i` 的语义是「翻**基线**」，
-   * 而基线 = `篇级覆盖 ?? 偏好`，所以 `routeKey` 必须**读**它。它必须在 effect 依赖数组里，
-   * 否则监听器闭包读到注册那一刻的值 ⇒ 第二次按 `i` 不生效（`expanded` 的既存事故同族）。
+   * 一个字段收掉 expanded / helpOpen / imagesExpanded / expandedGroups / lightboxSrc /
+   * markAllConfirm。加一个瞬时状态只改 `TransientViewState`，这里与 keydown 依赖数组都不用再动。
    */
-  readonly imagesExpanded: boolean | undefined
-  readonly setImagesExpanded: (next: boolean | undefined) => void
-  /**
-   * 组级覆盖（被读者点开的组序号，R6 03 的 state）。
-   *
-   * `i` 要**清空**它（spec 决策 10）：不清的话，读者点过的那一组会逆着 `i` 的方向留在展开态，
-   * `i` 就不再是「整篇一个开关」。
-   *
-   * ⚠️ 本文件**只写不读**它（`grep ctx.expandedGroups` 在本文件零命中，唯一用法是
-   * `ctx.setExpandedGroups(EMPTY_IMAGE_GROUPS)`）。它留在 `KeyRoutingCtx` 里是因为
-   * 与 `imagesExpanded` / `lightboxSrc` 走同一条通道、同一个 effect 依赖数组 ——
-   * 那里保留它的理由与代价写在 `index.tsx` 依赖数组的注释里（取舍，不是漏删）。
-   */
-  readonly expandedGroups: ReadonlySet<number>
-  readonly setExpandedGroups: (next: ReadonlySet<number>) => void
-  /**
-   * 灯箱正在显示的那张图的 `src`（R6 07，spec 决策 14 / 26）：`undefined` = 关着。
-   *
-   * 与 `expanded` / `helpOpen` / `imagesExpanded` 同一条通道，理由完全同源：`Esc` 的优先级
-   * （帮助 → 灯箱 → 退出正文）实现在本文件的 `back` 动作里，而 `back` 读的是 `ctx`。
-   * 状态留在 `ArticleView` 里，`Esc` 就永远读不到它（spec 决策 14 明写「必须抬上来，不是可选」）。
-   * 它只被 `back` 与 `toggleImages` **读**（判断该不该关），写入路径是图上的 `onClick`。
-   * 同样要在 effect 依赖数组里 —— 否则监听器闭包读到注册那一刻的 `undefined`，
-   * `Esc` 会径直跳过灯箱去关文章（`expanded` 的既存事故同族，pitfalls §3.1）。
-   */
-  readonly lightboxSrc: string | undefined
-  readonly setLightboxSrc: (next: string | undefined) => void
-  /**
-   * A 的二次确认框是否开着（2026-11-21）。
-   *
-   * 为什么要进 ctx：它是模态，Esc 必须能关掉它。焦点落在框内时 document 层的 routeKey 会被
-   * `isTypingTarget` 挡住（`role="dialog"` 分支），那条路由由对话框自己处理；但焦点还在框外
-   * （刚按下 A、React 尚未把焦点移进按钮）时，Esc 只能靠这里。两处都写是**同一判据的两个入口**，
-   * 不是两份实现：都只做「关掉」。
-   */
-  readonly markAllConfirm: boolean
-  readonly setMarkAllConfirm: (next: boolean) => void
+  readonly transient: TransientView
 }
 
 /**
@@ -251,7 +208,7 @@ export function routeKey(event: KeyboardEvent, ctx: KeyRoutingCtx): void {
         const selected = store.get().selectedId
         if (selected === undefined) return
         // 与行内 Enter / Space 同一条规则（nextExpandedOf），激活 = 选中 + 标已读。
-        ctx.setExpanded(nextExpandedOf(ctx.expanded, selected))
+        ctx.transient.commands.setExpanded(nextExpandedOf(ctx.transient.state.expanded, selected))
         store.activate(selected)
       })
       break
@@ -321,7 +278,7 @@ export function routeKey(event: KeyboardEvent, ctx: KeyRoutingCtx): void {
     // ? = 打开/关闭帮助浮窗（GR spec §3.8 第 255 行）。它不随视图分流：帮助在任何视图下
     // 都该看得到，而它解释的恰恰是「别的视图里还能按什么」。
     case 'help':
-      run(() => ctx.setHelpOpen(!ctx.helpOpen))
+      run(() => ctx.transient.commands.setHelpOpen(!ctx.transient.state.helpOpen))
       break
     case 'openExternal': run(() => store.openSelected()); break
     case 'openArticle': if (view !== 'list') return; run(() => { void store.openArticle() }); break
@@ -346,13 +303,13 @@ export function routeKey(event: KeyboardEvent, ctx: KeyRoutingCtx): void {
         // `shouldRenderImage` 里的那半条判据是两份实现。两份当下算得一样，所以没有任何用例
         // 会红；但将来加一层覆盖（例如按源记忆）时两处会静默分家：`i` 翻的方向与渲染读到的
         // 基线不一致，症状是「按 i 偶尔没反应」，极难定位。现在一处实现、两个调用点。
-        const baseline = baselineExpandedOf(store.get().reading.expandImages, ctx.imagesExpanded)
+        const baseline = baselineExpandedOf(store.get().reading.expandImages, ctx.transient.state.imagesExpanded)
         const next = !baseline
-        ctx.setImagesExpanded(next)
-        ctx.setExpandedGroups(EMPTY_IMAGE_GROUPS)
+        ctx.transient.commands.setImagesExpanded(next)
+        ctx.transient.commands.resetImageGroups()
         // 折叠了就关灯箱（决策 24）：折叠态正文里没有 <img>，灯箱却是同一张图的大图 ——
         // 读者会以为折叠没生效。只在「结果是折叠」时关：展开方向没有可关的东西。
-        if (!next) ctx.setLightboxSrc(undefined)
+        if (!next) ctx.transient.commands.closeLightbox()
       })
       break
     }
@@ -372,13 +329,13 @@ export function routeKey(event: KeyboardEvent, ctx: KeyRoutingCtx): void {
     case 'back':
       // 帮助浮窗优先：开着帮助时 Esc **只**关帮助 —— 否则在正文页按 Esc 会「浮窗与文章一起
       // 消失」，而读者只是想收掉那张挡住视线的卡片（用户拍板的三个关闭出口之一）。
-      if (ctx.helpOpen) { run(() => ctx.setHelpOpen(false)); break }
+      if (ctx.transient.state.helpOpen) { run(() => ctx.transient.commands.setHelpOpen(false)); break }
       // 灯箱次之（R6 07，spec 决策 26）：帮助的遮罩是 pointer-events:none，所以「浮窗开着 +
       // 点正文里的图」是可达状态；而帮助是全局浮窗、视觉上压在灯箱之上（z-index 6 > 5），
       // 最上层先走。灯箱关掉之后读者**仍在正文里** —— 不该被一路带回列表。
       // A 的确认框是最上层的模态：它开着时 Esc 只关它，不连带关灯箱 / 退出正文。
-      if (ctx.markAllConfirm) { run(() => ctx.setMarkAllConfirm(false)); break }
-      if (ctx.lightboxSrc !== undefined) { run(() => ctx.setLightboxSrc(undefined)); break }
+      if (ctx.transient.state.markAllConfirm) { run(() => ctx.transient.commands.setMarkAllConfirm(false)); break }
+      if (ctx.transient.state.lightboxSrc !== undefined) { run(() => ctx.transient.commands.closeLightbox()); break }
       if (view === 'article') { event.preventDefault(); store.closeArticle(); break }
       if (view === 'feeds') { event.preventDefault(); store.toggleFeeds(); break }
       // 探索与设置同级：返回固定回列表（不记来源视图，D20）。
@@ -396,7 +353,7 @@ export function routeKey(event: KeyboardEvent, ctx: KeyRoutingCtx): void {
     case 'toggleRead': run(() => { void store.toggleRead() }); break
     // A：**先开确认框**，不直接标读（2026-11-21）。确认框里的范围选择、实时条数与「0 条时禁用」
     // 都归组件；这里只负责「该不该开」。真正的标读仍在 store.markAllRead（确认按钮的 onClick）。
-    case 'markAll': run(() => ctx.setMarkAllConfirm(true)); break
+    case 'markAll': run(() => ctx.transient.commands.setMarkAllConfirm(true)); break
     default: return
   }
 }

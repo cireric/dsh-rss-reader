@@ -24,7 +24,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-slots'
 // 用到的槽位键由这两个包声明进 SlotMap（main 来自 layout，sidebar.* 来自 sidebar）
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
-import { createReaderStore, nextExpandedOf, relativeTime, useReaderStore, VIRTUAL_VIEWS, type Filter, type MarkAllRange, type ReaderState, type ReaderStore, type ReaderStoreDeps } from './store.js'
+import { createReaderStore, relativeTime, useReaderStore, VIRTUAL_VIEWS, type Filter, type MarkAllRange, type ReaderState, type ReaderStore, type ReaderStoreDeps } from './store.js'
 import { DISPLAY_WINDOW_OPTIONS, displayWindowNameOf, unreadCountTextOf } from './window-control.js'
 import { todayDividerIndexOf } from '../today-divider.js'
 import { translationEntryOf } from './translate-actions.js'
@@ -54,6 +54,7 @@ import { FeedsView } from './feeds-view.js'
 import { FeedNav } from './feed-nav.js'
 import { TagEditor } from './tag-editor.js'
 import { ArticleView } from './article-pane.js'
+import { useTransientView } from './transient-view-state.js'
 import { SettingsView } from './settings-view.js'
 import { ExploreView } from './explore-view.js'
 import { SourcePackView } from './source-pack-view.js'
@@ -850,52 +851,10 @@ export function createReader(store: ReaderStore): () => ReactNode {
      * 退出时若那个控件还连着就还给它，否则回落面板根（与 closeMarkAllConfirm 的同一条兜底）。
      */
     const exploreReturnFocus = useRef<HTMLElement | null>(null)
-    const [expanded, setExpanded] = useState<string | undefined>(undefined)
-    /**
-     * 被点开的**图片组**序号（R6 03，spec 决策 5 / 14 的「组级覆盖」）。
-     *
-     * 为什么抬到本组件而不是留在 `ArticleView`：04 的 `i` 键要在 `routeKey` 里读它、并清空它
-     * （「按 `i` ⇒ 全篇统一到同一个形态」）。`routeKey` 与 `ArticleView` 是两个组件，状态留在
-     * 正文组件里，`i` 就永远读不到它 —— 这与 `expanded` / `helpOpen` 被抬上来的理由完全同源。
-     *
-     * 本票只接「点提示」这一条写入路径；篇级覆盖（`imagesExpanded`）留给 04，避免两票各造一份
-     * 语义重叠的 state。两个状态都不落盘：它们是**本次阅读的瞬时状态**（spec 决策 9）。
-     */
-    const [expandedGroups, setExpandedGroups] = useState<ReadonlySet<number>>(EMPTY_IMAGE_GROUPS)
-    /**
-     * 图片折叠的**篇级覆盖**（R6 04，spec 决策 5 / 14）：`undefined` = 这一篇还没按过 `i`。
-     *
-     * 为什么必须是三态而不是布尔：`i` 的语义是「翻**基线**」（基线 = `篇级覆盖 ?? 偏好`），
-     * 而「读者还没表过态」与「读者明确选了展开」是两件事 —— 后者在偏好是折叠时也必须保持展开。
-     * 用布尔初值 `false` 会让偏好从展开改成折叠时，旧文章莫名其妙停在折叠（反过来也一样）。
-     *
-     * 与 `expandedGroups` / `expanded` / `helpOpen` 同一条通道：`useState` 在本组件 →
-     * 进 `KeyRoutingCtx` → 进 `routeKey` 调用 → **进依赖数组** → 作为 prop 传给 `ArticleView`。
-     * 一个都不能少：漏了最后一步按键与渲染脱钩（按 `i` 界面不动），漏了依赖数组则第二次按不生效。
-     * 不落盘 —— 与组覆盖同级，是**本次阅读的瞬时状态**（spec 决策 9）。
-     */
-    const [imagesExpanded, setImagesExpanded] = useState<boolean | undefined>(undefined)
-    /**
-     * 灯箱正在显示的那张图的 `src`（R6 07，spec 决策 14 / 26）：`undefined` = 关着。
-     *
-     * 与 `imagesExpanded` / `expandedGroups` / `expanded` / `helpOpen` 走**同一条通道**：
-     * `useState` 在本组件 → 进 `KeyRoutingCtx` → 进 `routeKey` 调用 → **进依赖数组** →
-     * 作为 prop 传给 `ArticleView`。一个都不能少。
-     *
-     * **必须抬上来，不是可选**：`Esc` 的优先级（帮助 → 灯箱 → 退出正文）实现在 `routeKey` 的
-     * `back` 动作里，而 `back` 读的是 `ctx`。状态留在 `ArticleView` 里，`Esc` 永远读不到它
-     * （spec 决策 14 明写这一条是「必须」）。不落盘 —— 与另外两个图片覆盖同级，是本次阅读的瞬时状态。
-     */
-    const [lightboxSrc, setLightboxSrc] = useState<string | undefined>(undefined)
-    /** 帮助浮窗开合。它进 keydown effect 的依赖数组（见那条 effect 的收尾注释）。 */
-    const [helpOpen, setHelpOpen] = useState(false)
-    /**
-     * A 的二次确认框开合（2026-11-21）。
-     *
-     * 与 helpOpen 同一条通道：进 KeyRoutingCtx（`back` 要判断 Esc 该不该关它）⇒ 进 keydown effect
-     * 的依赖数组 ⇒ 面板卸载即随监听器一起消失。真正的标读不在这里，而在确认按钮的 onClick。
-     */
-    const [markAllConfirm, setMarkAllConfirm] = useState(false)
+    // 瞬时视图状态（候选 7）：expanded / helpOpen / 图片覆盖 / 灯箱 / 确认框收成一个对象。
+    // keydown 与正文面只认 `transient` 一个字段；加状态只改 TransientViewState，不再改四处。
+    const transient = useTransientView()
+
     /**
      * 关确认框并把焦点还给面板根。
      *
@@ -903,9 +862,9 @@ export function createReader(store: ReaderStore): () => ReactNode {
      * 才恢复 —— 「关掉弹窗后键盘失灵」是同族事故。与下拉框的 useSelectFocusReturn 同一条理由。
      */
     const closeMarkAllConfirm = useCallback((): void => {
-      setMarkAllConfirm(false)
+      transient.commands.setMarkAllConfirm(false)
       root?.focus()
-    }, [root])
+    }, [root, transient.commands])
     // 两个顶栏下拉框共用「选完还焦点」这条判据（函数里带 pointer 标记，不共享标记本身）。
     const windowSelect = useSelectFocusReturn(() => root)
     const searchReadSelect = useSelectFocusReturn(() => root)
@@ -1019,51 +978,22 @@ export function createReader(store: ReaderStore): () => ReactNode {
      */
     const activateRow = useCallback((itemId: string): void => {
       store.activate(itemId)
-      setExpanded((current) => nextExpandedOf(current, itemId))
-    }, [store])
+      transient.commands.toggleExpanded(itemId)
+    }, [store, transient.commands])
 
-    /**
-     * 点折叠提示 ⇒ 只展开那一组（R6 03，spec 验收 7）。
-     *
-     * 函数式更新而不是读 `expandedGroups`：读者可能连点两组，两次都基于**上一次的结果**累加，
-     * 不会出现「第二次点击把第一组又收回去」。`ReadonlySet` 要求换新对象，所以这里造一份副本。
-     */
-    const expandImageGroup = useCallback((groupIndex: number): void => {
-      setExpandedGroups((current) => {
-        if (current.has(groupIndex)) return current
-        const next = new Set(current)
-        next.add(groupIndex)
-        return next
-      })
-    }, [])
-
-    /**
-     * 换篇 / 换视图时清空**两个**图片覆盖（R6 03 的组级 + 04 的篇级；spec 决策 15）。
-     *
-     * **两个依赖缺一不可**：
-     *  - `articleItemId` 覆盖 `j` / `k` 换篇 —— 连续换篇时 `view` 一直是 `'article'`，只看 `view` 会漏；
-     *  - `state.view` 覆盖「Esc 回列表后重开**同一篇**」—— `closeArticle` 只 `set({ view: 'list' })`、
-     *    刻意保留 `article`（阅读进度落盘要用它），所以那一刻 `articleItemId` 不变。
-     *
-     * 不这么做的话：读者点开过第 0 组、换到下一篇，新文章的第 0 组会**凭空是展开的**；
-     * 读者按过 `i` 展开整篇、Esc 出去再点回同一篇，会带着上次的篇级覆盖回来（偏好失去意义）。
-     * 初值与复位值共用同一个 `EMPTY_IMAGE_GROUPS` 引用 ⇒ 首屏那次复位是 no-op（React 相等即跳过）。
-     *
-     * 07 的灯箱态也在这条 effect 里清（spec 决策 15 的代码形状：一条 effect 清三个状态）——
-     * 换篇时旧文章的 `src` 不该留在一个新文章的浮层里。
-     */
     const articleItemId = state.article?.itemId
+    /**
+     * 换篇 / 换视图时清掉三件阅读瞬态（两个图片覆盖 + 灯箱）。
+     *
+     * 两个依赖缺一不可：`articleItemId` 覆盖 j/k 换篇（连续换篇时 view 一直是 'article'）；
+     * `state.view` 覆盖「Esc 回列表后重开同一篇」（closeArticle 只改 view、articleItemId 不变）。
+     * `resetForArticle` 内部按对象身份判 no-op，首屏那次不会多一次渲染。
+     */
     useEffect(() => {
-      setImagesExpanded(undefined)
-      setExpandedGroups(EMPTY_IMAGE_GROUPS)
-      // 灯箱一起清（R6 07，spec 决策 15）：`j` / `k` 换篇时灯箱必须关，否则旧文章的图占着新文章的屏。
-      // 放这条 effect 而不是 `back` 里，是因为它同时覆盖「Esc 回列表后重开同一篇」那条路径
-      // （`closeArticle` 只改 view、刻意保留 article ⇒ 那一刻 articleItemId 不变）。
-      setLightboxSrc(undefined)
-      // 首次外发确认框同理（R7 06）：换条目 / 离开正文时，待确认的正文与字符数已经不属于
-      // 眼前这一篇了，必须收掉 —— 否则回来点「译」会拿着旧文章的字符数去确认新文章的外发。
+      transient.commands.resetForArticle()
+      // 首次外发确认框同理：换条目 / 离开正文时，待确认的正文已经不属于眼前这一篇了。
       store.cancelTranslate()
-    }, [articleItemId, state.view, store])
+    }, [articleItemId, state.view, store, transient.commands])
 
     // 键盘流：挂在 document 上 + 输入框守卫（24 个 action 的判据与路由都在 keyboard-routing.ts）。
     // 原实现挂在面板根节点并要求其持有焦点，导致「必须先点一下页面」才响应（用户实测）。
@@ -1073,57 +1003,13 @@ export function createReader(store: ReaderStore): () => ReactNode {
     // modifiers 为空或全为 shift 即 modifier-required，register 会直接 throw，实测会炸掉整个 client 半）。
     useEffect(() => {
       const onKeyDown = (event: KeyboardEvent): void => {
-        routeKey(event, {
-          root, store,
-          expanded, setExpanded,
-          helpOpen, setHelpOpen,
-          imagesExpanded, setImagesExpanded,
-          expandedGroups, setExpandedGroups,
-          lightboxSrc, setLightboxSrc,
-          markAllConfirm, setMarkAllConfirm,
-        })
+        routeKey(event, { root, store, transient })
       }
       document.addEventListener('keydown', onKeyDown)
       return () => { document.removeEventListener('keydown', onKeyDown) }
-      // 依赖数组里**必须**有 expanded 与 helpOpen：routeKey 要**读**它们（Esc 得判断「先关帮助还是
-      // 先回列表」；o 得判断「折叠这次展开的行」还是「展开当前行」）。
-      //
-      // ⚠️ 读到的之所以是「最新值」，**正因为它们在依赖里** —— 监听器因此在每次变化时重新注册。
-      // 漏了它，读到的就是**注册那一刻**的值（闭包捕获），不是「永远最新」：2026-10-15 独立评审实测，
-      // 拿掉 expanded 后按 o 永远收不起来，而当时全套 402 条测试全绿；
-      // 判据现已落在 tests/scroll-dom.test.mjs 的「同一行连按两次 o 必须收起」。
-      //
-      // 两个 setter **不进**依赖：它们的调用点全是函数式更新（setExpanded((current) => …)），
-      // setter 身份跨渲染稳定，放进去只是让 effect 白跑。
-      //
-      // `imagesExpanded`（R6 04）同理**必须**在依赖里：`i` 的语义是「翻基线」，而基线 =
-      // `imagesExpanded ?? 偏好`，`routeKey` 要读它。漏了它，第二次按 `i` 仍读到注册那一刻的
-      // `undefined` ⇒ 又写一次「展开」，图片收不起来 —— 正是「同一行连按两次 o」的同族事故。
-      // 判据落在 tests/scroll-dom.test.mjs 的「i 键切换整篇图片…（依赖数组没漏）」。
-      //
-      // `expandedGroups` 是唯一一个**只写不读**的依赖（`routeKey` 里 `grep ctx.expandedGroups`
-      // 零命中：`i` 只调 `ctx.setExpandedGroups`，从不读它），所以它严格来说不必在数组里。
-      // 保留它是个**取舍**，理由如实写在这里，免得下一个人以为是漏看：
-      //   · 拿掉它实测全绿（scroll-dom 147 + keyboard-routing 24 条），行为确实不变 ——
-      //     因为写入路径是 `setExpandedGroups(EMPTY_IMAGE_GROUPS)`（常量，不依赖旧值）。
-      //   · 但它是**本 effect 依赖数组尾部**那三行变异（`client-helpOpen 不进依赖数组` /
-      //     `client-i 的状态不在依赖数组里` / `client-灯箱态不在依赖数组里`）的锚点上下文。
-      //     拿掉它要给三条变异一起重锚，而这些变异守的是别人的判据（helpOpen / imagesExpanded
-      //     / lightboxSrc），与 `expandedGroups` 无关 —— 为一次零收益的重构去动三条门槛条目，
-      //     风险大于收益。
-      //   · 将来若真有一处要**读** `expandedGroups`（例如「按 i 后回到上一次点开的组」），
-      //     它已经在数组里，不会重演「闭包捕获旧值」那一族事故（pitfalls §3.1）。
-      // 换句话说：留着是**有意的保守**，不是忘了删。真要删，请把上面三条变异的重锚一起做。
-      //
-      // `lightboxSrc`（R6 07）**必须**在依赖里，而且理由与 `expanded` 完全同源：`back` 要**读**
-      // 它判断「这一下 Esc 是关灯箱还是关文章」。漏了它，`Esc` 读到的永远是注册那一刻的
-      // `undefined` ⇒ 灯箱开着时按 Esc 直接把文章关了（灯箱随着视图切换一起消失，看起来
-      // 「关掉了」，其实是退出了正文）。判据落在 tests/scroll-dom.test.mjs 的
-      // 「Esc 关灯箱但不退出正文」与「帮助 → 灯箱 → 正文」两条。
-      // `markAllConfirm`（2026-11-21）同理：`back` 要**读**它判断「这一下 Esc 是关确认框还是别的东西」。
-      // 漏了它，刚开框的那一瞬按 Esc 会径直去关灯箱 / 退正文 —— 而且焦点还没进框时 document 层
-      // 是唯一能收到 Esc 的地方（框内按键会被 isTypingTarget 拦下，由对话框自己处理）。
-    }, [root, store, expanded, helpOpen, imagesExpanded, expandedGroups, lightboxSrc, markAllConfirm])
+      // 依赖数组只认 transient 一个对象：加瞬时状态只改 TransientViewState，这里不再增长。
+      // routeKey 读的是 transient.state；commands 全部函数式更新，不捕获旧 state。
+    }, [root, store, transient])
 
     const items = store.visible()
     /**
@@ -1308,8 +1194,8 @@ export function createReader(store: ReaderStore): () => ReactNode {
           {/* 帮助入口放最右端：它是「说明书」，与左边那三个动作按钮不是一类东西。
               点击与按 ? 键走同一个开关，不写第二份逻辑。 */}
           <button type="button" className="dsh-rss-btn" style={{ fontWeight: 600 }}
-            title="快捷键帮助（?）" aria-label="快捷键帮助" aria-expanded={helpOpen}
-            onClick={() => setHelpOpen((open) => !open)}>?</button>
+            title="快捷键帮助（?）" aria-label="快捷键帮助" aria-expanded={transient.state.helpOpen}
+            onClick={() => transient.commands.setHelpOpen(!transient.state.helpOpen)}>?</button>
           </div>
         </div>
         {slowLoading && <div className="dsh-rss-bar" aria-hidden="true" />}
@@ -1458,13 +1344,8 @@ export function createReader(store: ReaderStore): () => ReactNode {
             reading={state.reading}
             onReading={store.setReading}
             onSaveProgress={store.saveArticleProgress}
-            expandedGroups={expandedGroups}
-            onExpandImageGroup={expandImageGroup}
-            imagesExpanded={imagesExpanded}
-            // 灯箱（R6 07）：状态在本组件（`routeKey` 的 `back` 要读它），这里只传值与两个写入回调。
-            lightboxSrc={lightboxSrc}
-            onOpenImage={setLightboxSrc}
-            onCloseLightbox={() => setLightboxSrc(undefined)}
+            // 瞬时视图状态（候选 7）：图片覆盖 / 灯箱的 state 与 commands 一起交给正文面。
+            transient={transient}
             translation={articleTranslation}
             translationPending={articleTranslationPending}
             // 两态（R7 03）：值在 store，正文面只照着画；切换动作只改渲染态、不发 rpc。
@@ -1602,7 +1483,7 @@ export function createReader(store: ReaderStore): () => ReactNode {
           )}
           {items.map((item, index) => {
             // expanded 视图下每条都带正文摘录；list 视图下只有 o 展开的那一条（GR 的 o 就是 list 专用）
-            const isOpen = state.layout === 'expanded' || expanded === item.id
+            const isOpen = state.layout === 'expanded' || transient.state.expanded === item.id
             // 历史行可能带脏 link（修复前落库的 javascript:）：渲染前过 shared.ts 的唯一白名单。
             // 空串 = 既有的「无链接」语义（不渲染「打开原站」、也不留点击间距）。
             const safeLink = httpUrlOrEmpty(item.link)
@@ -1724,9 +1605,9 @@ export function createReader(store: ReaderStore): () => ReactNode {
         </div>
         {/* 浮窗挂在面板根内：这样「面板不可见即不响应」与「卸载即清理」两条既有约束自动覆盖它，
             不必为浮窗单开一套生命周期。 */}
-        {helpOpen && <HelpPanel onClose={() => setHelpOpen(false)} />}
+        {transient.state.helpOpen && <HelpPanel onClose={() => transient.commands.setHelpOpen(false)} />}
         {/* A 的确认框：与帮助浮窗同一处挂载（面板根内）—— 面板不可见即不渲染、卸载即清理。 */}
-        {markAllConfirm && (
+        {transient.state.markAllConfirm && (
           <MarkAllConfirm
             state={state}
             store={store}
