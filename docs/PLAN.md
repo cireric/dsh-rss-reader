@@ -11,7 +11,9 @@
 **阶段 1 已收口（2026-11-30）**：FR-01 / FR-02 / FR-03 与 GUI 走查六项均已完成。
 **阶段 2 已收口（2026-11-30）**：拆 `src/endpoints.ts` 完成（1871 → 1432 行），账目见 [endpoints-split/spec.md](../.scratch/endpoints-split/spec.md)。
 
-`main` = `84254e2`（已推送）；`package.json` 仍是 `0.3.0`；`origin/main` 与 `v0.3.0` tag 之间差 84 个提交，在阶段 3 一次性补齐。
+`main` = `a2f26ea`（已推送）；`package.json` 已抬到 `0.4.0`；`main` 与 `v0.3.0` tag 之间差 **93 个提交**，在阶段 3 一次性补齐。
+
+**阶段 3 进行中（2026-12-01）**：CHANGELOG / 版本号 / feature-status 已就绪；待 `gate.sh`、备份、真机三步与 `v0.4.0` tag。
 
 ## 阶段路线
 

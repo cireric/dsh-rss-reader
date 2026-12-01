@@ -1,6 +1,6 @@
 # 功能状态
 
-> 版本 **0.3.0**（含 R1–R7、R8a/R8b、R9、R11、R12、R14）· 更新 2026-11-30 · `main` = `50df13b`（与 `origin/main` 同点）；阶段 1 六项 GUI 走查已收口（用户真机，2026-11-30）；远端 tag 有 `v0.1.0` / `v0.2.0` / `v0.3.0`（`a73635f`，落后 `origin/main` 81 个提交）；R15 + R15-04/05 + FR-01 + TR-03 + FR-02 已合入 `main`；FR-03 已合入 `main`（`04a59f0`，2026-11-30；**未发版**，排期见 `docs/PLAN.md` 阶段 3），`package.json` 仍是 0.3.0、无 npm publish（本插件 `private: true`）
+> 版本 **0.4.0**（含 R1–R7、R8a/R8b、R9、R11、R12、R14、R15、FR-01、TR-03、FR-02、FR-03）· 更新 2026-12-01 · 代码 HEAD = `a2f26ea`（发版提交为 docs/package.json，`v0.4.0` tag 待打）；阶段 1 六项 GUI 走查已收口（用户真机，2026-11-30）；远端 tag 有 `v0.1.0` / `v0.2.0` / `v0.3.0`（`a73635f`），`v0.4.0` tag 待打；`package.json` 已抬到 0.4.0，无 npm publish（本插件 `private: true`）
 >
 > 状态词只有五个，按「证据离真机有多远」排：
 > **已落地**（代码在 `src/`、门槛绿）→ **隔离 smoke**（测试或合成夹具通过）→ **真机确认**（活体宿主装载过）→
@@ -73,8 +73,8 @@
       快照 `~/rss-backup-2026-11-22/`（0700/0600，`verify-backup` 退出码 0，v4、580 条 / 7 源）；
       副本演练通过后才 reload（库 v4→v5、行数与已读/星标计数不变、`integrity_check=ok`）；
       演练记录 `.scratch/r12-author/migration-rehearsal.md`。**快照保留作回滚点，别删**；
-- [x] 5. 版本号与 `CHANGELOG.md` 一致 —— `package.json` **0.3.0**，`CHANGELOG.md` 已建立 **0.3.0 — 2026-11-27** 小节，R1–R7 等未发布条目归入该版本；
-- [ ] 6. **发布动作另行授权** —— `main` = `50df13b`（与 `origin/main` 同点）；`v0.3.0` tag 已在远端（`a73635f`，含 R1–R7 等）；R15 + FR-01 + TR-03 + FR-02 + FR-03 已合入 main 但未发版（发版排期见 `docs/PLAN.md` 阶段 3）；npm publish 未做（本插件 `private: true`）。
+- [x] 5. 版本号与 `CHANGELOG.md` 一致 —— `package.json` **0.4.0**，`CHANGELOG.md` 已建立 **0.4.0 — 2026-12-01** 小节，R15 / FR-01 / TR-03 / FR-02 / FR-03 归入该版本；
+- [ ] 6. **发布动作另行授权** —— `main` = `a2f26ea`（已推送）；0.4.0 的 `CHANGELOG.md` / `package.json` 已就绪；`v0.4.0` tag 待打；npm publish 未做（本插件 `private: true`）。
 - [x] 7. R7 终检（2026-11-27）：`bash scripts/gate.sh` L1 全过（build / build:client / typecheck / test **1380/1380**）；全量变异 `407/407 · 0 幸存 · 恢复后基线绿`；`dev_reload_package` 前后 `[active]`、当日日志「装载失败」0 条、路由 401。
 - [x] 8. R15 遗留小修终检（2026-11-28）：`bash scripts/gate.sh` L1 全过（build / build:client / typecheck / test **1529/1529**）；全量变异 `--workers 1` **430/430 应用 · 0 幸存 · 恢复后基线绿**；`dev_reload_package` 前后 `[active]`、`reader-2026-11-28.log`「装载失败」0 条、`POST /rss-reader-api` 401。**本轮只动了 `probe.ts` 的缓存分支与一处 `title` 文案，GUI 行为面未走查；后由 2026-11-30 用户真机走查覆盖。**
 - [x] 10. FR-03 终检（2026-11-29）：`build` / `build:client` / `typecheck` 全过；全量 `npm test` **1614/1614**（基线 1580，+34）；全量变异 **463/463 应用 · 0 幸存 · 恢复后基线绿**；真机三步（reload 前后 `[active]` / `reader-2026-11-29.log`「装载失败」0 条 / `POST /rss-reader-api` 401）；GUI 走查完成（浅/暗、670px、切视图、卸载重开；截图与 JSON 量测在 `.scratch/fr-03-unified-notices/gui/`）。**已合入 main `04a59f0`；随后已推送（当前 `origin/main` = `50df13b`）。** 资源偏离如实记录：可用内存 4.8–5.2 GB（< 6 GB），单 worker 无法在 15 分钟 worker 预算内完成，改用 `--workers 3`（宿主上限）。
@@ -83,6 +83,8 @@
 - [x] 12. 端点表拆分（2026-11-30，已合入 `main`）：`src/endpoints.ts` **1871 → 1432 行**；新增 `src/endpoint-spec.ts`（声明构造器与四个类型）、`src/endpoints-rsshub.ts`（5 个端点 + 辅助）、`src/endpoints-source-pack.ts`（2 个端点）；变异锚点 `endpoint-入参解析失败被忽略` → `lib/endpoint-spec.js`，三条 `explore-*` → `lib/endpoints-rsshub.js`。`bash scripts/gate.sh` 全过（build / build:client / typecheck / test **1615/1615**）；全量变异 `--workers 2` **463/463 应用 · 0 幸存 · 恢复后基线绿**（可用内存 5.5 GB < 6 GB，单 worker 的 15 分钟预算跑不完 —— 与 FR-03 同一实测偏离）。新增结构判据：已拆走的 7 个端点不许在 `endpoints.ts` 里重新定义（实测：加回 `probeFeeds: defineEndpoint` 即翻红）。真机三步（reload 前后 `[active]` / 当日日志「装载失败」0 条 / `POST /rss-reader-api` 401）。
 
 
+- [x] 13. 0.4.0 发版收口（2026-12-01）：`bash scripts/gate.sh` L1 全过（build / build:client / typecheck / test **1590/1590** / test:perf **11/11**）；全量变异 **462/462 · 0 幸存 · 恢复后基线绿**；备份 `~/rss-backup-2026-12-01` 通过 `verify-backup`（v5、681 条 / 103 条正文 / 4 标签 / 7 订阅、integrity ok）；真机三步通过（reload 前后 `[active]` / `reader-2026-12-01.log`「装载失败」0 条 / `POST /rss-reader-api` 401）。**待办：release commit 与 `v0.4.0` tag。**
+
 ## 版本账目与已知不一致
 
 > 只记「发到哪一步」与「哪里的数字对不上」。已拍板的**决定**看 `docs/adr/`（有独立论证的）与各 `.scratch/<slug>/spec.md` 的 D 系列；不要在这里再列一遍决策清单。
@@ -90,6 +92,8 @@
 - **v0.1.0 / v0.2.0**：`v0.2.0` tag 在 `516a79b`（2026-11-22），该 tag 的 `package.json` 仍是 `0.1.0`。历史 tag 内容不可改写，仅记录。
 - **v0.3.0**：`package.json` 已抬到 `0.3.0`，`CHANGELOG.md` 有 `0.3.0 — 2026-11-27` 小节；annotated tag `v0.3.0` 在 `a73635f`，**已推送到远端**（`ls-remote` 实测 2026-11-29）。含 R1–R7、R8a/R8b、R9、R11、R12、R14。
 - **R9 / R14**：评审修复 `e317e73` 与 `6153927` 已合入 `main` `a59baf4`，随 `0.3.0` 发布。真机与真实站点证据在 `.scratch/r9-archive/issues/04-real-device.md` 与 `.scratch/r14-feed-scope/issues/01-feed-scope.md`。
-- **R15**：已合入 `main`（`d945430`，2026-11-28），`CHANGELOG.md` 记在「未发布」段；`package.json` 仍是 `0.3.0`，**未打 tag**。
-- **FR-01**：已合入 `main`（`704a085`，2026-11-29），`CHANGELOG.md` 记在「未发布」段；未发版、未 push。
-- **已知不一致**：① v0.2.0 tag 的 `package.json` 仍是 `0.1.0`（历史 tag 不可改写，仅记录）；② `v0.3.0` tag 已推远端，但远端 `main` 已越过它 53 个提交、且本地 `main` 又领先远端 1 个提交（FR-01 未 push）。其余文档面（`CHANGELOG.md` / 本文件 / 各 spec 头部状态）已逐轮校正。
+- **v0.4.0**：`package.json` 已抬到 `0.4.0`，`CHANGELOG.md` 有 `0.4.0 — 2026-12-01` 小节；含 R15、FR-01、TR-03、FR-02、FR-03 与 7 项内部重构；annotated tag `v0.4.0` 待打。
+- **R15**：已合入 `main`（`d945430`，2026-11-28），随 `0.4.0` 发布。
+- **FR-01**：已合入 `main`（`704a085`，2026-11-29），随 `0.4.0` 发布。
+- **FR-02 / FR-03**：随 `0.4.0` 发布；FR-03 的用户真机 GUI 验收通过（2026-11-30）；FR-02 的入口在 FR-03 走查中覆盖（失败横幅「刷新」按钮不遮挡），单源刷新行为面未单独走查。
+- **已知不一致**：① v0.2.0 tag 的 `package.json` 仍是 `0.1.0`（历史 tag 不可改写，仅记录）；② `v0.3.0` tag 已推远端，但 `main` 已越过它 **93 个提交**（`a2f26ea`，2026-12-01 实测），0.4.0 发版一次补齐；③ `v0.4.0` tag 待打。其余文档面（`CHANGELOG.md` / 本文件 / 各 spec 头部状态）已逐轮校正。
