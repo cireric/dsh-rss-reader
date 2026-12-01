@@ -8,9 +8,6 @@
 
 ## 当前
 
-**阶段 1 已收口（2026-11-30）**：FR-01 / FR-02 / FR-03 与 GUI 走查六项均已完成。
-**阶段 2 已收口（2026-11-30）**：拆 `src/endpoints.ts` 完成（1871 → 1432 行），账目见 [endpoints-split/spec.md](../.scratch/endpoints-split/spec.md)。
-
 **0.4.0 已发布（2026-12-01）**：annotated tag `v0.4.0` = `db2cd0c`（已推远端）；`v0.3.0..v0.4.0` 共 94 个提交，发版账目见 `docs/feature-status.md`。
 
 ## 阶段路线
