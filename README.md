@@ -50,7 +50,7 @@ npm run mutation:calibrate # 刷新 judges 快照（fast 的映射过期时重�
 bash scripts/gate.sh      # L1 一键门禁：build → build:client → typecheck → test，逐条打印退出码
 ```
 
-改代码前先扫一遍 [docs/pitfalls.md](docs/pitfalls.md) 的标题 —— 构建与测试的三个坑都在那里。
+改代码前先扫一遍 [docs/pitfalls.md](docs/pitfalls.md) 的标题，按触发条件查阅相关经验。
 构建依赖从哪来、怎么在空目录里复现、为什么没有锁文件：见 [docs/ops/build-reproducibility.md](docs/ops/build-reproducibility.md)。
 
 ## 结构
@@ -62,7 +62,7 @@ bash scripts/gate.sh      # L1 一键门禁：build → build:client → typeche
 | `GLOSSARY.md` | **领域词表**：判据 / 裁决者 / 候选 ⊇ 判定集 / 订阅与退订 / 孤儿条目（用词以此为准） |
 | `docs/adr/` | **架构决定记录**：一份决定一个文件（ADR-0001 判据只有一个裁决者、ADR-0002 退订是一次变更） |
 | `docs/architecture.md` | **架构总览**：两半分层、模块职责、数据真相、关键流程与单点裁决 |
-| `docs/pitfalls.md` | **踩坑与开发经验**：工程流程 / 测试夹具 / React / 宿主平台 / 数据解析 / 产品决定 |
+| `docs/pitfalls.md` | **踩坑与开发经验**：工程与测试陷阱 / 运行时与数据陷阱 / 待验证与已知边界 |
 | `docs/ops/backup-restore.md` | **备份与恢复操作说明**：停写窗口 / WAL 快照 / 校验器 / 回滚 / OPML 导出范围 |
 | `docs/ops/build-reproducibility.md` | **依赖盘点与干净目录复现**：checkout 依赖表 / 各层退出码 / 锁文件方案 |
 | `docs/feature-status.md` | **功能状态**：每条能力的状态、源码落点与证据等级（发布前必看） |
