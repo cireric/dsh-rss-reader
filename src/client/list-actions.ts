@@ -1072,13 +1072,19 @@ export function createListActions(host: ListActionHost) {
     })
   }
 
-  /** 打开当前选中的条目为正文（列表页的 V 走这里）。 */
-  const openArticle = async (): Promise<void> => {
-    const selectedId = get().selectedId
-    if (selectedId === undefined) return
+  /**
+   * 打开正文页。不传 itemId 时打开当前选中条目（列表页的 V 与键盘路径）。
+   *
+   * 带 itemId 的入口是展开区的「读正文」按钮：展开行**未必是选中行** —— `n/p` 只移动选中、
+   * 不改展开态，读者可以先看 A 的摘要、把选中移开，再点 A 的按钮。若这里仍从 selectedId
+   * 取目标，点 A 会打开 B 的正文；按行 id 打开才符合「按钮属于哪一行」的直觉。
+   */
+  const openArticle = async (itemId?: string): Promise<void> => {
+    const targetId = itemId ?? get().selectedId
+    if (targetId === undefined) return
     // 新一次打开是新的阅读会话：上一次的正文位置（含同一条目）不能带进来（R16 04）。
     clearArticleScroll()
-    await loadArticle(selectedId)
+    await loadArticle(targetId)
   }
 
   /**

@@ -1525,6 +1525,10 @@ export function createReader(store: ReaderStore): () => ReactNode {
                   今天到此为止
                 </div>
               : null
+            // 展开区与「读正文」按钮共用同一份摘要判据。只在展开行解析 HTML：紧凑列表里
+            // 绝大多数行根本没展开，不该为一次不渲染的按钮付整段摘要的解析成本。
+            const summaryParagraphs = isOpen ? paragraphsOf(item.summary) : []
+            const summaryHasBody = hasBodyText(summaryParagraphs)
             return (
               <Fragment key={item.id}>
                 {divider}
@@ -1582,23 +1586,35 @@ export function createReader(store: ReaderStore): () => ReactNode {
                       {isOpen && (
                         <span className="dsh-rss-summary">
                           {(() => {
-                            const paragraphs = paragraphsOf(item.summary)
                             // 「勉强算有正文」不该冒充正文：像 HN 那样 feed 里只有一串 Comments 链接时，
                             // 剥完标签只剩几个字符——与其显示一行孤零零的 "Comments"，不如如实说明。
                             // 门槛与判据都住在 shared.ts（hasBodyText），与正文面的回退内容共用一份。
-                            if (!hasBodyText(paragraphs)) {
+                            if (!summaryHasBody) {
                               return (
                                 <span style={{ display: 'block', opacity: 0.7 }}>
-                                  {paragraphs.length === 0
-                                    ? '（此源未提供正文，点下面到原站阅读）'
-                                    : '（此源只提供标题与外链，正文在原站）'}
+                                  {summaryParagraphs.length === 0
+                                    ? '（此源未提供正文，可以读正文或打开原站）'
+                                    : '（此源只提供标题与外链，可以读正文或打开原站）'}
                                 </span>
                               )
                             }
-                            return paragraphs.map((paragraph, index) => (
+                            return summaryParagraphs.map((paragraph, index) => (
                               <span key={index} style={{ display: 'block', margin: index === 0 ? '0' : '0.6em 0 0' }}>{paragraph}</span>
                             ))
                           })()}
+                          {/* 摘要不足时，下一步（读全文）必须可见：按钮在「保持未读」之前。
+                              stopPropagation 与「保持未读」同理——整行是 role=button，点内层控件
+                              不能顺手把行折叠掉（那会在进入正文页前先收起展开区）。
+                              只在 layout === 'list' 的单独展开行渲染：`1`（展开视图）下每行都展开，
+                              按钮会铺满整屏把列表变成按钮墙；那里 `V` 仍是读正文的入口。 */}
+                          {state.layout === 'list' && !summaryHasBody && (
+                            <button type="button" className="dsh-rss-btn dsh-rss-btn--ghost"
+                              data-rss-open-article=""
+                              style={{ fontSize: 12, marginTop: 8, marginRight: 12 }}
+                              onClick={(event) => { event.stopPropagation(); void store.openArticle(item.id) }}>
+                              读正文
+                            </button>
+                          )}
                           {/* 「保持未读」按规格是**条目下方的链接**（GR 没给它快捷键），所以这里不放键位 */}
                           <button type="button" className="dsh-rss-btn dsh-rss-btn--ghost"
                             style={{ fontSize: 12, marginTop: 8, marginRight: safeLink === '' ? 0 : 12 }}

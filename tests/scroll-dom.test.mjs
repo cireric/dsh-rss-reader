@@ -3540,7 +3540,7 @@ test('列表行展开①：够门槛时按段落逐块渲染（不许拼成一�
   assert.ok(!summary.textContent.includes('（此源'), '有正文时不许出现任何兜底文案')
 })
 
-test('列表行展开②：段落非空但不到门槛 →「此源只提供标题与外链，正文在原站」', skip, async () => {
+test('列表行展开②：段落非空但不到门槛 →「此源只提供标题与外链，可以读正文或打开原站」', skip, async () => {
   const h = await mountReader({
     items: [item({ id: 'link-only', summary: '<p><a href="https://news.ycombinator.com/item?id=1">Comments</a></p>' })],
   })
@@ -3550,10 +3550,10 @@ test('列表行展开②：段落非空但不到门槛 →「此源只提供标�
   const summary = await openSummaryRow(h, 'link-only')
   const block = summary.querySelector('span')
   assert.ok(block !== null, '兜底文案必须是摘要区的块')
-  assert.equal(block.textContent, '（此源只提供标题与外链，正文在原站）', '文案逐字不变')
+  assert.equal(block.textContent, '（此源只提供标题与外链，可以读正文或打开原站）', '文案逐字不变')
 })
 
-test('列表行展开③：一个段落都没有 →「此源未提供正文，点下面到原站阅读」', skip, async () => {
+test('列表行展开③：一个段落都没有 →「此源未提供正文，可以读正文或打开原站」', skip, async () => {
   const h = await mountReader({ items: [item({ id: 'no-summary' })] })
   await h.store.load('overview')
   await h.settle()
@@ -3561,7 +3561,115 @@ test('列表行展开③：一个段落都没有 →「此源未提供正文，�
   const summary = await openSummaryRow(h, 'no-summary')
   const block = summary.querySelector('span')
   assert.ok(block !== null, '兜底文案必须是摘要区的块')
-  assert.equal(block.textContent, '（此源未提供正文，点下面到原站阅读）', '文案逐字不变')
+  assert.equal(block.textContent, '（此源未提供正文，可以读正文或打开原站）', '文案逐字不变')
+})
+
+/* ──────────────── R16-06：薄摘要展开区提供「读正文」（spec §4.4 / ADR-0014） ──────────────── */
+
+test('R16-06 薄摘要展开：文案指向「读正文」，展开本身不请求正文，点按钮才进正文页', skip, async () => {
+  const h = await mountReader({
+    items: [item({
+      id: 'thin',
+      link: 'https://example.com/thin',
+      summary: '<p><a href="https://news.ycombinator.com/item?id=1">Comments</a></p>',
+    })],
+  })
+  await h.store.load('overview')
+  await h.settle()
+  const articleCalls = () => h.requests.filter((entry) => entry.endpoint === 'article')
+
+  const summary = await openSummaryRow(h, 'thin')
+  assert.equal(articleCalls().length, 0, '展开只显示 feed 内容，不得请求 article 端点（ADR-0014）')
+  assert.equal(summary.querySelector('span').textContent, '（此源只提供标题与外链，可以读正文或打开原站）')
+
+  const openButton = summary.querySelector('[data-rss-open-article]')
+  assert.ok(openButton !== null, '薄摘要源的展开区必须有「读正文」按钮')
+  assert.equal(openButton.textContent, '读正文')
+  assert.deepEqual([...summary.querySelectorAll('button')].map((button) => button.textContent),
+    ['读正文', '保持未读'], '「读正文」必须排在「保持未读」之前')
+  const originalLink = [...summary.querySelectorAll('a')].find((anchor) => (anchor.textContent ?? '').includes('打开原站'))
+  assert.ok(originalLink !== undefined, '「打开原站」链接必须保留')
+  assert.equal(originalLink.getAttribute('href'), 'https://example.com/thin',
+    '原站链接必须指向条目的 link（不是摘要里的链接）')
+
+  openButton.click()
+  await h.waitFor(() => h.store.get().view === 'article', { timeout: 300, label: '点「读正文」进入正文页' })
+  await h.settle()
+  assert.equal(articleCalls().length, 1, '点「读正文」才请求正文')
+  assert.deepEqual(articleCalls()[0].payload, { itemId: 'thin' }, '请求的就是该行条目')
+})
+
+test('R16-06 展开视图（1）不逐行渲染「读正文」，V 仍可读正文', skip, async () => {
+  const h = await mountReader({ items: [item({ id: 'thin' })] })
+  await h.store.load('overview')
+  await h.settle()
+
+  h.press('1')
+  await h.settle()
+  assert.equal(h.store.get().layout, 'expanded', '前置：已切到展开视图')
+  assert.notEqual(h.win.document.querySelector('[data-rss-row="thin"] .dsh-rss-summary'), null,
+    '展开视图下该行本来就展开')
+  // 不把 jsdom 节点交给 assert.equal：断言失败时它的消息序列化会拖垮整个测试文件（docs/pitfalls.md 2.8）。
+  assert.ok(h.win.document.querySelector('[data-rss-open-article]') === null,
+    '展开视图下每行都展开，不能逐行铺「读正文」按钮')
+})
+
+test('R16-06 「读正文」按行 id 打开：展开行不是选中行时也不许开错条目', skip, async () => {
+  const h = await mountReader({ items: [item({ id: 'a' }), item({ id: 'b' })] })
+  await h.store.load('overview')
+  await h.settle()
+  const summaryOf = (id) => h.win.document.querySelector('[data-rss-row="' + id + '"] .dsh-rss-summary')
+
+  await openSummaryRow(h, 'a')
+  // n 只移动选中、不改展开态：a 仍展开，但选中行已经是 b
+  h.press('n')
+  await h.settle()
+  assert.equal(h.store.get().selectedId, 'b', '前置：选中行已移到 b')
+  assert.notEqual(summaryOf('a'), null, '前置：展开行仍是 a')
+  const openButton = summaryOf('a').querySelector('[data-rss-open-article]')
+  assert.ok(openButton !== null, '前置：a 的展开区有「读正文」按钮')
+
+  openButton.click()
+  await h.waitFor(() => h.store.get().view === 'article', { timeout: 300, label: '进入正文页' })
+  await h.settle()
+  const call = h.requests.filter((entry) => entry.endpoint === 'article').at(-1)
+  assert.deepEqual(call.payload, { itemId: 'a' }, '必须打开按钮所在的 a，而不是当前选中的 b')
+  assert.equal(h.store.get().article?.itemId, 'a', '正文页内容也必须是 a')
+})
+
+test('R16-06 完整摘要不显示「读正文」，V 仍能读正文', skip, async () => {
+  const fullText = '这是一段足够长的摘要，用来让展开区出现行内按钮与链接。'.repeat(2)
+  const h = await mountReader({ items: [item({ id: 'full', summary: '<p>' + fullText + '</p>' })] })
+  await h.store.load('overview')
+  await h.settle()
+
+  const summary = await openSummaryRow(h, 'full')
+  assert.ok(summary.querySelector('[data-rss-open-article]') === null,
+    '能读的内容不拿按钮去打扰（ADR-0014 后果）')
+
+  h.press('V', true)
+  await h.waitFor(() => h.store.get().view === 'article', { timeout: 300, label: 'V 进入正文页' })
+  await h.settle()
+  assert.equal(h.requests.filter((entry) => entry.endpoint === 'article').length, 1, 'V 仍然是读正文的入口')
+})
+
+test('R16-06 行内「读正文」按钮的 Enter 不冒泡触发行激活', skip, async () => {
+  const h = await mountReader({ items: [item({ id: 'thin' })] })
+  await h.store.load('overview')
+  await h.settle()
+  const summaryOf = () => h.win.document.querySelector('[data-rss-row="thin"] .dsh-rss-summary')
+  const readAt = () => h.store.get().items.find((entry) => entry.id === 'thin')?.readAt
+
+  const summary = await openSummaryRow(h, 'thin')
+  const readBefore = readAt()
+  const openButton = summary.querySelector('[data-rss-open-article]')
+  assert.ok(openButton !== null, '前置：展开区有「读正文」按钮')
+
+  openButton.focus()
+  openButton.dispatchEvent(new h.win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  await h.settle()
+  assert.notEqual(summaryOf(), null, '「读正文」的 Enter 不许冒泡成 o（否则会把展开行收起）')
+  assert.equal(readAt(), readBefore, '「读正文」的 Enter 也不许改写读态')
 })
 
 // ── R4：正文抓取失败时回退到订阅源内容 ─────────────────────────────────────────
