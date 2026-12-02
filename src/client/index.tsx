@@ -1352,6 +1352,9 @@ export function createReader(store: ReaderStore): () => ReactNode {
             reading={state.reading}
             onReading={store.setReading}
             onSaveProgress={store.saveArticleProgress}
+            // 正文滚动记忆（R16 04）：位置住在 store 闭包里，正文面只负责持续记录与按命中的记忆恢复。
+            rememberScroll={store.rememberArticleScroll}
+            scrollMemoryOf={store.articleScrollFor}
             // 瞬时视图状态（候选 7）：图片覆盖 / 灯箱的 state 与 commands 一起交给正文面。
             transient={transient}
             translation={articleTranslation}

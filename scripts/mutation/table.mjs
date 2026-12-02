@@ -3994,4 +3994,14 @@ export const MUTATIONS = [
     ],
     from: '\t\t\t\tif (state.view === "explore") set({\n\t\t\t\t\tview: target,\n\t\t\t\t\treturnStack: state.returnStack\n\t\t\t\t});\n\t\t\t\telse set({\n\t\t\t\t\tview: target,\n\t\t\t\t\treturnStack: pushReturn(state.returnStack, state.view)\n\t\t\t\t});',
     to: '\t\t\t\tset({\n\t\t\t\t\tview: target,\n\t\t\t\t\treturnStack: pushReturn(state.returnStack, state.view)\n\t\t\t\t});' },
+
+  // ── R16 04：正文滚动记忆（spec §4.2）────────────────────────────────────────
+  // 内存位置命中（itemId + contentVersion 相同）时必须**跳过**旧的阅读进度分支：去掉这个
+  // return 之后，带 progress 的文章从订阅页弹回来会先落内存位置、又被旧比例覆盖回进度位置。
+  // 判据是「进度 0.5 的文章、本次滚到 600、返回仍在 600」——只断言 DOM 的 scrollTop。
+  { id: 'article-scroll-内存不优先', file: 'lib/client.js',
+    judges: ['scroll-dom.test.mjs'],
+    judgeTests: ['R16 04 正文滚动记忆：带进度的文章返回时内存位置优先，不被旧比例覆盖'],
+    from: '\t\t\t\t\tbox.scrollTop = memory.top;\n\t\t\t\t\texpectedTopRef.current = memory.top;\n\t\t\t\t\trestoreRatioRef.current = memory.ratio;\n\t\t\t\t\treturn;',
+    to: '\t\t\t\t\tbox.scrollTop = memory.top;\n\t\t\t\t\texpectedTopRef.current = memory.top;\n\t\t\t\t\trestoreRatioRef.current = memory.ratio;' },
 ]

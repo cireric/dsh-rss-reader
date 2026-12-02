@@ -96,12 +96,18 @@ export interface ListActionHost {
   clearTimeout: (handle: unknown) => void
   /** 外部浏览器打开（v 键）。 */
   open: (url: string) => void
+  /**
+   * 丢弃正文滚动记忆（R16 04）：退出正文 / 切作用域 / 换篇之后，旧位置不再指向读者看到的内容。
+   *
+   * 实现住在 store 闭包（与列表滚动记忆同型，不进 ReaderState），列表域只负责在正确的时点调用。
+   */
+  clearArticleScroll: () => void
 }
 
 export function createListActions(host: ListActionHost) {
   const {
     get, set, rpc, persistView, rememberSelection, search, nextListVersion, currentListVersion, viewMemory,
-    refreshDuplicateHints, log, now, setTimeout, clearTimeout, open, notify,
+    refreshDuplicateHints, log, now, setTimeout, clearTimeout, open, notify, clearArticleScroll,
   } = host
 
   /**
@@ -179,6 +185,8 @@ export function createListActions(host: ListActionHost) {
    * 它此前不在表里，导致订阅页点左栏没反应，验收 #6 过不了。
    */
   const leaveTransientViews = (): void => {
+    // 进入新作用域 = 旧正文（无论此刻还停在哪个管理页）的位置都不再有意义（R16 04）。
+    clearArticleScroll()
     const view = get().view
     if (view === 'article') set({ view: 'list', article: undefined, returnStack: [] })
     // 设置页与探索都是「跨域呈现」：左栏导航 / 切过滤 / 切档必须收回列表。
@@ -1063,6 +1071,8 @@ export function createListActions(host: ListActionHost) {
   const openArticle = async (): Promise<void> => {
     const selectedId = get().selectedId
     if (selectedId === undefined) return
+    // 新一次打开是新的阅读会话：上一次的正文位置（含同一条目）不能带进来（R16 04）。
+    clearArticleScroll()
     await loadArticle(selectedId)
   }
 
@@ -1096,11 +1106,17 @@ export function createListActions(host: ListActionHost) {
     const index = list.findIndex((entry) => entry.id === article?.itemId)
     const target = list[index + delta]
     if (target === undefined) return false
+    // 换篇 = 离开上一篇：它的位置不再属于当前正文面（R16 04）。边界按上一条守卫停住，不清。
+    clearArticleScroll()
     void loadArticle(target.id)
     return true
   }
 
-  const closeArticle = (): void => { set({ view: 'list' }) }
+  const closeArticle = (): void => {
+    // 退出正文到列表：正文位置随「这一次阅读」结束而丢弃（R16 04）。
+    clearArticleScroll()
+    set({ view: 'list' })
+  }
 
   /**
    * 清理预演（R11 04 / spec D27.1）：只问宿主「如果现在执行会删多少」，**一条都不删**。

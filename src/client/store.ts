@@ -109,6 +109,20 @@ export interface ArticleState {
 }
 
 /**
+ * 正文滚动记忆（R16 04）：只在本会话内存里存在，不是 ReaderState 的一部分。
+ *
+ * `top` 是离开那一刻的像素位置（立即恢复用），`ratio` 是同一位置的比例（图片懒加载把内容
+ * 撑高之后按它补正 —— 像素会指向另一段文字，比例才跟着内容伸缩）。`contentVersion` 缺失
+ * 表示正文处于回退态：回退内容没有版本，但仍要按 `itemId` 恢复位置。
+ */
+export interface ArticleScrollMemory {
+  readonly itemId: string
+  readonly contentVersion: string | undefined
+  readonly top: number
+  readonly ratio: number
+}
+
+/**
  * 探索域的整份状态（R8b 04）。`view: 'explore'` 时存在，关闭视图即整份丢弃（D14：不持久化）。
  *
  * 为什么用一个对象而不是散在 ReaderState 上：q / 筛选 / 分页 / 表单草稿彼此同生共死 ——
@@ -758,6 +772,43 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
   let viewWriteChain: Promise<void> = Promise.resolve()
 
   /**
+   * 正文滚动记忆（R16 04）：**刻意停在模块内**，与列表滚动位置同型（不进 ReaderState、不落盘）。
+   *
+   * 为什么不进 state：滚动事件一秒几十次，进 state 等于每帧重渲染整个阅读器，而界面没有任何
+   * 一处读它。为什么**必须**在滚动监听里持续记、而不是卸载时量一次：卸载 cleanup 量的是已经
+   * 脱离文档的节点，scrollHeight / clientHeight 都是 0，比例会变成 0（阅读进度写入恒 0 的同一个坑，
+   * 见 spec §1.5）。滚动过程中记，最后一次滚动就是读者离开时看到的位置。
+   *
+   * 形状带 itemId 与 contentVersion：命中要求两者都相同；回退态正文没有版本，用 undefined 表示。
+   * 同时记 top 与 ratio：top 用于立即落位，ratio 用于图片懒加载把内容撑高后按同一段文字补正。
+   */
+  let articleScroll: ArticleScrollMemory | undefined
+
+  /** 记录正文滚动位置（只有滚动监听该调它；见上面那段「为什么不能在卸载时量」）。 */
+  const rememberArticleScroll = (itemId: string, contentVersion: string | undefined, top: number, ratio: number): void => {
+    if (!Number.isFinite(top) || top < 0) return
+    if (!Number.isFinite(ratio) || ratio < 0 || ratio > 1) return
+    articleScroll = { itemId, contentVersion, top, ratio }
+  }
+
+  /** 读正文滚动记忆：itemId 与 contentVersion 都相同才算命中（两个 undefined 也按严格相等匹配）。 */
+  const articleScrollFor = (itemId: string, contentVersion: string | undefined): ArticleScrollMemory | undefined => {
+    const saved = articleScroll
+    if (saved === undefined) return undefined
+    if (saved.itemId !== itemId || saved.contentVersion !== contentVersion) return undefined
+    return saved
+  }
+
+  /**
+   * 丢弃正文滚动记忆（R16 04 的**唯一**清空出口）。
+   *
+   * 调用点：closeArticle、leaveTransientViews（含 feeds 分支）、openArticle / stepArticle 换篇、
+   * flushViewMemory（面板卸载）。离开那个上下文之后，旧位置不再指向读者看到的内容；
+   * 留着只会让下一次打开从半截开始。
+   */
+  const clearArticleScroll = (): void => { articleScroll = undefined }
+
+  /**
    * 阅读位置的去抖窗口（R2-01）。
    *
    * 为什么选中要防抖、而导航不用：j/k 一秒钟能按十几次，逐次写盘只会把域写热；
@@ -990,6 +1041,8 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
     viewTouched = false
     listScrollTouched = false
     restoredListScrollTop = undefined
+    // 面板卸载 = 本次会话结束：正文位置也不能留到下一次挂载（R16 04）。
+    clearArticleScroll()
     if (state.displayWindow !== 'all') set({ displayWindow: 'all' })
   }
 
@@ -1050,6 +1103,8 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
     currentListVersion: () => listVersion,
     reload: () => listActions.load('overview'),
     refreshDuplicateHints,
+    // 搜索提交也会离开旧正文（spec §4.2 的清栈点之一）：正文位置同一条清空出口。
+    clearArticleScroll,
   })
 
   // 列表域工厂：setFilter 要清搜索结果（reset 只能经搜索域的入口），所以建在搜索域之后；
@@ -1064,6 +1119,8 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
     viewMemory: { restored: () => viewRestored, read: readViewPreferences, apply: applyRestoredView },
     refreshDuplicateHints,
     notify,
+    // 正文滚动记忆的清理跟着「正文动作 / 切作用域」走：那些入口都在列表域里。
+    clearArticleScroll,
   })
 
   // OPML 域放在最后（const，与搜索/标签同形）。
@@ -1164,6 +1221,13 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
     rememberListScrollTop,
     /** 取一次恢复的滚动位置（按传入的最大可滚位置夹取）；取过即清空，用户已滚过则放弃。 */
     takeListScrollTop,
+    /**
+     * 正文滚动位置（R16 04）：只存内存、不触发渲染、不写盘。
+     * 恢复与清空的判据都在 store 闭包里 —— 多个 store 实例之间天然隔离。
+     */
+    rememberArticleScroll,
+    articleScrollFor,
+    clearArticleScroll,
     ...navActions, ...opmlActions, ...feedActions,
     hideNamespace,
     notify, dismissNotice, pauseNotice, resumeNotice, clearNotices,

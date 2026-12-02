@@ -545,7 +545,9 @@ async function mountReader({ items = [], feeds, folders, tags = [], article, hol
   /** 给容器装上可控的滚动几何：jsdom 没有布局，scrollHeight/clientHeight 恒为 0。 */
   const geometry = new WeakMap()
   const arm = (el, { scrollHeight = 3000, clientHeight = 300 } = {}) => {
-    let top = 0
+    // 初值取节点当下的 scrollTop：正文可能在 arm 之前就被代码恢复过（例如 M5 的进度恢复），
+    // 从 0 开始会把那一次写入抹掉，而夹具本意只是补上 jsdom 缺失的布局几何。
+    let top = Number(el.scrollTop) || 0
     Object.defineProperty(el, 'clientHeight', { get: () => clientHeight, configurable: true })
     Object.defineProperty(el, 'scrollHeight', { get: () => scrollHeight, configurable: true })
     Object.defineProperty(el, 'scrollTop', { get: () => top, set: (next) => { top = next }, configurable: true })
@@ -6664,6 +6666,268 @@ test('R16 03 返回栈（精选源）：正文 → 订阅 → 精选源 → Esc 
       '← 返回精选源（Esc）', '设置页按钮指向栈顶的精选源')
     assert.equal(h.press('Escape'), true)
     await h.waitFor(() => h.store.get().view === 'sourcePack', { label: '返回精选源' })
+  } finally {
+    h.cleanup()
+  }
+})
+
+/* ==================== R16 04：正文滚动记忆 ==================== */
+
+/**
+ * 正文滚到某处 → `F` 进订阅管理页 → `Esc` 回正文。
+ *
+ * 返回重挂后的正文容器：离开正文面时 ArticleView 被卸载，回来是**另一个节点**，
+ * 旧引用不能被后续断言复用（这正是「DOM 节点复用」与「重挂」两种形态的分界）。
+ */
+async function leaveArticleToFeedsAndBack(h, top, geometry = { scrollHeight: 3000, clientHeight: 300 }) {
+  const before = h.arm(h.box('article'), geometry)
+  h.userScroll(before, top)
+  assert.equal(h.press('F'), true, 'F 在正文页必须可用')
+  await h.waitFor(() => h.store.get().view === 'feeds', { label: '订阅页上屏' })
+  await h.settle()
+  assert.equal(h.press('Escape'), true, 'Esc 在订阅页必须被接管')
+  await h.waitFor(() => h.store.get().view === 'article', { label: 'Esc 回正文' })
+  await h.settle()
+  return { before, after: h.box('article') }
+}
+
+test('R16 04 正文滚动记忆：滚到某处 → 进订阅页 → Esc 回到原位置（±2px）', skip, async () => {
+  const h = await mountReader({
+    items: [item({ id: 'a1', feedId: 'a' })],
+    feeds: [{ id: 'a', title: '源 A' }],
+    article: { itemId: 'a1', title: 'ART', blocks: [{ kind: 'p', text: '正文段落。' }] },
+  })
+  try {
+    await openArticle(h)
+    const { before, after } = await leaveArticleToFeedsAndBack(h, 1200)
+    assert.ok(after !== null, '回到正文后必须重新挂出正文容器')
+    assert.notEqual(after, before, '前置：正文面是重挂的新节点，不是复用离开前那个')
+    const restored = h.scrollTop(after)
+    assert.ok(Math.abs(restored - 1200) <= 2, '必须回到离开前的位置 1200（±2px），实际 ' + restored)
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('R16 04 正文滚动记忆：带进度的文章返回时内存位置优先，不被旧比例覆盖', skip, async () => {
+  // 旧阅读进度（progress 0.5）是「上次读到哪儿」的持久化形态；本次会话里读者已经滚到 600，
+  // 从订阅页弹回来时必须回到 600。若记忆分支被放在 progress 之后，旧比例会把位置改回 1350。
+  const h = await mountReader({
+    items: [item({ id: 'a1', feedId: 'a' })],
+    feeds: [{ id: 'a', title: '源 A' }],
+    article: {
+      itemId: 'a1', title: 'ART', blocks: [{ kind: 'p', text: '正文段落。' }],
+      contentVersion: '3:aaaa', progress: 0.5,
+    },
+    holdArticle: true,
+  })
+  try {
+    await h.store.load('overview')
+    await h.settle()
+    h.press('V', true)
+    await h.waitFor(() => h.store.get().view === 'article', { label: '进入正文页' })
+    await h.waitFor(() => h.box('article') !== null, { label: '正文容器出现' })
+    const first = h.arm(h.box('article'), { scrollHeight: 3000, clientHeight: 300 })
+    h.release()
+    await h.settle()
+    assert.equal(h.scrollTop(first), 1350, '前置：首开按旧进度落到 0.5 × 2700 = 1350')
+
+    h.userScroll(first, 600)
+    const { after } = await leaveArticleToFeedsAndBack(h, 600)
+    assert.ok(after !== null, '回到正文后必须重新挂出正文容器')
+    assert.ok(Math.abs(h.scrollTop(after) - 600) <= 2,
+      '内存位置优先：应回到 600，而不是旧进度 1350；实际 ' + h.scrollTop(after))
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('R16 04 正文滚动记忆：返回后图片懒加载把内容撑高，位置按离开时的比例补正', skip, async () => {
+  // 正文图片 loading=lazy 且没有固有尺寸：回来那一刻的 scrollHeight 往往只是当时的。
+  // 若只写一次像素位置，图片进场后同一像素会指向下一段文字。正确行为是按离开时的比例重算。
+  const h = await mountReader({
+    items: [item({ id: 'a1', feedId: 'a' })],
+    feeds: [{ id: 'a', title: '源 A' }],
+    article: { itemId: 'a1', title: 'ART', blocks: [{ kind: 'p', text: '正文段落。' }], contentVersion: '3:aaaa' },
+  })
+  try {
+    await openArticle(h)
+    const { after } = await leaveArticleToFeedsAndBack(h, 1200)
+    assert.ok(after !== null, '回到正文后必须重新挂出正文容器')
+    assert.ok(Math.abs(h.scrollTop(after) - 1200) <= 2, '前置：回到 1200')
+
+    const growth = h.observeContent(h.arm(after, { scrollHeight: 3000, clientHeight: 300 }))
+    assert.ok(growth !== undefined, '需要一个 ResizeObserver 桩（jsdom 没有这个全局）')
+    growth.growTo(3600)
+    const expected = (1200 / 2700) * 3300
+    assert.ok(Math.abs(h.scrollTop(after) - expected) <= 2,
+      '内容长高后应补正到 ' + expected.toFixed(2) + '（按离开时的比例），实际 ' + h.scrollTop(after))
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('R16 04 正文滚动记忆：回退态正文（没有 contentVersion）也恢复位置', skip, async () => {
+  // 回退态画的是订阅源摘要（R4-B1），没有原站正文版本；它同样可能很长，读者滚过之后返回
+  // 应该回到原处。判据绝不能按 bodyState === 'content' 把关 —— 那会把回退态排除在外。
+  const summary = '<p>回退态正文也要记住滚动位置：这一段订阅源内容足够长，明确跨过四十个字符的门槛，再补一句。</p>'
+  const h = await mountReader({
+    items: [item({ id: 'a1', feedId: 'a', summary })],
+    feeds: [{ id: 'a', title: '源 A' }],
+    article: { itemId: 'a1', title: 'ART', blocks: [] },
+  })
+  try {
+    await openArticle(h)
+    assert.ok(h.win.document.querySelector('[role="note"]') !== null, '前置：当前必须是回退态')
+    assert.equal(h.store.get().article?.contentVersion, undefined, '前置：回退态没有正文版本')
+
+    const { after } = await leaveArticleToFeedsAndBack(h, 900)
+    assert.ok(after !== null, '回到正文后必须重新挂出正文容器')
+    assert.ok(Math.abs(h.scrollTop(after) - 900) <= 2,
+      '回退态也要回到离开前的 900（±2px），实际 ' + h.scrollTop(after))
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('R16 04 正文滚动记忆：退出正文到列表即丢弃，重开同一篇从顶部开始', skip, async () => {
+  // 「退出正文」是这次阅读会话的终点：旧位置留在 store 里，下一次按 V 打开同一条会从半截开始。
+  // 这里同时从 store 的内存面与界面两层断言 —— 只断言界面的话，openArticle 的另一次清理会掩盖缺口。
+  const h = await mountReader({
+    items: [item({ id: 'a1', feedId: 'a' })],
+    feeds: [{ id: 'a', title: '源 A' }],
+    article: { itemId: 'a1', title: 'ART', blocks: [{ kind: 'p', text: '正文段落。' }], contentVersion: '3:aaaa' },
+  })
+  try {
+    await openArticle(h)
+    const first = h.arm(h.box('article'), { scrollHeight: 3000, clientHeight: 300 })
+    h.userScroll(first, 1200)
+
+    assert.equal(h.press('Escape'), true)
+    await h.waitFor(() => h.store.get().view === 'list', { label: 'Esc 回列表' })
+    await h.settle()
+    assert.equal(h.store.articleScrollFor('a1', '3:aaaa'), undefined, '退出正文必须丢弃内存位置')
+
+    h.press('V', true)
+    await h.waitFor(() => h.store.get().view === 'article', { label: '重新打开正文' })
+    await h.settle()
+    const again = h.box('article')
+    assert.ok(again !== null)
+    assert.ok(Math.abs(h.scrollTop(again)) <= 2,
+      '重开同一篇必须从顶部开始（不许带出上一次的位置），实际 ' + h.scrollTop(again))
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('R16 04 正文滚动记忆：正文里 j/k 换篇丢弃上一篇的位置', skip, async () => {
+  // j/k 是「换条目」：A 的位置不能带回 A（读者切回来应从头读，与阅读进度的旧行为一致）。
+  const articleOf = (itemId) => itemId === 'a1'
+    ? { itemId: 'a1', title: 'A', blocks: [{ kind: 'p', text: 'A 正文' }], contentVersion: '3:aaaa' }
+    : { itemId: 'b1', title: 'B', blocks: [{ kind: 'p', text: 'B 正文' }], contentVersion: '3:bbbb' }
+  const h = await mountReader({ items: [item({ id: 'a1', feedId: 'a' }), item({ id: 'b1', feedId: 'a' })], article: articleOf })
+  try {
+    await openArticle(h)
+    const first = h.arm(h.box('article'), { scrollHeight: 3000, clientHeight: 300 })
+    h.userScroll(first, 1200)
+
+    assert.equal(h.press('j'), true, '正文页 j 切下一条')
+    await h.waitFor(() => h.store.get().article?.itemId === 'b1', { label: '切到 b1' })
+    await h.settle()
+    assert.equal(h.store.articleScrollFor('a1', '3:aaaa'), undefined, '换篇必须丢弃上一篇的位置')
+
+    assert.equal(h.press('k'), true, '正文页 k 切回上一条')
+    await h.waitFor(() => h.store.get().article?.itemId === 'a1', { label: '切回 a1' })
+    await h.settle()
+    const back = h.box('article')
+    assert.ok(back !== null)
+    assert.ok(Math.abs(h.scrollTop(back)) <= 2,
+      '切回 a1 必须从顶部开始，实际 ' + h.scrollTop(back))
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('R16 04 正文滚动记忆：关闭面板即丢弃（flushViewMemory），重开面板不串台', skip, async () => {
+  // 面板卸载 = 会话结束（与列表滚动记忆同一条生命周期）。这里刻意从订阅页关面板：
+  // 返回栈还指着正文，重开面板按 Esc 能回到同一个正文面 —— 若 flush 没清，位置会被恢复出来。
+  const article = { itemId: 'a1', title: 'ART', blocks: [{ kind: 'p', text: '正文段落。' }], contentVersion: '3:aaaa' }
+  const first = await mountReader({
+    items: [item({ id: 'a1', feedId: 'a' })],
+    feeds: [{ id: 'a', title: '源 A' }],
+    article,
+  })
+  let second
+  try {
+    await openArticle(first)
+    const box = first.arm(first.box('article'), { scrollHeight: 3000, clientHeight: 300 })
+    first.userScroll(box, 1200)
+    assert.equal(first.press('F'), true)
+    await first.waitFor(() => first.store.get().view === 'feeds', { label: '订阅页上屏' })
+    await first.settle()
+    assert.notEqual(first.store.articleScrollFor('a1', '3:aaaa'), undefined, '前置：进入订阅页时正文位置还在')
+
+    await first.unmount()
+    assert.equal(first.store.articleScrollFor('a1', '3:aaaa'), undefined, '关闭面板必须丢弃正文位置')
+
+    second = await mountReader({
+      items: [item({ id: 'a1', feedId: 'a' })],
+      feeds: [{ id: 'a', title: '源 A' }],
+      article,
+      store: first.store,
+    })
+    await second.waitFor(() => second.store.get().view === 'feeds', { label: '重开面板停在订阅页' })
+    await second.settle()
+    assert.equal(second.press('Escape'), true)
+    await second.waitFor(() => second.store.get().view === 'article', { label: 'Esc 回正文' })
+    await second.settle()
+    const again = second.box('article')
+    assert.ok(again !== null)
+    assert.ok(Math.abs(second.scrollTop(again)) <= 2,
+      '重开面板后的正文必须从顶部开始，实际 ' + second.scrollTop(again))
+  } finally {
+    if (second !== undefined) second.cleanup()
+    first.cleanup()
+  }
+})
+
+test('R16 04 正文滚动记忆：不同 store 实例互不串味（不是模块级单例）', skip, async () => {
+  const h = await mountReader({ items: [item({ id: 'a1' })] })
+  try {
+    h.store.rememberArticleScroll('ghost', 'v1', 999, 0.9)
+    const other = h.exports.createReaderStore()
+    assert.equal(other.articleScrollFor('ghost', 'v1'), undefined, '另一个 store 不许读到本 store 的记忆')
+    other.rememberArticleScroll('other', 'v2', 111, 0.1)
+    assert.equal(h.store.articleScrollFor('other', 'v2'), undefined, '本 store 也不许读到另一个 store 的记忆')
+    assert.equal(h.store.articleScrollFor('ghost', 'v2'), undefined, '内容版本不同不算命中')
+    assert.equal(h.store.articleScrollFor('ghost', 'v1')?.top, 999, '同 itemId + contentVersion 才是命中')
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('R16 04 正文滚动记忆：从订阅页点左栏回列表也一并丢弃（leaveTransientViews）', skip, async () => {
+  // 订阅页里点左栏 = 进入新作用域：返回栈清空，旧正文位置也不再可能被返回（spec §4.2）。
+  const h = await mountReader({
+    items: [item({ id: 'a1', feedId: 'a' })],
+    feeds: [{ id: 'a', title: '源 A' }],
+    article: { itemId: 'a1', title: 'ART', blocks: [{ kind: 'p', text: '正文段落。' }], contentVersion: '3:aaaa' },
+  })
+  try {
+    await openArticle(h)
+    const box = h.arm(h.box('article'), { scrollHeight: 3000, clientHeight: 300 })
+    h.userScroll(box, 1200)
+    assert.equal(h.press('F'), true)
+    await h.waitFor(() => h.store.get().view === 'feeds', { label: '订阅页上屏' })
+    await h.settle()
+    assert.notEqual(h.store.articleScrollFor('a1', '3:aaaa'), undefined, '前置：进订阅页时正文位置还在')
+
+    const row = h.win.document.querySelector('[data-rss-nav-row="feed:a"]')
+    assert.ok(row !== null, '前置：左栏有源行')
+    row.click()
+    await h.waitFor(() => h.store.get().view === 'list', { label: '点左栏回列表' })
+    await h.settle()
+    assert.equal(h.store.articleScrollFor('a1', '3:aaaa'), undefined, '进入新作用域必须丢弃旧正文位置')
   } finally {
     h.cleanup()
   }
