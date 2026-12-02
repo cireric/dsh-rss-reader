@@ -227,10 +227,14 @@ export function createListActions(host: ListActionHost) {
   }
 
   /**
-   * j/k：**只移动选中，不标已读**（用户 2026-10-06 明确要求）。
+   * 列表内**只移动选中**（n/p 的落点，见 R16 spec §4.3 / D4）。
    *
-   * ⚠️ 这是对 Google Reader 的**有意偏离**——GR 里 j/k 扫过即标已读。别当 bug 改回去：
-   * 已读只由「打开条目」触发（o / Enter / 鼠标点击）以及显式的 m。
+   * j/k 的 GR 语义是 jump and expand：移动之后还要展开落点并标已读，那一步由路由层调
+   * `activate` 完成（展开状态不在 store，见 activate 的注释）。这里刻意只做移动 —— 把
+   * 「移动」与「移动并打开」拆开，n/p 才能保持「扫过但不打开」。
+   *
+   * ⚠️ 2026-12 已推翻 2026-10-06 的「j/k 不标读」。别再按旧裁决把它改回去：
+   * GR 里 j/k 扫过即标读，n/p 才是只移动；本轮要求与 GR 对齐（spec D4 / 验收 8）。
    */
   const selectRelative = (delta: number): void => {
     const state = get()
@@ -381,9 +385,10 @@ export function createListActions(host: ListActionHost) {
   }
 
   /**
-   * 「打开一条」= 选中 + 标已读。**已读的唯一自动触发点**：行点击 / Enter / Space / o / v / 正文加载。
+   * 「打开一条」= 选中 + 标已读 —— j/k、o / 行内 Enter / 点击、v 与正文加载共用的复合入口。
    *
-   * 展开状态不进 store（2026-10-15 键盘路由轮的裁决 Q2），调用方用 nextExpandedOf 决定它。
+   * 展开状态不进 store（2026-10-15 键盘路由轮的裁决 Q2），调用方用 nextExpandedOf 决定它；
+   * **折叠方向不得调用本动作**（R16 D4：折叠不改读态），否则收起一条未读条目也会把它标掉。
    * 为什么收成一个动作：此前五个入口各拼一遍「选中 + 展开 + 标已读」，其中行内 Enter 那一版
    * 把展开写成了「恒展开」—— 同一条规则写五遍，迟早有一个版本不一样。
    */

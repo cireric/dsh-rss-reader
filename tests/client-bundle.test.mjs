@@ -536,7 +536,7 @@ test('正文页 j/k：尊重当前过滤（未读筛选下不跳到已读条目�
 /* mountReader 已随 C4-b 删除：唯一租户用例只断 store 状态（已转 driveStore），实际派发
  * 按键的判据由 keyboard-routing.test.mjs（纯函数层）与 scroll-dom.test.mjs（真 DOM 层）承载。 */
 
-test('接线：空格在列表页滚动视野、且不改变选中项（n/p 的扫视语义）', async () => {
+test('接线：空格在列表页滚动视野、且不改变选中项（取代旧 n/p 的逐行扫视）', async () => {
   // C4-b：原经假 React 渲染组件；实际断言全是 store 状态 —— 转直驱，不碰渲染层
   const { store } = await driveStore({ items: [item({ id: 'a' }), item({ id: 'b' }), item({ id: 'c' })] })
   await store.load('overview')

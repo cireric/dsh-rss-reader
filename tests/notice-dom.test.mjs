@@ -125,7 +125,7 @@ function fakeClock() {
 
 /**
  * 起一个 DOM 环境 + 渲染真实 Reader。只保留本票需要的桩：
- * overview / settings / 视图记忆 / 标读（j 只选中，不标读，但 A 的确认框不写库）。
+ * overview / settings / 视图记忆 / 标读（R16-05 起 j 移动并展开、标读；A 的确认框不写库）。
  */
 async function mount({ items = [], prefs = { value: undefined, writes: [] }, settings, saveSettingsError } = {}) {
   const { JSDOM } = STACK

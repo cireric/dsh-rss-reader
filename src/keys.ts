@@ -31,21 +31,22 @@ export type ReaderKeyAction =
  */
 export function resolveReaderKey(key: string, shift = false): ReaderKeyAction {
   switch (key) {
-    // j/k = 移动选中（列表）/ 换文章（详情）——「换条目」这条轴
+    // j/k = 移动选中并展开（列表）/ 换文章（详情）——「换条目」这条轴（R16 D4：GR 的 jump and expand）
     case 'j': return 'next'
     case 'k': return 'prev'
-    // n/p = 扫视：滚动视野但**不改变选中**（GR 原义；与 j/k 正交的「看」这条轴）
+    // n/p = 列表里只移动选中、不展开不标读（GR 的 next without opening）；正文页才是滚动视野
     case 'n': return 'scanNext'
     case 'p': return 'scanPrev'
     // 空格 = 翻页（按一屏）。空格不分大小写，所以必须看 shift 标志才能分辨方向
     case ' ': return shift === true ? 'pageUp' : 'pageDown'
     // shift+n / shift+p = 在**左栏导航**里移动选中（GR spec §3.8 第 209 行 navigation down/up）。
     // 2026-10-10 用户拍板 A 方案：本仓库此前刻意不绑定大写 N/P，本轮按 GR 原义补上。
-    // 只认大写：小写 n/p 是「扫视」（滚动视野但不改选中），两者是正交的两条轴，不能互相顶掉。
+    // 只认大写：小写 n/p 是列表内移动选中（正文页才是滚动视野），两者是正交的两条轴，不能互相顶掉。
     // 注意浏览器给的是大写字母本身（shift+n ⇒ 'N'），所以这里写的是大写 case，与上面 r/R、f/F 同理。
     case 'N': return 'navNext'
     case 'P': return 'navPrev'
-    // shift+o = 打开导航中选中的订阅/文件夹（GR spec §3.8 第 212 行）。小写 o 仍是「展开选中条目」。
+    // shift+o = 左栏光标所在行：文件夹 = 折叠/展开（本仓库沿用的既有语义，与 GR 的 navigation open
+    // 不同），源 / 标签 / 虚拟视图 = 打开（R16 §4.6）。小写 o 仍是「展开选中条目」。
     case 'O': return 'navOpen'
     // d/u = 翻半页（vim 的 Ctrl-d / Ctrl-u 去掉 ctrl）。
     // 为什么另立一档而不是复用空格的整屏：整屏在长文里会跳过头，读者常常只想「再往下看一段」。
@@ -168,19 +169,19 @@ export const READER_KEY_HELP: ReaderHelpSection[] = [
   {
     title: '导航',
     entries: [
-      { label: 'j / k', summary: '列表：下/上移动选中（不标已读）；正文：切上/下一条文章（显示即已读）', scope: 'listArticle',
+      { label: 'j / k', summary: '列表：下/上移动并展开（标已读）；正文：切上/下一条文章（显示即已读）', scope: 'listArticle',
         bindings: [{ key: 'j', action: 'next' }, { key: 'k', action: 'prev' }] },
-      { label: 'n / p', summary: '扫视：滚动视野但不改变选中', scope: 'listArticle',
+      { label: 'n / p', summary: '列表：下/上移动但不展开、不标读；正文：滚动视野', scope: 'listArticle',
         bindings: [{ key: 'n', action: 'scanNext' }, { key: 'p', action: 'scanPrev' }] },
       { label: '空格 / shift+空格', summary: '整屏翻页（下 / 上）', scope: 'listArticle',
         bindings: [{ key: ' ', action: 'pageDown' }, { key: ' ', shift: true, action: 'pageUp' }] },
       { label: 'd / shift+d', summary: '半屏翻页（下 / 上）', scope: 'listArticle',
         bindings: [{ key: 'd', action: 'halfPageDown' }, { key: 'd', shift: true, action: 'halfPageUp' }] },
-      { label: 'o', summary: '展开/折叠选中条目并标已读', scope: 'list',
+      { label: 'o', summary: '展开/折叠选中条目（展开即标读；折叠不改读态）；行内 Enter 同义，不新增全局键', scope: 'list',
         bindings: [{ key: 'o', action: 'expand' }] },
       { label: 'shift+n / shift+p', summary: '在左栏导航里移动光标（不改变右栏）', scope: 'list',
         bindings: [{ key: 'N', shift: true, action: 'navNext' }, { key: 'P', shift: true, action: 'navPrev' }] },
-      { label: 'shift+o', summary: '打开左栏光标所在的那一行（= 点击它）', scope: 'list',
+      { label: 'shift+o', summary: '文件夹 = 折叠/展开（保持现状；与 GR 的 navigation open 不同）；源 / 标签 = 打开', scope: 'list',
         bindings: [{ key: 'O', shift: true, action: 'navOpen' }] },
       { label: 'u', summary: '左栏（订阅导航）显隐', scope: 'list',
         bindings: [{ key: 'u', action: 'toggleNav' }] },

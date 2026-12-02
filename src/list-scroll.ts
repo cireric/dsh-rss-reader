@@ -34,21 +34,18 @@ export function clampScrollTop(value: number, maxTop: number): number {
 }
 
 /**
- * 「扫视」：按**一行**为单位滚动视野，**不改变选中**（Google Reader 的 n/p 语义：
- * scroll to the next item **without viewing it**）。
+ * 「扫视」：按**一行**为单位滚动视野，**不改变选中** —— 只用于**正文页**的 n/p。
  *
- * 与 nextScrollTop 的分工：那个是「让选中项可见」（跟随光标），这个是「只看不动」
- * ——用户在决定要不要打开某一项之前，需要先把视野推下去看看有什么。
+ * R16-05 起列表页的 n/p 改成「移动选中但不展开」（GR 的 next without opening），列表的
+ * 逐行滚动由 space / d 接盘；这里的调用方只剩正文页，所以步长只量正文行高。
+ * 与 nextScrollTop 的分工：那个是「让选中项可见」（跟随光标），这个是「只看不动」。
  */
 export function scanTop(currentTop: number, step: number, maxTop: number, direction: 1 | -1): number {
-  // 步长由调用方按视图决定（见 scanStepFor）。量不到步长时**不动**，
+  // 步长由调用方量（正文行高，量不到用 ARTICLE_LINE_STEP_FALLBACK）。步长非法时**不动**，
   // 而不是回落到一个「看起来能动」的常数 —— 详情页那个 48 就是这么变成「按一次滚一行半」的。
   const safeStep = Number.isFinite(step) && step > 0 ? step : 0
   return clampScrollTop(currentTop + direction * safeStep, maxTop)
 }
-
-/** 列表行高量不到时的兜底步长（改动前就是这个值，保持列表行为不变）。 */
-export const LIST_ROW_STEP_FALLBACK = 48
 
 /** 正文行高量不到时的兜底：正文样式是 16px × 1.85 ≈ 29.6，取整 30。 */
 export const ARTICLE_LINE_STEP_FALLBACK = 30
@@ -118,20 +115,6 @@ export function lineStepFrom(fontSize: string | undefined, lineHeight: string | 
   const ratio = Number.parseFloat(lineHeight)
   if (!Number.isFinite(ratio) || ratio <= 0) return undefined
   return size * ratio
-}
-
-/**
- * 逐行扫视（n/p）在该视图下的步长。
- *
- * 抽成纯函数的原因：这里正是**同一个键在两类视图下步长不同**的地方，而它此前错了 ——
- * 详情页量不到列表行高，于是落回硬编码 48px，而正文行高约 29.6px，成了「按一次滚一行半」。
- * 把「哪个视图用哪种步长、量不到时用哪个兜底」独立出来，才不会再次退化成某个常数。
- */
-export function scanStepFor(view: string, measured: { rowHeight?: number; lineHeight?: number }): number {
-  const pick = (value: number | undefined, fallback: number): number =>
-    typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback
-  if (view === 'article') return pick(measured.lineHeight, ARTICLE_LINE_STEP_FALLBACK)
-  return pick(measured.rowHeight, LIST_ROW_STEP_FALLBACK)
 }
 
 /**

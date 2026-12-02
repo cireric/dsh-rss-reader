@@ -38,15 +38,15 @@ test('核心导航与 GR 约定', () => {
   assert.equal(resolveReaderKey('a'), 'none', '小写 a 不得触发（2026-11-21 决策）')
 })
 
-test('n/p 是扫视（滚动视野但不改选中），与 j/k 正交', () => {
+test('n/p 列表只移动、不展开不标读；正文才是滚动视野（R16 D4）', () => {
   assert.equal(resolveReaderKey('n'), 'scanNext')
   assert.equal(resolveReaderKey('p'), 'scanPrev')
-  // 关键：n/p 与 j/k 必须是不同的动作，否则「只看不动」这个能力就没了
+  // 关键：n/p 与 j/k 必须是不同的动作，否则「只移动不打开」这个能力就没了
   assert.notEqual(resolveReaderKey('n'), resolveReaderKey('j'))
   assert.notEqual(resolveReaderKey('p'), resolveReaderKey('k'))
   // 2026-10-10 用户拍板 A 方案：大写 N/P 由「一律不绑」改为 GR 的导航键（§3.8 第 209 行）。
   // 这两条断言原来写的是 N/P === 'none'，改派是键位决策的直接结果、不是放宽 ——
-  // 真正的风险（shift+n 抢走小写 n 的扫视语义）由下面「小写 n/p 不被抢占」那条继续看着。
+  // 真正的风险（shift+n 抢走小写 n 的移动语义）由下面「小写 n/p 不被抢占」那条继续看着。
   assert.equal(resolveReaderKey('N'), 'navNext')
   assert.equal(resolveReaderKey('P'), 'navPrev')
 })
@@ -113,6 +113,21 @@ test('导航键 shift+n/p/o', () => {
   assert.equal(resolveReaderKey('N'), 'navNext')
   assert.equal(resolveReaderKey('P'), 'navPrev')
   assert.equal(resolveReaderKey('O'), 'navOpen')
+})
+
+test('R16-05 帮助表文案与新的列表语义一致（spec §4.6）', () => {
+  const rows = READER_KEY_HELP.flatMap((section) => section.entries)
+  const rowOf = (action) => rows.find((entry) => entry.bindings.some((binding) => binding.action === action))
+  const jk = rowOf('next')
+  const np = rowOf('scanNext')
+  const o = rowOf('expand')
+  const shiftO = rowOf('navOpen')
+  assert.ok(jk !== undefined && np !== undefined && o !== undefined && shiftO !== undefined,
+    '前置：帮助表里四行都在')
+  assert.ok(jk.summary.includes('移动并展开（标已读）'), 'j/k 的文案必须写出「移动并展开、标已读」')
+  assert.ok(np.summary.includes('不展开、不标读'), 'n/p 的文案必须写出「不展开、不标读」')
+  assert.ok(o.summary.includes('折叠不改读态'), 'o 的文案必须写出「折叠不改读态」')
+  assert.ok(shiftO.summary.includes('文件夹 = 折叠/展开'), 'shift+o 对文件夹的语义要如实写出（与 GR 不同）')
 })
 
 test('小写 n/p/o 仍是原语义，不被导航键抢占', () => {

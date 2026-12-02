@@ -1674,7 +1674,7 @@ test('折叠左栏：容器整个从 DOM 消失（不是 width:0 留一条缝）
  * 文档序要点（这条判据的全部力量）：FeedNav 渲染在右栏之前，一旦左栏也被打上
  * data-rss-scroll，document.querySelector 取到的第一个匹配就是左栏 ⇒ 按键去滚左栏，本用例翻红。
  */
-test('滚动不误命中左栏：n/p 与空格只滚右栏', skip, async () => {
+test('列表 n/p 只移动选中不滚动（R16-05）；空格仍只滚右栏', skip, async () => {
   const h = await mountReader({
     items: [item({ id: 'a', feedId: 'f1', feedTitle: '源一' }), item({ id: 'b', feedId: 'f1', feedTitle: '源一' })],
     feeds: [{ id: 'f1', title: '源一' }],
@@ -1693,12 +1693,18 @@ test('滚动不误命中左栏：n/p 与空格只滚右栏', skip, async () => {
   h.arm(nav, { scrollHeight: 3000, clientHeight: 300 })
   const list = h.arm(h.box('list'), { scrollHeight: 3000, clientHeight: 300 })
 
-  // n / p：逐行扫视
+  // n / p：R16-05 起在列表页只移动选中 —— 不再滚动，也不展开、不标读
+  const selected = () => h.store.get().selectedId
+  const summary = (id) => h.win.document.querySelector('[data-rss-row="' + id + '"] .dsh-rss-summary')
+  assert.equal(selected(), 'a', '前置：首行是选中项')
   assert.equal(h.press('n'), true, 'n 应当被接管')
-  assert.equal(h.scrollTop(list), 48, '右栏应当下滚一行（jsdom 量不到行高，用列表兜底 48）')
+  assert.equal(selected(), 'b', 'n 把选中移到下一条')
+  assert.equal(h.scrollTop(list), 0, 'n 不得滚动列表（旧的逐行扫视已交给 space / d）')
+  assert.equal(summary('b'), null, 'n 不展开新选中项')
   assert.equal(h.scrollTop(nav), 0, 'n 不得滚左栏')
   assert.equal(h.press('p'), true, 'p 应当被接管')
-  assert.equal(h.scrollTop(list), 0, 'p 应当把右栏滚回顶部')
+  assert.equal(selected(), 'a', 'p 把选中移回上一条')
+  assert.equal(h.scrollTop(list), 0, 'p 同样不滚动列表')
   assert.equal(h.scrollTop(nav), 0, 'p 不得滚左栏')
 
   // 空格：翻整屏，同样只作用右栏
@@ -1792,8 +1798,8 @@ test('shift+n / shift+p 在左栏导航里移动选中（不是右栏文章列�
   assert.deepEqual(listIds(), ['a', 'b'], '移动光标**不改变**右栏列表内容')
   assert.deepEqual({ ...h.store.get().navSelection }, { kind: 'virtual' }, '移动光标**不选中**任何源')
 
-  // 小写 n 是「扫视」：滚动视野但**不改变选中**，尤其不该动左栏高亮（两条轴不能互相顶掉）
-  assert.equal(h.press('n'), true, '小写 n 仍应被接管（扫视）')
+  // 小写 n 只移动**右栏**选中（R16-05：列表内移动但不展开），尤其不该动左栏高亮（两条轴不能互相顶掉）
+  assert.equal(h.press('n'), true, '小写 n 仍应被接管（列表内移动选中）')
   await h.settle()
   assert.equal(cursorRow(), 'filter:unread', '小写 n 不得改变左栏光标')
   assert.equal(h.store.get().filter, 'all', '小写 n 不得改变生效的 filter')
@@ -2302,6 +2308,103 @@ test('C4-b 迁入：j / k 经真实监听器驱动选中项（接线判据在真
   assert.equal(h.store.get().selectedId, before, 'k 必须移回来')
 })
 
+/* ──────────────── R16-05：列表 GR 三键（j/k 展开并标读、n/p 只移动、o 开关） ──────────────── */
+
+test('R16-05 GR 三键：j/k 展开并标读，n/p 只移动；两端停住不循环', skip, async () => {
+  const h = await mountReader({ items: [item({ id: 'a' }), item({ id: 'b' }), item({ id: 'c' })] })
+  await h.store.load('overview')
+  await h.settle()
+  const summary = (id) => h.win.document.querySelector('[data-rss-row="' + id + '"] .dsh-rss-summary')
+  const readAt = (id) => h.store.get().items.find((entry) => entry.id === id)?.readAt
+  const marks = () => h.requests.filter((entry) => entry.endpoint === 'markRead').length
+
+  // 第一条按 k：停在原地不循环，但当前条仍被展开并标读（GR 的 jump and expand 无方向差别）
+  h.press('k')
+  await h.settle()
+  assert.equal(h.store.get().selectedId, 'a', '第一条再按 k 必须停在 a，不许绕到最后一条')
+  assert.notEqual(summary('a'), null, '边界上的 k 仍保持当前条展开')
+  assert.notEqual(readAt('a'), undefined, '边界上的 k 仍补标当前条（重复标读是幂等的）')
+
+  // j：下一条被选中、展开、标读；展开是单条的（旧条目自动收起）
+  const marksBeforeJ = marks()
+  h.press('j')
+  await h.settle()
+  assert.equal(h.store.get().selectedId, 'b', 'j 选中下一条')
+  assert.notEqual(summary('b'), null, 'j 展开落点条目')
+  assert.equal(summary('a'), null, '展开是单条的：旧条目自动收起')
+  assert.notEqual(readAt('b'), undefined, 'j 展开即标读')
+  assert.equal(marks(), marksBeforeJ + 1, 'j 必须发一次 markRead')
+
+  // n：选中移动，但展开状态与读态都不许动
+  h.press('n')
+  await h.settle()
+  assert.equal(h.store.get().selectedId, 'c', 'n 选中下一条')
+  assert.notEqual(summary('b'), null, 'n 不改变展开状态（b 仍展开）')
+  assert.equal(summary('c'), null, 'n 不展开新选中项')
+  assert.equal(readAt('c'), undefined, 'n 不标读')
+  assert.equal(marks(), marksBeforeJ + 1, 'n 不得发 markRead')
+
+  // p：只是把选中移回去，展开仍是 b
+  h.press('p')
+  await h.settle()
+  assert.equal(h.store.get().selectedId, 'b', 'p 向上移动选中')
+  assert.notEqual(summary('b'), null, 'p 不改变展开状态')
+
+  // 末尾再按 j：停住、保持当前条展开、不重复标读
+  h.press('j')
+  await h.settle()
+  const marksAtEnd = marks()
+  h.press('j')
+  await h.settle()
+  assert.equal(h.store.get().selectedId, 'c', '最后一条再按 j 必须停在 c，不许循环到 a')
+  assert.notEqual(summary('c'), null, '边界重复按 j 仍保持当前条展开')
+  assert.equal(marks(), marksAtEnd, '边界重复按 j 不重复标读（已读幂等）')
+})
+
+test('R16-05 未读筛选：j 标读后当前行钉住，再按 j 才让位', skip, async () => {
+  const h = await mountReader({ items: [item({ id: 'a' }), item({ id: 'b' }), item({ id: 'c' })] })
+  await h.store.load('overview')
+  await h.settle()
+  h.store.setFilter('unread')
+  await h.settle()
+  const rowIds = () => [...h.win.document.querySelectorAll('[data-rss-row]')].map((row) => row.getAttribute('data-rss-row'))
+  const summary = (id) => h.win.document.querySelector('[data-rss-row="' + id + '"] .dsh-rss-summary')
+
+  h.press('j')
+  await h.settle()
+  assert.equal(h.store.get().selectedId, 'b', 'j 选中下一条')
+  assert.deepEqual(rowIds(), ['a', 'b', 'c'], '刚标读的 b 仍是选中行，必须钉住（否则用户正要读的条目当场消失）')
+  assert.notEqual(summary('b'), null, 'b 已展开')
+
+  h.press('j')
+  await h.settle()
+  assert.equal(h.store.get().selectedId, 'c', '再按 j 选中下一条')
+  assert.deepEqual(rowIds(), ['a', 'c'], 'b 移开选中后立即让位；c 作为新的选中行钉住')
+  assert.notEqual(summary('c'), null, 'c 已展开')
+})
+
+test('R16-05 展开视图（1）下 j 标读、n 只移动：两者只差标不标读', skip, async () => {
+  const h = await mountReader({ items: [item({ id: 'a' }), item({ id: 'b' }), item({ id: 'c' })] })
+  await h.store.load('overview')
+  await h.settle()
+  const readAt = (id) => h.store.get().items.find((entry) => entry.id === id)?.readAt
+  h.press('1')
+  await h.settle()
+  assert.equal(h.store.get().layout, 'expanded', '前置：已切到展开视图')
+  assert.notEqual(h.win.document.querySelector('[data-rss-row="a"] .dsh-rss-summary'), null,
+    '展开视图下所有行本来就展开')
+
+  h.press('j')
+  await h.settle()
+  assert.equal(h.store.get().selectedId, 'b', 'j 移动选中')
+  assert.notEqual(readAt('b'), undefined, '展开视图下 j 仍标读')
+
+  h.press('n')
+  await h.settle()
+  assert.equal(h.store.get().selectedId, 'c', 'n 移动选中')
+  assert.equal(readAt('c'), undefined, '展开视图下 n 仍不标读 —— 两者只差标不标读')
+})
+
 test('C4-b 迁入：未绑定的键不动任何状态（不误触发）', skip, async () => {
   const h = await mountReader({ items: [item({ id: 'a' }), item({ id: 'b' })] })
   await h.store.load('overview')
@@ -2324,22 +2427,22 @@ test('通知的默认 10 秒自动消失窗口被武装（夹具捕获不排程�
   assert.equal(after, before + 1, 'notify 必须武装且只武装一个默认时长的消失窗口')
   assert.equal(h.store.get().notices.length, noticesBefore + 1, '通知必须进队列（不合并、不丢失）')
 })
-test('C4-b 判定：行高量不到（offsetHeight=0）时按列表兜底 48 滚，而不是按 0 滚（量错对象的「有值但不正确」是实测事故）', skip, async () => {
-  // 判据的现场：measureRowHeight 读 [data-rss-row] 的 offsetHeight，判定是
-  // Number.isFinite(height) && height > 0 —— 取反掉「0 行高」后必须落 LIST_ROW_STEP_FALLBACK(48)，
-  // 而不是把 0 当有效步长（按 0 滚 = 键盘扫视静默失效）。真 DOM 层才能把「行高=0」表达出来。
+test('R16-05 列表 n 只移动选中：行高量到 0 也不再按 48px 滚动（旧逐行扫视已退场）', skip, async () => {
+  // 旧判据（measureRowHeight 的 0 行高兜底）属于「n/p 滚动列表」的年代。R16-05 起列表 n/p 只移动
+  // 选中，滚动交给 space / d —— 这里保留原来的「行高=0」现场，改钉新行为：不许再滚，且选中前移。
   const h = await mountReader({ items: [item({ id: 'a' }), item({ id: 'b' }), item({ id: 'c' })] })
   await h.store.load('overview')
   const listBox = h.box('list')
   assert.ok(listBox !== null, '前置：列表滚动容器在 DOM 里')
   h.arm(listBox, { scrollHeight: 3000, clientHeight: 300 })
-  // 把唯一一行的 offsetHeight 打成 0（jsdom 本就无布局，这里显式钉住「量到 0」这个形状）
   const row = listBox.querySelector('[data-rss-row]')
   assert.ok(row !== null, '前置：列表里有一行 [data-rss-row]')
   Object.defineProperty(row, 'offsetHeight', { get: () => 0, configurable: true })
+  assert.equal(h.store.get().selectedId, 'a', '前置：首行选中')
   h.press('n')
   await h.settle()
-  assert.equal(h.scrollTop(listBox), 48, '行高量到 0 必须走兜底 48（offsetHeight 判定取反时这条会按 0 滚而红）')
+  assert.equal(h.store.get().selectedId, 'b', 'n 必须移动选中（列表页 n/p 的 GR 语义）')
+  assert.equal(h.scrollTop(listBox), 0, 'n 不得滚动列表 —— 行高量到 0 的 48px 兜底路径已随旧语义退场')
 })
 
 test('刷新搜索后相同选中项移出视口时，列表跟随其新位置', skip, async () => {
@@ -3117,6 +3220,87 @@ test('行内 Enter / Space 与 o 同义：再按一次收起（GR 规范 o / ent
   rowOf().dispatchEvent(new h.win.KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }))
   await h.settle()
   assert.ok(h.win.document.querySelector('[data-rss-row="x"] .dsh-rss-summary') !== null, 'Space 再展开（与 Enter 同义）')
+})
+
+test('R16-05 点击 = o：展开时标读，折叠不改读态；点另一行收起旧行', skip, async () => {
+  const h = await mountReader({ items: [item({ id: 'a' }), item({ id: 'b' })] })
+  await h.store.load('overview')
+  await h.settle()
+  const main = (id) => h.win.document.querySelector('[data-rss-row="' + id + '"] .dsh-rss-row-main')
+  const summary = (id) => h.win.document.querySelector('[data-rss-row="' + id + '"] .dsh-rss-summary')
+  const readAt = (id) => h.store.get().items.find((entry) => entry.id === id)?.readAt
+  assert.ok(main('a') !== null && main('b') !== null, '前置：两行都渲染出来')
+
+  main('a').click()
+  await h.settle()
+  assert.notEqual(summary('a'), null, '点击展开')
+  assert.notEqual(readAt('a'), undefined, '展开即标读')
+  assert.equal(h.store.get().selectedId, 'a', '点击的行先成为选中行')
+
+  // 把 a 改回未读，再折叠：折叠不得把读态改回去（也不能顺手标读）
+  await h.store.toggleRead()
+  await h.settle()
+  assert.equal(readAt('a'), undefined, '前置：a 已改回未读')
+  main('a').click()
+  await h.settle()
+  assert.equal(summary('a'), null, '再点收起')
+  assert.equal(readAt('a'), undefined, '折叠不改读态')
+  assert.equal(h.store.get().selectedId, 'a', '折叠仍保持它是选中行')
+
+  // 展开单条：点另一行时旧行自动收起，新行展开并标读
+  main('a').click()
+  await h.settle()
+  assert.notEqual(summary('a'), null, '第三次点击重新展开')
+  main('b').click()
+  await h.settle()
+  assert.equal(summary('a'), null, '点另一行时旧的展开行自动收起')
+  assert.notEqual(summary('b'), null, '新行展开')
+  assert.notEqual(readAt('b'), undefined, '新行展开即标读')
+  assert.equal(h.store.get().selectedId, 'b', '新行成为选中行')
+})
+
+test('R16-05 行内 Enter 守卫：只有行自己有焦点才等于 o，行内按钮/链接的 Enter 不触发行激活', skip, async () => {
+  const h = await mountReader({
+    items: [item({ id: 'x', summary: '<p>' + '这是一段足够长的摘要，用来让展开区出现行内按钮与链接。'.repeat(2) + '</p>' })],
+  })
+  await h.store.load('overview')
+  await h.settle()
+  const main = h.win.document.querySelector('[data-rss-row="x"] .dsh-rss-row-main')
+  assert.ok(main !== null, '前置：条目行渲染出来')
+  const summaryOf = () => h.win.document.querySelector('[data-rss-row="x"] .dsh-rss-summary')
+  const readAt = () => h.store.get().items.find((entry) => entry.id === 'x')?.readAt
+
+  main.click()
+  await h.settle()
+  assert.notEqual(summaryOf(), null, '前置：行已展开')
+  const keep = summaryOf().querySelector('button')
+  const anchor = summaryOf().querySelector('a')
+  assert.ok(keep !== null, '前置：展开区有「保持未读」按钮')
+  assert.ok(anchor !== null, '前置：展开区有「打开原站」链接')
+  const readBefore = readAt()
+
+  // 行内按钮获得焦点时按 Enter：keydown 冒泡到行，但 target !== currentTarget，不得触发行激活
+  keep.focus()
+  keep.dispatchEvent(new h.win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  await h.settle()
+  assert.notEqual(summaryOf(), null, '行内「保持未读」的 Enter 不许冒泡成 o（否则会把展开行收起）')
+  assert.equal(readAt(), readBefore, '行内控件的 Enter 也不许改写读态')
+
+  anchor.focus()
+  anchor.dispatchEvent(new h.win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  await h.settle()
+  assert.notEqual(summaryOf(), null, '行内「打开原站」的 Enter 不许冒泡成 o')
+
+  // 不新增全局 Enter：焦点在 body 时按 Enter 不激活任何行（行仍在展开态）
+  h.win.document.body.dispatchEvent(new h.win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  await h.settle()
+  assert.notEqual(summaryOf(), null, 'Enter 不是全局键，body 上的 Enter 不许开关条目')
+
+  // 行自己持有 DOM 焦点时，Enter 仍等价于 o（当前展开 ⇒ 收起）
+  main.focus()
+  main.dispatchEvent(new h.win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  await h.settle()
+  assert.equal(summaryOf(), null, '行自己持有焦点时 Enter = o')
 })
 
 test('P0-1：条目链接是 javascript: 时，列表行与正文页都不渲染可点的原站链接（历史脏数据兜底）', skip, async () => {
