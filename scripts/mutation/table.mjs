@@ -4045,4 +4045,20 @@ export const MUTATIONS = [
     judgeTests: ['文件夹两个动作：名字进入、箭头只折叠；没有 ↗；Enter / Space 各走各的'],
     from: 'onClick: (event) => {\n\t\t\t\t\t\t\t\t\t\t\tevent.stopPropagation();\n\t\t\t\t\t\t\t\t\t\t\tonToggleFolder(row.folder);',
     to: 'onClick: (event) => {\n\t\t\t\t\t\t\t\t\t\t\tevent.stopPropagation();\n\t\t\t\t\t\t\t\t\t\t\tonSelectFolder(row.folder);' },
+
+  // ── R16 06 薄摘要展开区的「读正文」──────────────────────────────────────
+  // 去掉 layout 判据：`1`（展开视图）下每行都铺一个「读正文」，列表变成按钮墙。
+  // 判据是「展开视图下不渲染该按钮」——收窄到 list 的单独展开行是本票最关键的布局决定。
+  { id: 'client-读正文按钮铺满展开视图', file: 'lib/client.js',
+    judges: ['scroll-dom.test.mjs'],
+    judgeTests: ['R16-06 展开视图（1）不逐行渲染「读正文」，V 仍可读正文'],
+    from: 'state.layout === "list" && !summaryHasBody && /* @__PURE__ */',
+    to: '!summaryHasBody && /* @__PURE__ */' },
+  // openArticle 丢掉 itemId 参数：退回「按选中行打开」。n/p 只移动选中不改展开态，
+  // 于是点 A 行展开区的按钮会打开 B 的正文——按钮属于哪一行就不再是判据。
+  { id: 'client-读正文按选中行打开', file: 'lib/client.js',
+    judges: ['scroll-dom.test.mjs'],
+    judgeTests: ['R16-06 「读正文」按行 id 打开：展开行不是选中行时也不许开错条目'],
+    from: 'const targetId = itemId ?? get().selectedId;',
+    to: 'const targetId = get().selectedId;' },
 ]
