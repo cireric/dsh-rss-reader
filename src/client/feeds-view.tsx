@@ -85,7 +85,7 @@ export function FeedsView({
   onImport, onExport, onAdd, onRemove, onDiscover, onClearDiscovery, onProbe, onHideNamespace,
   onCreateFolder, onRenameFolder, onDeleteFolder, onMoveFeed, onMoveOrder,
   onBackfill,
-  tags, onCreateTag, onRenameTag, onDeleteTag, onBack,
+  tags, onCreateTag, onRenameTag, onDeleteTag, onBack, backLabel,
   exploreAvailable, onExplore, onOpenSourcePack,
 }: {
   feeds: FeedView[]
@@ -124,6 +124,8 @@ export function FeedsView({
   onRenameTag: (id: string, name: string) => void
   onDeleteTag: (id: string) => void
   onBack: () => void
+  /** 返回按钮文案（R16 03）：由入口按返回栈栈顶算好，本组件不猜目的地。 */
+  backLabel: string
   /** 探索入口是否可见（R8b 04 / D11）：判据由入口按 settings 快照统一算好。 */
   exploreAvailable: boolean
   /** 打开探索视图（订阅管理页只发意图）。 */
@@ -302,7 +304,7 @@ export function FeedsView({
   return (
     <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '12px 22px 24px', fontSize: 14 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 14 }}>
-        <button type="button" className="dsh-rss-btn dsh-rss-btn--ghost" onClick={onBack}>← 返回列表（Esc）</button>
+        <button type="button" className="dsh-rss-btn dsh-rss-btn--ghost" data-rss-feeds-back="" onClick={onBack}>{backLabel}</button>
         <strong style={{ fontSize: 15 }}>订阅管理</strong>
         <span style={{ opacity: 0.6, fontSize: 12 }}>{feeds.length} 个源 · {folders.length} 个文件夹</span>
       </div>

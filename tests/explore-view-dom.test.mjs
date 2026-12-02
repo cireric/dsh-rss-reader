@@ -875,6 +875,12 @@ test('R8b 04 键盘：探索视图里 j/k 不被接管；Esc 回列表且焦点�
     assert.equal(h.press('F'), true, 'F 在探索视图仍可用（非阅读视图豁免）')
     await h.waitFor(() => h.store.get().view === 'feeds', { label: 'F 进订阅管理' })
     assert.equal(h.store.get().explore, undefined, '离开探索即整份清掉（D14）')
+    // R16 03 / spec §6：探索不进返回栈 —— 从探索进订阅页后按 Esc 必须回列表，
+    // 不许弹回一块已经丢弃内容的探索主栏（验收 #12）。
+    assert.deepEqual(h.store.get().returnStack, [], '探索从不入栈')
+    assert.equal(h.press('Escape'), true, '订阅页 Esc 必须被接管')
+    await h.waitFor(() => h.store.get().view === 'list', { label: 'Esc 回列表（不是探索）' })
+    assert.equal(h.win.document.querySelector('[data-rss-explore-view]'), null, '离开探索后不许再出现探索主栏')
   } finally {
     h.cleanup()
   }
