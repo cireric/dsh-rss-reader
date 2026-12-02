@@ -291,7 +291,9 @@ const FOLDER_COUNT_STYLE = {
 const FOLDER_TOGGLE_STYLE = {
   width: 24, height: 24, flex: '0 0 auto', display: 'grid', placeItems: 'center',
   border: 0, background: 'transparent', padding: 0, borderRadius: 5,
-  cursor: 'pointer', color: 'var(--rss-muted)',
+  // 颜色必须留给样式表：内联 color 的优先级高于 :hover，会让箭头 hover 不变色。
+  // 基色在 index.tsx 的样式表里声明。
+  cursor: 'pointer',
 } as const
 
 /** 子源缩进：外层容器承担虚线导引，叶子行只负责圆点与文字。 */
