@@ -53,6 +53,7 @@ npm run mutation -- --workers 2   # 本机默认；可用内存 < 6 GB 时降到
   - 测试运行的是 `lib/` 产物：改完不 build 等于测旧代码；`npm run build` 不含客户端。
   - 变异门槛会改坏 `lib/`：必须在 `/tmp` 隔离副本里跑，绝不在源目录跑。
   - 长驻监听器不许捕获会变的值；按键路径不许依赖环境全局。
+- 手工创建 worktree 时一律放仓库内 `.worktrees/<branch>`；有原生 worktree 工具时用原生工具。
 
 ## Agent skills
 
