@@ -47,15 +47,15 @@ export interface ListActionHost {
   get: () => StateSlice<
     | 'article' | 'displayWindow' | 'feedRefreshBusy' | 'feedRefreshNextAt' | 'feeds' | 'filter'
     | 'items' | 'loading' | 'loadingMore' | 'markAllRange' | 'navSelection' | 'nextCursor'
-    | 'perFeedUnread' | 'search' | 'selectedId' | 'undo' | 'unread' | 'view'
+    | 'perFeedUnread' | 'returnStack' | 'search' | 'selectedId' | 'undo' | 'unread' | 'view'
   >
   /** 与宿主的唯一通道（账目动作、取数与正文都走它）。 */
   rpc: ReaderStoreDeps['rpc']
   set: (patch: Partial<StateSlice<
     | 'accountWindow' | 'article' | 'displayWindow' | 'explore' | 'feedRefreshBusy' | 'feedRefreshNextAt'
     | 'feeds' | 'filter' | 'folders' | 'items' | 'layout' | 'loadError' | 'loading' | 'loadingMore'
-    | 'markAllRange' | 'navCursor' | 'nextCursor' | 'perFeedUnread' | 'selectedId' | 'showUnread'
-    | 'tags' | 'undo' | 'unread' | 'unreadSplit' | 'view'
+    | 'markAllRange' | 'navCursor' | 'nextCursor' | 'perFeedUnread' | 'returnStack' | 'selectedId'
+    | 'showUnread' | 'tags' | 'undo' | 'unread' | 'unreadSplit' | 'view'
   >>) => void
   /** 切过滤是「关键动作」：要写视图记忆（persistView 的归属仍按票据 05 的裁定留在 store）。 */
   persistView: () => void
@@ -173,16 +173,24 @@ export function createListActions(host: ListActionHost) {
    *
    * **边界**：只接这三个入口。视图恢复、Esc 关闭（`closeArticle`）与搜索提交各有自己的语义，
    * 不要顺手接上来 —— 关闭正文后保留 `article` 是阅读进度落盘要用的。
+   *
+   * **返回栈（R16 03 / ADR-0013）**：点左栏导航 / 切过滤 / 切时间窗 = 进入新作用域，旧的返回栈
+   * 全部作废（新作用域与旧正文无关），所以在同一个入口里一并清空。`feeds` 分支是本次补的：
+   * 它此前不在表里，导致订阅页点左栏没反应，验收 #6 过不了。
    */
   const leaveTransientViews = (): void => {
     const view = get().view
-    if (view === 'article') set({ view: 'list', article: undefined })
+    if (view === 'article') set({ view: 'list', article: undefined, returnStack: [] })
     // 设置页与探索都是「跨域呈现」：左栏导航 / 切过滤 / 切档必须收回列表。
     // 探索没有内容快照要留（整份 explore 随视图丢弃，D14），所以连状态一起清。
-    else if (view === 'settings') set({ view: 'list' })
-    else if (view === 'explore') set({ view: 'list', explore: undefined })
+    else if (view === 'feeds') set({ view: 'list', returnStack: [] })
+    else if (view === 'settings') set({ view: 'list', returnStack: [] })
+    else if (view === 'explore') set({ view: 'list', explore: undefined, returnStack: [] })
     // 精选源同理：切源 / 切过滤时不能停在一个「只属于上一次作用域」的面板上。
-    else if (view === 'sourcePack') set({ view: 'list' })
+    else if (view === 'sourcePack') set({ view: 'list', returnStack: [] })
+    // 已经在列表时也可能留着栈（例如刚弹回列表的上一帧）：清栈是「进入新作用域」的语义，
+    // 与视图是否有变化无关。没有栈就不写，避免制造一次空 set。
+    else if (get().returnStack.length > 0) set({ returnStack: [] })
   }
 
   /**

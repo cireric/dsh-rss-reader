@@ -6709,3 +6709,136 @@ test('FR-02 A13（全量在飞）：state.loading 为真时失败横幅里所有
   assert.deepEqual(buttons().map((button) => button.disabled), [false, false],
     '全量落地后单源刷新按钮必须恢复可点（loading 不许卡在真）')
 })
+
+/* ==================== R16 03：返回栈（视图层） ==================== */
+
+/**
+ * 这一组只钉**视图层**的返回目标与按钮文案（ADR-0013 / spec §4.2）：
+ * 正文 → 订阅 → 设置 → 摘要卡这几层能不能逐级弹回去，而不是一律回列表。
+ * 正文 `scrollTop` 的记忆属于票据 04，不在这里断言。
+ */
+
+/** 打开一篇正文，再进订阅管理页。返回 mountReader 与正文列，供返回栈用例共用。 */
+async function openArticleThenFeeds(h) {
+  await openArticle(h)
+  assert.equal(h.press('F'), true, 'F 在正文页必须可用')
+  await h.waitFor(() => h.store.get().view === 'feeds', { label: '订阅管理页上屏' })
+  await h.settle()
+}
+
+test('R16 03 返回栈（两级）：正文 → 订阅页 → Esc = 回到正文，按钮写「返回正文」', skip, async () => {
+  const h = await mountReader({
+    items: [item({ id: 'a1', feedId: 'a' })],
+    article: { itemId: 'a1', title: 'ART', blocks: [{ kind: 'p', text: '正文段落。' }] },
+  })
+  try {
+    await openArticleThenFeeds(h)
+    const back = h.win.document.querySelector('[data-rss-feeds-back]')
+    assert.ok(back !== null, '订阅管理页必须有返回按钮')
+    assert.equal(back.textContent, '← 返回正文（Esc）', '按钮文案按弹栈目标写，不是固定「返回列表」')
+    assert.deepEqual(h.store.get().returnStack, ['article'], '来源视图（正文）已压栈')
+
+    assert.equal(h.press('Escape'), true, 'Esc 在订阅页必须被接管')
+    await h.waitFor(() => h.store.get().view === 'article', { label: 'Esc 回正文' })
+    await h.settle()
+    assert.ok(h.win.document.querySelector('article.dsh-rss-article-column') !== null, '回到的是原来的正文面')
+    assert.deepEqual(h.store.get().returnStack, [], '弹完栈为空')
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('R16 03 返回栈（三级）：正文 → 订阅 → 设置 → 返回 = 订阅 → 返回 = 正文 → Esc = 列表', skip, async () => {
+  const h = await mountReader({
+    items: [item({ id: 'a1', feedId: 'a' })],
+    article: { itemId: 'a1', title: 'ART', blocks: [{ kind: 'p', text: '正文段落。' }] },
+  })
+  try {
+    await openArticleThenFeeds(h)
+    h.win.document.querySelector('[data-rss-settings-open]').click()
+    await h.waitFor(() => h.store.get().view === 'settings', { label: '设置页上屏' })
+    await h.settle()
+    assert.deepEqual(h.store.get().returnStack, ['article', 'feeds'], '设置页的来源是订阅页，不是列表')
+    assert.equal(h.win.document.querySelector('[data-rss-settings-back]').textContent,
+      '← 返回订阅（Esc）', '设置页按钮指向栈顶的订阅页')
+
+    assert.equal(h.press('Escape'), true)
+    await h.waitFor(() => h.store.get().view === 'feeds', { label: '第一层返回 → 订阅页' })
+    await h.settle()
+    assert.equal(h.win.document.querySelector('[data-rss-feeds-back]').textContent,
+      '← 返回正文（Esc）', '回到订阅页后按钮改为指向正文')
+
+    assert.equal(h.press('Escape'), true)
+    await h.waitFor(() => h.store.get().view === 'article', { label: '第二层返回 → 正文' })
+    await h.settle()
+
+    assert.equal(h.press('Escape'), true)
+    await h.waitFor(() => h.store.get().view === 'list', { label: '正文 Esc → 列表' })
+    assert.deepEqual(h.store.get().returnStack, [], '全部弹空')
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('R16 03 返回栈（复位）：订阅页点左栏导航 = 回列表且清栈，再按 Esc 不回正文', skip, async () => {
+  const h = await mountReader({
+    items: [item({ id: 'a1', feedId: 'a' })],
+    feeds: [{ id: 'a', title: '源 A' }],
+    article: { itemId: 'a1', title: 'ART', blocks: [{ kind: 'p', text: '正文段落。' }] },
+  })
+  try {
+    await openArticleThenFeeds(h)
+    const row = h.win.document.querySelector('[data-rss-nav-row="feed:a"]')
+    assert.ok(row !== null, '前置：左栏有源行')
+    row.click()
+    await h.waitFor(() => h.store.get().view === 'list', { label: '点左栏回到列表' })
+    await h.settle()
+    assert.deepEqual(h.store.get().returnStack, [], '进入新作用域即清栈（旧正文位置不再有意义）')
+    assert.equal(h.press('Escape'), false, '列表页本来就不拦 Esc（没有返回目标时不抢浏览器的键）')
+    assert.equal(h.store.get().view, 'list', '栈已清：Esc 不许再弹回正文')
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('R16 03 返回栈（精选源）：正文 → 订阅 → 精选源 → Esc = 订阅 → Esc = 正文；精选源 → 设置 → 返回 = 精选源', skip, async () => {
+  const h = await mountReader({
+    items: [item({ id: 'a1', feedId: 'a' })],
+    article: { itemId: 'a1', title: 'ART', blocks: [{ kind: 'p', text: '正文段落。' }] },
+  })
+  try {
+    await openArticleThenFeeds(h)
+    h.win.document.querySelector('[data-rss-source-pack-open]').click()
+    await h.waitFor(() => h.store.get().view === 'sourcePack', { label: '精选源上屏' })
+    await h.settle()
+    assert.deepEqual(h.store.get().returnStack, ['article', 'feeds'])
+    assert.equal(h.win.document.querySelector('[data-rss-pack-back]').textContent,
+      '← 返回订阅（Esc）', '精选源按钮指向栈顶的订阅页')
+
+    assert.equal(h.press('Escape'), true)
+    await h.waitFor(() => h.store.get().view === 'feeds', { label: '精选源 Esc → 订阅' })
+    await h.settle()
+    assert.equal(h.win.document.querySelector('[data-rss-feeds-back]').textContent, '← 返回正文（Esc）')
+
+    assert.equal(h.press('Escape'), true)
+    await h.waitFor(() => h.store.get().view === 'article', { label: '订阅 Esc → 正文' })
+    await h.settle()
+
+    // 另一条链：精选源 → 设置 → 返回 = 精选源（文案「返回精选源」）
+    h.press('F')
+    await h.waitFor(() => h.store.get().view === 'feeds', { label: '回订阅页' })
+    await h.settle()
+    h.win.document.querySelector('[data-rss-source-pack-open]').click()
+    await h.waitFor(() => h.store.get().view === 'sourcePack', { label: '再进精选源' })
+    await h.settle()
+    h.win.document.querySelector('[data-rss-settings-open]').click()
+    await h.waitFor(() => h.store.get().view === 'settings', { label: '精选源 → 设置' })
+    await h.settle()
+    assert.equal(h.win.document.querySelector('[data-rss-settings-back]').textContent,
+      '← 返回精选源（Esc）', '设置页按钮指向栈顶的精选源')
+    assert.equal(h.press('Escape'), true)
+    await h.waitFor(() => h.store.get().view === 'sourcePack', { label: '返回精选源' })
+  } finally {
+    h.cleanup()
+  }
+})

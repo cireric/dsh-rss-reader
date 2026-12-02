@@ -72,6 +72,8 @@ export interface SettingsViewProps {
   /** 警示条是否已被本次会话关掉（D17：可关闭，不阻断）。 */
   warningDismissed: boolean
   onClose: () => void
+  /** 返回按钮文案（R16 03）：由入口按返回栈栈顶算好（可能是正文 / 订阅 / 精选源）。 */
+  backLabel: string
   onDismissWarning: () => void
   /** 正文排版偏好：与正文页 Aa 面板共用同一份 state（05 票）。 */
   reading: ReadingPreferences
@@ -590,7 +592,7 @@ function TranslateSettingSection(props: {
 
 export function SettingsView(props: SettingsViewProps): ReactNode {
   const {
-    settings, error, warningDismissed, onClose, onDismissWarning,
+    settings, error, warningDismissed, onClose, backLabel, onDismissWarning,
     rsshub, rsshubError,
     reading, onReading, showUnread, onShowUnread,
     noticeDurationMs, onNoticeDuration,
@@ -687,7 +689,7 @@ export function SettingsView(props: SettingsViewProps): ReactNode {
     <div ref={box} tabIndex={0} className="dsh-rss-settings-page" data-rss-settings-page="">
       <div className="dsh-rss-settings-head">
         <button type="button" className="dsh-rss-btn" data-rss-settings-back="" onClick={onClose}>
-          ← 返回列表（Esc）
+          {backLabel}
         </button>
         <h2 className="dsh-rss-settings-title">设置</h2>
       </div>
