@@ -120,6 +120,8 @@ const STYLE = `
   --rss-bg: var(--dsw-alias-bg-base, Canvas);
   --rss-fg: var(--dsw-alias-label-primary, CanvasText);
   --rss-muted: var(--dsw-alias-label-secondary, color-mix(in srgb, var(--rss-fg) 68%, var(--rss-bg)));
+  /* R16 02 的计数与叶子点比 --rss-muted 更弱一档；宿主没有三级别时按 52% 混出同义的「faint」。 */
+  --rss-faint: var(--dsw-alias-label-tertiary, color-mix(in srgb, var(--rss-fg) 52%, var(--rss-bg)));
   --rss-accent: var(--dsw-alias-state-business-primary, LinkText);
   --rss-line: var(--dsw-alias-border-l2, color-mix(in srgb, var(--rss-fg) 12%, transparent));
   --rss-hover: var(--dsw-alias-interactive-bg-hover, color-mix(in srgb, var(--rss-fg) 6%, var(--rss-bg)));
@@ -347,6 +349,11 @@ const STYLE = `
 .dsh-rss-row[data-rss-selected], [data-rss-nav-selected] { background:var(--rss-selected); }
 [data-rss-nav-selected] { font-weight:600; }
 [data-rss-nav-cursor] { box-shadow:inset 3px 0 0 var(--rss-accent); }
+/* R16 02 C 树形：整行 hover 由外层容器负责（名字按钮的 background 是内联 transparent，
+   否则 [data-rss-nav-row]:hover 只点亮按钮那一截，看起来像半行被选中）。 */
+.dsh-rss-folder-row:hover { background:var(--rss-hover); }
+.dsh-rss-folder-row:hover .dsh-rss-folder-toggle { color:var(--rss-fg); }
+.dsh-rss-folder-toggle:hover { background:color-mix(in srgb, currentColor 10%, transparent); color:var(--rss-fg); }
 .dsh-rss-row-main { display:flex; gap:10px; align-items:baseline; cursor:pointer;
   padding:10px clamp(12px, 2vw, 28px); }
 .dsh-rss-dot { width:6px; height:6px; border-radius:50%; flex:none; background:transparent; }

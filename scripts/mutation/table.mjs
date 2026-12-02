@@ -2036,11 +2036,12 @@ export const MUTATIONS = [
     to: 'for (const name of []) if (!folders.has(name)) folders.set(name, []);' },
   { id: 'folder-进入按钮变成折叠', file: 'lib/client.js',
     judges: ['scroll-dom.test.mjs'],
-    judgeTests: ['文件夹浏览：空目录可见，进入后只显示成员条目，空目录有明确空状态', '当前浏览文件夹：改名迁移范围，删除回到跨源列表'],
-    // 第一个 onSelectFolder 是「进入文件夹」按钮的点击处理器；改成折叠后点击文件夹名不会切范围。
-    // 2026-11-17 重锚：onSelectFolder(row.folder) 在 onClick 与 onKeyDown 各一处；
-    // 带上 onClick 前缀后唯一，保留「只坏鼠标路径」的原意。
-    from: "onClick: (event) => {\n\t\t\t\t\t\t\t\t\t\tevent.stopPropagation();\n\t\t\t\t\t\t\t\t\t\tonSelectFolder(row.folder);", to: "onClick: (event) => {\n\t\t\t\t\t\t\t\t\t\tevent.stopPropagation();\n\t\t\t\t\t\t\t\t\t\tonToggleFolder(row.folder);" },
+    judgeTests: ['文件夹浏览：空目录可见，进入后只显示成员条目，空目录有明确空状态', '当前浏览文件夹：改名迁移范围，删除回到跨源列表', '文件夹两个动作：名字进入、箭头只折叠；没有 ↗；Enter / Space 各走各的'],
+    // 名字按钮的点击处理器是「进入文件夹」的唯一鼠标入口；改成折叠后点名字不切范围。
+    // 2026-12-02（R16 02）重锚：C 树形删掉 ↗ 按钮后，进入入口从旁边的独立按钮移到名字按钮本身，
+    // 锚点从带 stopPropagation 的 onClick 块换成名字按钮的一行处理器（onKeyDown 里还有一处 onSelectFolder，
+    // 带上 onClick 前缀后仍唯一，保留「只坏鼠标路径」的原意）。
+    from: 'onClick: () => onSelectFolder(row.folder),', to: 'onClick: () => onToggleFolder(row.folder),' },
   { id: 'folder-改名不迁移选中', file: 'lib/client.js',
     judges: ['scroll-dom.test.mjs'],
     judgeTests: ['当前浏览文件夹：改名迁移范围，删除回到跨源列表'],
@@ -4004,4 +4005,22 @@ export const MUTATIONS = [
     judgeTests: ['R16 04 正文滚动记忆：带进度的文章返回时内存位置优先，不被旧比例覆盖'],
     from: '\t\t\t\t\tbox.scrollTop = memory.top;\n\t\t\t\t\texpectedTopRef.current = memory.top;\n\t\t\t\t\trestoreRatioRef.current = memory.ratio;\n\t\t\t\t\treturn;',
     to: '\t\t\t\t\tbox.scrollTop = memory.top;\n\t\t\t\t\texpectedTopRef.current = memory.top;\n\t\t\t\t\trestoreRatioRef.current = memory.ratio;' },
+  // ── R16 02 左栏订阅源树（C）────────────────────────────────────────────
+  // 分区线改成无条件渲染：无标签时源区末尾会多出一条悬空的 1px 线，读者会以为下面还有内容。
+  // 「没有标签时源区与标签区之间不渲染分割线」当场翻红；有标签用例仍绿，所以必须两条都看。
+  { id: 'nav-分区线无条件渲染', file: 'lib/client.js',
+    judges: ['scroll-dom.test.mjs'],
+    judgeTests: [
+      '没有标签时源区与标签区之间不渲染分割线',
+      '订阅源与标签之间的分割线：有标签才渲染，且位置在最后一个源行之后',
+    ],
+    from: 'tagRows.length > 0 && /* @__PURE__ */',
+    to: '/* @__PURE__ */' },
+  // 箭头按钮改成「进入文件夹」：点箭头会切右栏作用域，而 C 要求它只改折叠态。
+  // 「文件夹两个动作」用例里「点箭头不改作用域」当场翻红；与上一条合计覆盖名字/箭头两个入口。
+  { id: 'nav-文件夹箭头改为进入', file: 'lib/client.js',
+    judges: ['scroll-dom.test.mjs'],
+    judgeTests: ['文件夹两个动作：名字进入、箭头只折叠；没有 ↗；Enter / Space 各走各的'],
+    from: 'onClick: (event) => {\n\t\t\t\t\t\t\t\t\t\t\tevent.stopPropagation();\n\t\t\t\t\t\t\t\t\t\t\tonToggleFolder(row.folder);',
+    to: 'onClick: (event) => {\n\t\t\t\t\t\t\t\t\t\t\tevent.stopPropagation();\n\t\t\t\t\t\t\t\t\t\t\tonSelectFolder(row.folder);' },
 ]
