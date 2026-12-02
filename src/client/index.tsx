@@ -352,6 +352,8 @@ const STYLE = `
 /* R16 02 C 树形：整行 hover 由外层容器负责（名字按钮的 background 是内联 transparent，
    否则 [data-rss-nav-row]:hover 只点亮按钮那一截，看起来像半行被选中）。 */
 .dsh-rss-folder-row:hover { background:var(--rss-hover); }
+/* 箭头基色放样式表而不是内联：内联 color 的优先级高于 :hover，会让箭头 hover 不变色。 */
+.dsh-rss-folder-toggle { color:var(--rss-muted); }
 .dsh-rss-folder-row:hover .dsh-rss-folder-toggle { color:var(--rss-fg); }
 .dsh-rss-folder-toggle:hover { background:color-mix(in srgb, currentColor 10%, transparent); color:var(--rss-fg); }
 .dsh-rss-row-main { display:flex; gap:10px; align-items:baseline; cursor:pointer;

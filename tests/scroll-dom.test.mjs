@@ -2560,7 +2560,12 @@ test('订阅源树（C）：文件夹图标 / 名称 13px·600 / 24×24 箭头 /
   assert.ok(chevron !== null, '箭头必须有独立的 data-rss-folder-toggle')
   assert.equal(chevron.style.width, '24px', '箭头点击区 24×24')
   assert.equal(chevron.style.height, '24px', '箭头点击区 24×24')
-  assert.equal(chevron.style.color, 'var(--rss-muted)', '箭头默认 --rss-muted（hover 转 --rss-fg 由样式表负责）')
+  assert.equal(chevron.style.color, '', '箭头颜色不许写内联：内联 color 会压过 :hover，箭头 hover 不变色')
+  // jsdom 不解 var()（getComputedStyle 拿不到变量替换后的颜色），所以断样式表的声明文本：
+  // 基色必须在样式表里，hover 规则也必须在 —— 两处缺一，箭头 hover 就不会转 --rss-fg。
+  const folderCss = [...doc.querySelectorAll('style')].map((el) => el.textContent ?? '').join('\n')
+  assert.match(folderCss, /\.dsh-rss-folder-toggle\s*\{\s*color\s*:\s*var\(--rss-muted\)/, '箭头基色 --rss-muted 必须来自样式表')
+  assert.match(folderCss, /\.dsh-rss-folder-toggle:hover\s*\{[^}]*color\s*:\s*var\(--rss-fg\)/, '箭头 hover 规则必须仍在样式表里')
   const count = folderRow.querySelector('[data-rss-folder-count]')
   assert.ok(count !== null, '文件夹行必须有未读计数')
   assert.equal(count.style.fontSize, '12px', '计数 12px')

@@ -137,7 +137,7 @@ export const MUTATIONS = [
   // 文件夹计数必须保留同组前面各源的未读数。
   { id: 'folder-未读汇总覆盖同组', file: 'lib/client.js',
     judges: ['scroll-dom.test.mjs'],
-    judgeTests: ['C4-b 判定：行高量不到（offsetHeight=0）时按列表兜底 48 滚，而不是按 0 滚（量错对象的「有值但不正确」是实测事故）', '文件夹展开与折叠同步键盘行序，汇总未读且保留订阅选择'],
+    judgeTests: ['R16-05 列表 n 只移动选中：行高量到 0 也不再按 48px 滚动（旧逐行扫视已退场）', '文件夹展开与折叠同步键盘行序，汇总未读且保留订阅选择'],
     from: '(unreadByFolder.get(feed.folder) ?? 0) + (perFeedUnread[feed.id] ?? 0)', to: '(perFeedUnread[feed.id] ?? 0)' },
   // 搜索刷新可能移动同一条目，跟随滚动必须响应新结果。
   { id: 'search-刷新后跟随同一选中项', file: 'lib/client.js',
@@ -806,7 +806,7 @@ export const MUTATIONS = [
   // 判据由 tests/scroll-dom.test.mjs 的「滚动不误命中左栏」看着（纯函数层看不见这层错位）。
   { id: 'client-左栏也被标成滚动容器', file: 'lib/client.js',
     judges: ['scroll-dom.test.mjs'],
-    judgeTests: ['滚动不误命中左栏：n/p 与空格只滚右栏', 'C4-b 判定：行高量不到（offsetHeight=0）时按列表兜底 48 滚，而不是按 0 滚（量错对象的「有值但不正确」是实测事故）', '刷新搜索后相同选中项移出视口时，列表跟随其新位置', '文件夹浏览：空目录可见，进入后只显示成员条目，空目录有明确空状态'],
+    judgeTests: ['列表 n/p 只移动选中不滚动（R16-05）；空格仍只滚右栏', 'R16-05 列表 n 只移动选中：行高量到 0 也不再按 48px 滚动（旧逐行扫视已退场）', '刷新搜索后相同选中项移出视口时，列表跟随其新位置', '文件夹浏览：空目录可见，进入后只显示成员条目，空目录有明确空状态'],
     // from 照**编译产物**的真实形状写：lib/client.js:634 的 `"data-rss-nav": "",` 是全产物唯一一处
     // （左栏容器只此一个，见 docs/pitfalls.md 一、1.4）。
     from: '"data-rss-nav": "",',
@@ -4017,6 +4017,20 @@ export const MUTATIONS = [
     ],
     from: '\t\t\t\tif (state.view === "explore") set({\n\t\t\t\t\tview: target,\n\t\t\t\t\treturnStack: state.returnStack\n\t\t\t\t});\n\t\t\t\telse set({\n\t\t\t\t\tview: target,\n\t\t\t\t\treturnStack: pushReturn(state.returnStack, state.view)\n\t\t\t\t});',
     to: '\t\t\t\tset({\n\t\t\t\t\tview: target,\n\t\t\t\t\treturnStack: pushReturn(state.returnStack, state.view)\n\t\t\t\t});' },
+  // 空栈兜底目标改成别的视图：返回栈空了以后 Esc / 返回按钮会落到一个没有来源的页面，
+  // 「列表 → 订阅 → 返回 → 返回」的终点就不再是列表。纯函数用例直接断言 popReturn([]) 的形状。
+  { id: 'return-stack-空栈兜底不回列表', file: 'lib/client.js',
+    judges: ['return-stack.test.mjs'],
+    judgeTests: ['return-stack：空栈兜底回列表，且不把 list 压回栈里'],
+    from: 'if (view === void 0) return {\n\t\t\t\tview: "list",\n\t\t\t\tstack: []\n\t\t\t};',
+    to: 'if (view === void 0) return {\n\t\t\t\tview: "settings",\n\t\t\t\tstack: []\n\t\t\t};' },
+  // 去掉「已在该视图时再按同一入口 = 弹栈」：入口按钮退化成「重复压同一个视图」，
+  // 列表 → 订阅 → 再按订阅会停在订阅页、栈里多一层 list，返回次数与读者的操作对不上。
+  { id: 'return-stack-同视图再按不弹栈', file: 'lib/client.js',
+    judges: ['return-stack.test.mjs'],
+    judgeTests: ['return-stack 接线：列表 → 订阅 → 再按入口 = 回列表'],
+    from: '\t\t\t\tif (state.view === target) {\n\t\t\t\t\tgoBack();\n\t\t\t\t\treturn false;\n\t\t\t\t}',
+    to: '\t\t\t\tif (false) {' },
 
   // ── R16 04：正文滚动记忆（spec §4.2）────────────────────────────────────────
   // 内存位置命中（itemId + contentVersion 相同）时必须**跳过**旧的阅读进度分支：去掉这个
