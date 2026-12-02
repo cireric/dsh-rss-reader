@@ -30,6 +30,8 @@ export interface SourcePackViewProps {
   readonly onImport: () => void
   readonly onRestoreSeed: () => void
   readonly onBack: () => void
+  /** 返回按钮文案（R16 03）：由入口按返回栈栈顶算好，本组件不猜目的地。 */
+  readonly backLabel: string
 }
 
 /** 分类筛选项：全部分类 + 每个分类的条数（按清单里第一次出现的顺序）。 */
@@ -189,7 +191,7 @@ function ImportReportBlock(props: { readonly report: NonNullable<SourcePackState
 }
 
 export function SourcePackView(props: SourcePackViewProps): ReactNode {
-  const { state, onQuery, onCategory, onOpenForm, onCloseForm, onDraft, onProbe, onSave, onRemove, onEdit, onEditDraft, onEditSave, onEditCancel, onToggleSelect, onImport, onRestoreSeed, onBack } = props
+  const { state, onQuery, onCategory, onOpenForm, onCloseForm, onDraft, onProbe, onSave, onRemove, onEdit, onEditDraft, onEditSave, onEditCancel, onToggleSelect, onImport, onRestoreSeed, onBack, backLabel } = props
   const categories = categoriesOf(state.entries)
   const visible = visibleEntriesOf(state)
   const hasFilters = state.q.trim() !== '' || state.category !== undefined
@@ -208,7 +210,7 @@ export function SourcePackView(props: SourcePackViewProps): ReactNode {
         <button type="button" className="dsh-rss-btn" data-rss-pack-restore=""
           disabled={state.saving} onClick={onRestoreSeed}>恢复内置快照</button>
         <button type="button" className="dsh-rss-btn dsh-rss-btn--ghost" data-rss-pack-back=""
-          onClick={onBack}>返回列表</button>
+          onClick={onBack}>{backLabel}</button>
       </div>
 
       {state.warning !== undefined && (

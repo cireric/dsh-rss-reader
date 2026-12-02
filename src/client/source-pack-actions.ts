@@ -93,6 +93,13 @@ export interface SourcePackActionHost {
   notify: (level: NoticeLevel, message: string) => void
   /** 导入后重取当前列表（与 opml-actions.importOpml 同一条路径：宿主已写入订阅）。 */
   reload: () => Promise<void>
+  /**
+   * 进入管理页的统一入口（R16 03 / ADR-0013）：压栈 + 已在该视图 = 弹栈。
+   * 返回值 false 表示这一下其实是弹栈，调用方不要再重新取清单。
+   */
+  enterManagementView: (view: 'sourcePack') => boolean
+  /** 所有返回入口共用的弹栈（空栈兜底回列表）。 */
+  goBack: () => void
 }
 
 /** 打开视图时的空状态：种子元信息先留空（宿主回包立刻填），清单在飞。 */
@@ -135,7 +142,7 @@ function withSnapshot(state: SourcePackState, snapshot: SourcePackSnapshot): Sou
 }
 
 export function createSourcePackActions(host: SourcePackActionHost) {
-  const { get, set, rpc, now, reload, notify } = host
+  const { get, set, rpc, now, reload, notify, enterManagementView, goBack } = host
 
   const load = async (): Promise<void> => {
     const current = get().sourcePack
@@ -162,13 +169,17 @@ export function createSourcePackActions(host: SourcePackActionHost) {
     }
   }
 
-  /** 打开 / 关闭「精选源」视图（入口是订阅管理页工具栏的按钮；在同一面板内再点一次即回列表）。 */
+  /**
+   * 打开 / 关闭「精选源」视图（入口是订阅管理页工具栏的按钮；在同一面板内再点一次 = 弹栈）。
+   *
+   * R16 03：视图切换不再自己写 `view` —— 进入时压栈、页内再按入口时弹栈，两者都由 store 根上的
+   * `enterManagementView` 收口，否则「从正文 → 订阅 → 精选源」返回时会丢掉订阅那一层。
+   */
   const openSourcePack = (): void => {
-    if (get().view === 'sourcePack') { set({ view: 'list' }); return }
+    if (!enterManagementView('sourcePack')) return
     // 保留上一次的清单，打开时后台刷新：79+ 条不算大，但「每次打开都先闪一屏空清单」是可感知的。
     const existing = get().sourcePack
     set({
-      view: 'sourcePack',
       sourcePack: existing === undefined
         ? emptySourcePack()
         : {
@@ -182,7 +193,8 @@ export function createSourcePackActions(host: SourcePackActionHost) {
     void load()
   }
 
-  const closeSourcePack = (): void => { set({ view: 'list' }) }
+  /** 关闭精选源 = 弹返回栈（空栈兜底回列表）。 */
+  const closeSourcePack = (): void => { goBack() }
 
   const setSourcePackQuery = (q: string): void => {
     const state = get().sourcePack

@@ -744,8 +744,10 @@ export const MUTATIONS = [
     // 2026-11-22 R11 01：入口改名 leaveTransientViews 并多收一类 settings，锚点按产物重锚；
     // 本条只抹掉「正文退出」，settings / explore / sourcePack 分支留着 —— 否则多条判定会被同一条变异一起带走。
     // 2026-11-27 R15 08：新增 sourcePack 分支后按产物重锚（仍只抹 article 那一支）。
-    from: '\t\t\tconst leaveTransientViews = () => {\n\t\t\t\tconst view = get().view;\n\t\t\t\tif (view === "article") set({\n\t\t\t\t\tview: "list",\n\t\t\t\t\tarticle: void 0\n\t\t\t\t});\n\t\t\t\telse if (view === "settings") set({ view: "list" });\n\t\t\t\telse if (view === "explore") set({\n\t\t\t\t\tview: "list",\n\t\t\t\t\texplore: void 0\n\t\t\t\t});\n\t\t\t\telse if (view === "sourcePack") set({ view: "list" });\n\t\t\t};',
-    to: '\t\t\tconst leaveTransientViews = () => {\n\t\t\t\tconst view = get().view;\n\t\t\t\tif (view === "article") {\n\t\t\t\t} else if (view === "settings") set({ view: "list" });\n\t\t\t\telse if (view === "explore") set({\n\t\t\t\t\tview: "list",\n\t\t\t\t\texplore: void 0\n\t\t\t\t});\n\t\t\t\telse if (view === "sourcePack") set({ view: "list" });\n\t\t\t};' },
+    // 2026-12-02 R16 03：leaveTransientViews 增补 feeds 分支并清返回栈，按产物再重锚；
+    // 仍只抹 article 那一支 —— 不能让一条变异顺带带走 settings / feeds / explore 的判据。
+    from: '\t\t\t\tif (view === "article") set({\n\t\t\t\t\tview: "list",\n\t\t\t\t\tarticle: void 0,\n\t\t\t\t\treturnStack: []\n\t\t\t\t});',
+    to: '\t\t\t\tif (view === "article") {\n\t\t\t\t}' },
   // 每源未读数的**键域**（2026-10-10）。左栏角标按 feeds 表逐行渲染，键域必须严格 = feeds 表：
   // 删掉「以 feeds 表铺 0」后，0 未读的源会丢键，那一行变成「角标空白」而不是「角标 0」——
   // 界面上无从分辨，是最贵的那类沉默失败。非等价变异：丢键后取值变 undefined，两条测试会红。
@@ -2970,7 +2972,8 @@ export const MUTATIONS = [
   { id: 'settings-左栏导航不退出', file: 'lib/client.js',
     judges: ['settings-page-dom.test.mjs'],
     judgeTests: ['R11 01 左栏与过滤：设置页下点导航项或切过滤立即回列表且导航生效'],
-    from: '\t\t\t\telse if (view === "settings") set({ view: "list" });',
+    // R16 03：设置分支也清返回栈，锚点随产物重锚（仍只抹 settings 那一支）。
+    from: '\t\t\t\telse if (view === "settings") set({\n\t\t\t\t\tview: "list",\n\t\t\t\t\treturnStack: []\n\t\t\t\t});',
     to: '\t\t\t\telse if (view === "settings") { /* 变异：不退出设置页 */ }' },
 
   // ── R11 02：第一个参数可写（2026-11-22）──────────────────────────────────
@@ -3965,4 +3968,23 @@ export const MUTATIONS = [
     judgeTests: ['updateConfigFile：连续两次改不同键，两个都活（没有整份覆盖）'],
     from: 'const current = readConfigFile(path);\n    return writeConfigFile(path, change(current));',
     to: 'const current = { version: 1, feeds: {} };\n    return writeConfigFile(path, change(current));' },
+
+  // ── R16 03：有界返回栈（ADR-0013）──────────────────────────────────────────
+  // 上限 5 层是「有界」的全部含义：去掉截断后 article → feeds → settings → … 能无限长，
+  // 而返回次数与读者按过的入口对不上。纯函数用例直接钉 6 次压栈后的形状。
+  { id: 'return-stack-上限不截断', file: 'lib/client.js',
+    judges: ['return-stack.test.mjs'],
+    judgeTests: ['return-stack：最多 5 层，超出丢最早的一层'],
+    from: 'return next.length > 5 ? next.slice(next.length - 5) : next;',
+    to: 'return next;' },
+  // 探索永不入栈（D14）：把 explore 分支改回无条件 push，从探索进订阅页再按 Esc 会弹回
+  // 一块已经丢弃内容的探索主栏（验收 #12 的空白主屏）。store 用例与探索 DOM 用例同时守。
+  { id: 'return-stack-探索入栈', file: 'lib/client.js',
+    judges: ['return-stack.test.mjs', 'explore-view-dom.test.mjs'],
+    judgeTests: [
+      'return-stack 接线：探索进出都清栈，且探索永不入栈',
+      'R8b 04 键盘：探索视图里 j/k 不被接管；Esc 回列表且焦点有归处',
+    ],
+    from: '\t\t\t\tif (state.view === "explore") set({\n\t\t\t\t\tview: target,\n\t\t\t\t\treturnStack: state.returnStack\n\t\t\t\t});\n\t\t\t\telse set({\n\t\t\t\t\tview: target,\n\t\t\t\t\treturnStack: pushReturn(state.returnStack, state.view)\n\t\t\t\t});',
+    to: '\t\t\t\tset({\n\t\t\t\t\tview: target,\n\t\t\t\t\treturnStack: pushReturn(state.returnStack, state.view)\n\t\t\t\t});' },
 ]

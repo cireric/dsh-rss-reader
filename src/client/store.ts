@@ -75,6 +75,7 @@ import { createSettingsActions, type TranslateRouteSettingsPatch } from './setti
 import { createExploreActions } from './explore-actions.js'
 import { createSourcePackActions, type SourcePackState } from './source-pack-actions.js'
 import { createTagActions } from './tag-actions.js'
+import { popReturn, pushReturn, type ReturnView } from './return-stack.js'
 import { createTranslateActions } from './translate-actions.js'
 import {
   navRowsOf, navCursorKey, nextExpandedOf, memorableSelectionOf, VIRTUAL_VIEWS,
@@ -191,6 +192,14 @@ export interface ReaderState {
   undo: { ids: string[] } | undefined
   /** 当前视图：列表 / 正文 / 订阅管理 / 设置 / 探索 / 精选源（后四者同样在主栏内切换） */
   view: 'list' | 'article' | 'feeds' | 'settings' | 'explore' | 'sourcePack'
+  /**
+   * 有界返回栈（R16 03 / ADR-0013）：进入订阅 / 设置 / 精选源时把**来源视图**压进来，
+   * 返回时弹栈。探索永不入栈（D14）—— 离开即丢弃，作为目标只剩一块空白主栏。
+   *
+   * 为什么不只记一层 prevView：`article → feeds → settings` 会少回一页，而实现省不了几行。
+   * 边界（最多 5 层）与空栈兜底是纯函数 `return-stack.ts` 的唯一实现，这里只存数据。
+   */
+  returnStack: readonly ReturnView[]
   /**
    * 条目流的**视图密度**（GR 的两视图）：expanded 含条目描述/正文摘录，list 只有标题行。
    * 注意与上面的 view 是两条正交的轴：view 决定「看哪个面板」，layout 决定「条目流怎么排」。
@@ -479,7 +488,9 @@ const browserDeps: ReaderStoreDeps = {
  *
  * `view` / `article` 是跨域呈现状态：列表的 openArticle / retryArticle / closeArticle 与 setFilter、
  * 搜索的 submitSearch、导航的 selectNav（经列表域入口）、toggleFeeds 与设置域的 open/closeSettings
- * 都会写 —— 它不属于任何一块的私有 state。
+ * 都会写 —— 它不属于任何一块的私有 state。`returnStack` 与 `view` 同一条：进入管理页的
+ * `enterManagementView` 在根上统一写两者，各域只调入口、不各自拼 set({ view })。
+
  *
  * `loadError`（FR-03 03）同样是列表 / 搜索共用的呈现状态：列表首屏、续页与搜索各写各的失败。
  * **任何一次成功的 overview 落地都会清空它**——包括动作成功后顺手重取的那一次：那时页面内容
@@ -499,7 +510,7 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
   let state: ReaderState = {
     items: [], feeds: [], folders: [], tags: [], unread: 0, unreadSplit: undefined, filter: 'all',
     selectedId: undefined, loading: true, loadError: undefined, undo: undefined,
-    view: 'list', layout: 'list', markAllRange: 'all', displayWindow: 'all', accountWindow: 'all', showUnread: DEFAULT_VIEW_PREFERENCES.showUnread, onlyRunnable: DEFAULT_VIEW_PREFERENCES.onlyRunnable, settings: undefined, settingsError: undefined, rsshubSettings: undefined, rsshubSettingsError: undefined, settingsWarningDismissed: false, explore: undefined, sourcePack: undefined, article: undefined, translations: new Map(), translationMode: 'original', translationInfo: undefined, translateConfirm: undefined, translateTarget: DEFAULT_TARGET_LANGUAGE, translatePending: undefined,
+    view: 'list', returnStack: [], layout: 'list', markAllRange: 'all', displayWindow: 'all', accountWindow: 'all', showUnread: DEFAULT_VIEW_PREFERENCES.showUnread, onlyRunnable: DEFAULT_VIEW_PREFERENCES.onlyRunnable, settings: undefined, settingsError: undefined, rsshubSettings: undefined, rsshubSettingsError: undefined, settingsWarningDismissed: false, explore: undefined, sourcePack: undefined, article: undefined, translations: new Map(), translationMode: 'original', translationInfo: undefined, translateConfirm: undefined, translateTarget: DEFAULT_TARGET_LANGUAGE, translatePending: undefined,
     notices: [], noticeDurationMs: DEFAULT_VIEW_PREFERENCES.noticeDurationMs, feedRefreshBusy: {}, feedRefreshNextAt: {},
     importReport: undefined, discovery: undefined, feedsBusy: false,
     navSelection: { kind: 'virtual' }, perFeedUnread: {}, navVisible: true,
@@ -525,6 +536,37 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
   }
 
   const get = (): ReaderState => state
+
+  /** 管理页的三种视图：只有它们会压栈（列表 / 正文是「来源」，探索永不入栈）。 */
+  type ManagementView = Extract<ReturnView, 'feeds' | 'settings' | 'sourcePack'>
+
+  /**
+   * 弹一次返回栈：所有返回入口（Esc / 页内返回按钮 / 再按一次入口键）共用这一处。
+   *
+   * 空栈兜底回列表，且**不**把 list 压回去：否则「列表 → 订阅 → 返回 → 返回」会多出一层
+   * 不可达的旧历史，下一次进入管理页的返回目标会莫名其妙地变成列表。
+   */
+  const goBack = (): void => {
+    const outcome = popReturn(state.returnStack)
+    set({ view: outcome.view, returnStack: outcome.stack })
+  }
+
+  /**
+   * 进入管理页的统一入口（spec §4.2）：三个 push 入口都走它，别各写一份 set({ view })。
+   *
+   * 两条规则在这里收口：
+   *  ① 已在该视图时再按同一入口 = 弹栈（旧的 toggle 语义，现在与返回共用一条路径）；
+   *  ② 从探索进入不压栈 —— 探索离开即丢弃（D14），压进去的返回目标只会是空白主栏。
+   *
+   * @returns 是否真的进入了目标视图（false = 刚才那一下是弹栈，调用方不要再触发取数）
+   */
+  const enterManagementView = (target: ManagementView): boolean => {
+    if (state.view === target) { goBack(); return false }
+    if (state.view === 'explore') set({ view: target, returnStack: state.returnStack })
+    else set({ view: target, returnStack: pushReturn(state.returnStack, state.view) })
+    return true
+  }
+
   /**
    * FR-03 01 通知的模块内状态：定时器、暂停剩余毫秒、暂停深度。
    *
@@ -1041,6 +1083,7 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
     get, set, reload: () => listActions.load('overview'), persistView, relocateSelection, searchActions,
     setFilter: listActions.setFilter,
     leaveTransientViews,
+    enterManagementView,
   })
 
   const feedActions = createFeedActions({
@@ -1048,7 +1091,9 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
   })
 
   // 设置域（R11 01）：只读快照 + 视图开关。写路径是 02 票的 saveSettings。
-  const settingsActions = createSettingsActions({ get, set, rpc: deps.rpc, log: deps.log, notify })
+  const settingsActions = createSettingsActions({
+    get, set, rpc: deps.rpc, log: deps.log, notify, enterManagementView, goBack,
+  })
 
   // 翻译域（R7 01）：只写 translations；正文块本身归 article，动作只读不写。
   // R7 06：首次外发确认标记复用设置域的保存串行链（走 saveSettings 的 patch，不新开端点）。
@@ -1070,7 +1115,7 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
 
   // 探索域（R8b 04）：订阅只经 feedActions.addFeed（唯一入口），探索自己不碰 feeds 真相。
   const sourcePackActions = createSourcePackActions({
-    get, set, rpc: deps.rpc, now: deps.now, notify,
+    get, set, rpc: deps.rpc, now: deps.now, notify, enterManagementView, goBack,
     // 导入所选走宿主 opmlImport 写完订阅后，订阅列表必须重取（与 opml-actions.importOpml 一致）。
     reload: () => listActions.load('overview'),
   })
