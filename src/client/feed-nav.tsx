@@ -17,8 +17,13 @@
  * 第一版只有 selected 一个标记，于是「光标」与「生效」在界面上也塌缩成一行；分开之后，读者按
  * shift+n 能看到高亮自己走、右栏纹丝不动 —— 这正是规格 §2.4 两行行为在视觉上的差别。
  * 「当前生效的是哪个视图」这条信息仍然由 selected 独立承载，没有丢。
+ *
+ * R16 02：订阅源树改用原型 C（树形导航）。文件夹行是**外层容器**，整行高亮 / 光标都挂在它上面；
+ * 行键 `data-rss-nav-row` 仍留在名字按钮上（键盘行序、`navCursorKey`、shift+n/p 的落点不变）。
+ * 两个动作各有一个入口：点名字（或名字按钮上的 Enter）= 进入文件夹，点箭头（或箭头上的 Space）
+ * = 折叠 / 展开。外层容器若也挂行键，一个文件夹会在 DOM 里出现两个同键行，测试与查询都会分叉。
  */
-import type { ReactNode } from 'react'
+import { Fragment, type ReactNode } from 'react'
 import { navCursorKey, navRowsOf, VIRTUAL_VIEWS, type Filter, type NavCursor } from './store.js'
 import type { FeedView, FolderView, TagView } from '../shared.js'
 
@@ -56,6 +61,7 @@ export function FeedNav({ feeds, folders, tags, perFeedUnread, filter, navSelect
   const selectedTagId = navSelection.kind === 'tag' ? navSelection.tagId : undefined
   // 光标态与生效态各算各的：光标可以停在源那一行而生效的仍是虚拟视图（还没按 shift+o）
   const cursorFeedId = navCursor.kind === 'feed' ? navCursor.feedId : undefined
+  const cursorFolder = navCursor.kind === 'folder' ? navCursor.folder : undefined
   const cursorFilter = navCursor.kind === 'filter' ? navCursor.filter : undefined
   const byId = new Map(feeds.map((feed) => [feed.id, feed]))
   const unreadByFolder = new Map<string, number>()
@@ -69,6 +75,72 @@ export function FeedNav({ feeds, folders, tags, perFeedUnread, filter, navSelect
    * 非空时维持既有契约：键域 = feeds 表（0 未读的源有键，显示 0），空文件夹仍显示 0。
    */
   const unreadKnown = Object.keys(perFeedUnread).length > 0
+
+  // 行序仍由 navRowsOf 唯一决定；这里只按「文件夹段」分组渲染，不改顺序、不改行键。
+  const bodyRows = navRowsOf(feeds, foldedFolders, folders.map((folder) => folder.name), tags).slice(VIRTUAL_VIEWS.length)
+  const folderChildren = new Map<string, string[]>()
+  for (const row of bodyRows) {
+    if (row.kind !== 'feed') continue
+    const feed = byId.get(row.feedId)
+    if (feed?.folder === undefined || feed.folder === '') continue
+    const members = folderChildren.get(feed.folder)
+    if (members === undefined) folderChildren.set(feed.folder, [row.feedId])
+    else members.push(row.feedId)
+  }
+  const sourceRows = bodyRows.filter((row) => row.kind !== 'tag')
+  const tagRows = bodyRows.filter((row) => row.kind === 'tag')
+
+  /** 源行（文件夹子源与未归档源共用）：叶子行多一个 5px 圆点。 */
+  const renderFeedRow = (feedId: string, leaf: boolean): ReactNode => {
+    const feed = byId.get(feedId)
+    if (!feed) return null
+    // 键域 = feeds 表：0 未读的源也有键（宿主契约，src/shared.ts:58-65），故无条件读取
+    const unread = perFeedUnread[feed.id]
+    return (
+      <div key={feed.id} role="button" tabIndex={0}
+        {...{ 'data-rss-nav-row': 'feed:' + feed.id }}
+        // 隐藏计数时不渲染角标：与顶栏、侧栏徽标三者同消（规格不变量 8）。
+        // 账目未对齐（空 map）时同理 —— 缺键是「不知道」，不能退化成 undefined/0 的角标。
+        {...(showUnread && unreadKnown ? { 'data-rss-nav-badge': String(unread) } : {})}
+        {...(selectedFeedId === feed.id ? { 'data-rss-nav-selected': '' } : {})}
+        {...(cursorFeedId === feed.id ? { 'data-rss-nav-cursor': '' } : {})}
+        onClick={() => onSelectFeed(feed.id)}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onSelectFeed(feed.id) }
+        }}
+        style={leaf ? LEAF_ROW_STYLE : ROW_STYLE}>
+        {leaf && <span aria-hidden="true" {...{ 'data-rss-nav-leaf-dot': '' }} style={LEAF_DOT_STYLE} />}
+        <span title={feed.title ?? feed.id} style={LABEL_STYLE}>{feed.title ?? feed.id}</span>
+        {showUnread && unreadKnown && (
+          <span style={BADGE_STYLE}>
+            {unread > 99 ? '99+' : unread}
+          </span>
+        )}
+      </div>
+    )
+  }
+
+  /** 标签行：保持 R16 前的原样（`#` 前缀、灰色、右对齐计数），C 只改订阅源树。 */
+  const renderTagRow = (row: NavCursor): ReactNode => {
+    if (row.kind !== 'tag') return null
+    const tag = tags.find((entry) => entry.id === row.tagId)
+    if (tag === undefined) return null
+    return (
+      <div key={navCursorKey(row)} role="button" tabIndex={0}
+        {...{ 'data-rss-nav-row': navCursorKey(row) }}
+        {...(showUnread ? { 'data-rss-nav-badge': String(tag.itemCount ?? 0) } : {})}
+        {...(selectedTagId === tag.id ? { 'data-rss-nav-selected': '' } : {})}
+        {...(navCursor.kind === 'tag' && navCursor.tagId === tag.id ? { 'data-rss-nav-cursor': '' } : {})}
+        onClick={() => onSelectTag(tag.id)}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onSelectTag(tag.id) }
+        }}
+        style={ROW_STYLE}>
+        <span title={tag.name} style={LABEL_STYLE}># {tag.name}</span>
+        {showUnread && <span style={BADGE_STYLE}>{(tag.itemCount ?? 0) > 99 ? '99+' : (tag.itemCount ?? 0)}</span>}
+      </div>
+    )
+  }
 
   return (
     <nav aria-label="订阅导航" {...{ 'data-rss-nav': '' }} style={{
@@ -104,93 +176,76 @@ export function FeedNav({ feeds, folders, tags, perFeedUnread, filter, navSelect
         )
       })}
 
-      <div style={{ flex: '0 0 1px', background: 'var(--rss-line)', margin: '6px 8px' }} />
+      <div style={DIVIDER_STYLE} />
 
-      {navRowsOf(feeds, foldedFolders, folders.map((folder) => folder.name), tags).slice(VIRTUAL_VIEWS.length).map((row) => {
+      {sourceRows.map((row) => {
         if (row.kind === 'folder') {
           const total = unreadByFolder.get(row.folder) ?? 0
           const expanded = !foldedFolders.has(row.folder)
           const folderSelected = selectedFolder === row.folder
+          const children = expanded ? folderChildren.get(row.folder) ?? [] : []
           return (
-            // 展开/折叠与「进入文件夹」是两个独立动作，各有一个可聚焦控件：
-            //   · data-rss-nav-row 的按钮 = 01 的展开/折叠（Shift+O 与鼠标点它都走这条）；
-            //   · data-rss-folder-open 的按钮 = 进入文件夹（Tab 可达、Enter 可开）。
-            // 共用同一个 row 键会让两个动作在 DOM 层分不开（03 的验收要求）。
-            <div key={navCursorKey(row)} style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
-              <button type="button" className="dsh-rss-btn dsh-rss-btn--ghost" aria-expanded={expanded}
-                aria-label={(expanded ? '折叠文件夹 ' : '展开文件夹 ') + row.folder}
-                {...{ 'data-rss-nav-row': navCursorKey(row) }}
-                {...(showUnread && unreadKnown ? { 'data-rss-nav-badge': String(total) } : {})}
+            // 文件夹的两个动作各有一个可聚焦控件（C 版刻意分开）：
+            //   · 名字按钮 = 进入文件夹（data-rss-folder-open、行键都在它身上）；
+            //   · 箭头按钮 = 折叠/展开（data-rss-folder-toggle、aria-expanded）。
+            // 整行高亮 / 光标挂在**外层容器**上，因为 C 的选中底色覆盖图标、名字、计数与箭头；
+            // 行键留在名字按钮上，键盘行序与 navCursorKey 的落点因此完全不变。
+            <Fragment key={navCursorKey(row)}>
+              <div {...{ 'data-rss-folder-row': row.folder }} className="dsh-rss-folder-row"
                 {...(folderSelected ? { 'data-rss-nav-selected': '' } : {})}
-                {...(navCursor.kind === 'folder' && navCursor.folder === row.folder ? { 'data-rss-nav-cursor': '' } : {})}
-                onClick={() => onToggleFolder(row.folder)}
-                onKeyDown={(event) => {
-                  if (event.key === ' ') { event.preventDefault(); event.stopPropagation(); onToggleFolder(row.folder) }
-                }}
-                style={{ ...ROW_STYLE, flex: 1, minWidth: 0, textAlign: 'start' }}>
-                <span aria-hidden="true">{expanded ? '▾' : '▸'}</span>
-                <span title={row.folder} style={LABEL_STYLE}>{row.folder}</span>
-                {showUnread && unreadKnown && <span style={BADGE_STYLE}>{total > 99 ? '99+' : total}</span>}
-              </button>
-              <button type="button" className="dsh-rss-btn dsh-rss-btn--ghost"
-                data-rss-folder-open={row.folder}
-                aria-label={'打开文件夹 ' + row.folder}
-                title={'打开文件夹 ' + row.folder}
-                onClick={(event) => { event.stopPropagation(); onSelectFolder(row.folder) }}
-                onKeyDown={(event) => {
-                  // 空格在列表页被全局翻页键接管；这里必须自己拦下并完成「打开」。
-                  if (event.key === ' ') { event.preventDefault(); event.stopPropagation(); onSelectFolder(row.folder) }
-                }}
-                style={{ flex: '0 0 auto', paddingInline: 6 }}>↗</button>
-            </div>
-          )
-        }
-        if (row.kind === 'tag') {
-          const tag = tags.find((entry) => entry.id === row.tagId)
-          if (tag === undefined) return null
-          return (
-            <div key={navCursorKey(row)} role="button" tabIndex={0}
-              {...{ 'data-rss-nav-row': navCursorKey(row) }}
-              {...(showUnread ? { 'data-rss-nav-badge': String(tag.itemCount ?? 0) } : {})}
-              {...(selectedTagId === tag.id ? { 'data-rss-nav-selected': '' } : {})}
-              {...(navCursor.kind === 'tag' && navCursor.tagId === tag.id ? { 'data-rss-nav-cursor': '' } : {})}
-              onClick={() => onSelectTag(tag.id)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onSelectTag(tag.id) }
-              }}
-              style={ROW_STYLE}>
-              <span title={tag.name} style={LABEL_STYLE}># {tag.name}</span>
-              {showUnread && <span style={BADGE_STYLE}>{(tag.itemCount ?? 0) > 99 ? '99+' : (tag.itemCount ?? 0)}</span>}
-            </div>
+                {...(cursorFolder === row.folder ? { 'data-rss-nav-cursor': '' } : {})}
+                style={folderSelected ? { ...FOLDER_ROW_STYLE, background: '#eef2ff' } : FOLDER_ROW_STYLE}>
+                <span aria-hidden="true" {...{ 'data-rss-folder-icon': '' }} style={FOLDER_ICON_STYLE}>{FOLDER_ICON}</span>
+                <button type="button"
+                  data-rss-nav-row={navCursorKey(row)}
+                  data-rss-folder-open={row.folder}
+                  title={row.folder}
+                  {...(showUnread && unreadKnown ? { 'data-rss-nav-badge': String(total) } : {})}
+                  onClick={() => onSelectFolder(row.folder)}
+                  onKeyDown={(event) => {
+                    // 名字按钮的 Enter = 进入文件夹。必须自己 preventDefault：否则浏览器还会合成
+                    // 一次 click，两次 selectNav 会把「进入」当场抵消成「取消」。
+                    if (event.key === 'Enter') { event.preventDefault(); onSelectFolder(row.folder) }
+                  }}
+                  style={folderSelected ? { ...FOLDER_NAME_STYLE, color: 'var(--rss-fg)' } : FOLDER_NAME_STYLE}>
+                  {row.folder}
+                </button>
+                {showUnread && unreadKnown && (
+                  <span {...{ 'data-rss-folder-count': '' }} style={FOLDER_COUNT_STYLE}>{total > 99 ? '99+' : total}</span>
+                )}
+                <button type="button"
+                  data-rss-folder-toggle={row.folder}
+                  aria-expanded={expanded}
+                  aria-label={(expanded ? '折叠文件夹 ' : '展开文件夹 ') + row.folder}
+                  title={(expanded ? '折叠文件夹 ' : '展开文件夹 ') + row.folder}
+                  onClick={(event) => { event.stopPropagation(); onToggleFolder(row.folder) }}
+                  onKeyDown={(event) => {
+                    // 空格在列表页被全局翻页键接管；这里必须自己拦下并完成折叠 / 展开。
+                    if (event.key === ' ') { event.preventDefault(); event.stopPropagation(); onToggleFolder(row.folder) }
+                  }}
+                  style={FOLDER_TOGGLE_STYLE}>
+                  {CHEVRON_ICON}
+                </button>
+              </div>
+              {children.length > 0 && (
+                <div {...{ 'data-rss-folder-children': row.folder }} style={FOLDER_CHILDREN_STYLE}>
+                  {children.map((feedId) => renderFeedRow(feedId, true))}
+                </div>
+              )}
+            </Fragment>
           )
         }
         if (row.kind !== 'feed') return null
         const feed = byId.get(row.feedId)
         if (!feed) return null
-        // 键域 = feeds 表：0 未读的源也有键（宿主契约，src/shared.ts:58-65），故无条件读取
-        const unread = perFeedUnread[feed.id]
-        return (
-          <div key={feed.id} role="button" tabIndex={0}
-            {...{ 'data-rss-nav-row': 'feed:' + feed.id }}
-            // 隐藏计数时不渲染角标：与顶栏、侧栏徽标三者同消（规格不变量 8）。
-            // 账目未对齐（空 map）时同理 —— 缺键是「不知道」，不能退化成 undefined/0 的角标。
-            {...(showUnread && unreadKnown ? { 'data-rss-nav-badge': String(unread) } : {})}
-            {...(selectedFeedId === feed.id ? { 'data-rss-nav-selected': '' } : {})}
-            {...(cursorFeedId === feed.id ? { 'data-rss-nav-cursor': '' } : {})}
-            onClick={() => onSelectFeed(feed.id)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onSelectFeed(feed.id) }
-            }}
-            style={feed.folder ? { ...ROW_STYLE, paddingInlineStart: 24 } : ROW_STYLE}>
-            <span title={feed.title ?? feed.id} style={LABEL_STYLE}>{feed.title ?? feed.id}</span>
-            {showUnread && unreadKnown && (
-              <span style={BADGE_STYLE}>
-                {unread > 99 ? '99+' : unread}
-              </span>
-            )}
-          </div>
-        )
+        // 有文件夹的源已经由上面的文件夹段渲染；这里只留未归档源，避免同一行出现两次。
+        if (feed.folder !== undefined && feed.folder !== '') return null
+        return renderFeedRow(feed.id, false)
       })}
+
+      {/* 源区与标签区的区界：只在标签目录非空时存在（D1；无标签时不是空 div）。 */}
+      {tagRows.length > 0 && <div role="separator" {...{ 'data-rss-tag-divider': '' }} style={DIVIDER_STYLE} />}
+      {tagRows.map((row) => renderTagRow(row))}
     </nav>
   )
 }
@@ -207,3 +262,61 @@ const LABEL_STYLE = {
 const BADGE_STYLE = {
   flex: '0 0 auto', fontSize: 12, color: 'var(--rss-muted)', fontVariantNumeric: 'tabular-nums',
 } as const
+
+/** 原有分割线与新增的标签区界共用：两处各写一份样式迟早出现一条粗一条细。 */
+const DIVIDER_STYLE = {
+  flex: '0 0 1px', background: 'var(--rss-line)', margin: '6px 8px',
+} as const
+
+const FOLDER_ROW_STYLE = {
+  display: 'flex', alignItems: 'center', gap: 7,
+  padding: '6px 8px', borderRadius: 8,
+} as const
+
+const FOLDER_ICON_STYLE = {
+  width: 16, height: 16, flex: '0 0 auto', display: 'flex', color: 'var(--rss-muted)',
+} as const
+
+const FOLDER_NAME_STYLE = {
+  flex: 1, minWidth: 0, textAlign: 'start', border: 0, background: 'transparent',
+  padding: 0, cursor: 'pointer', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+  fontSize: 13, fontWeight: 600, color: '#374151',
+} as const
+
+const FOLDER_COUNT_STYLE = {
+  flex: '0 0 auto', fontSize: 12, fontWeight: 400, color: 'var(--rss-faint)',
+  fontVariantNumeric: 'tabular-nums',
+} as const
+
+const FOLDER_TOGGLE_STYLE = {
+  width: 24, height: 24, flex: '0 0 auto', display: 'grid', placeItems: 'center',
+  border: 0, background: 'transparent', padding: 0, borderRadius: 5,
+  cursor: 'pointer', color: 'var(--rss-muted)',
+} as const
+
+/** 子源缩进：外层容器承担虚线导引，叶子行只负责圆点与文字。 */
+const FOLDER_CHILDREN_STYLE = {
+  marginInlineStart: 18, borderInlineStart: '1px dashed var(--rss-line)', paddingInlineStart: 8,
+  display: 'flex', flexDirection: 'column', gap: 1,
+} as const
+
+const LEAF_ROW_STYLE = {
+  ...ROW_STYLE, paddingInlineStart: 8,
+} as const
+
+const LEAF_DOT_STYLE = {
+  width: 5, height: 5, flex: '0 0 auto', borderRadius: '50%', background: 'var(--rss-faint)',
+} as const
+
+const FOLDER_ICON = (
+  <svg viewBox="0 0 16 16" width={16} height={16} fill="none" stroke="currentColor" strokeWidth={1.4} aria-hidden="true">
+    <path d="M1.8 4.2c0-.7.6-1.2 1.2-1.2h3l1.2 1.4h5.8c.7 0 1.2.6 1.2 1.2v6.2c0 .7-.6 1.2-1.2 1.2H3c-.7 0-1.2-.6-1.2-1.2V4.2Z" />
+    <path d="M1.8 6.2h12.4" />
+  </svg>
+)
+
+const CHEVRON_ICON = (
+  <svg viewBox="0 0 12 12" width={14} height={14} fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M2.5 4.5 6 8l3.5-3.5" />
+  </svg>
+)
