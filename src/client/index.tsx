@@ -24,7 +24,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-slots'
 // 用到的槽位键由这两个包声明进 SlotMap（main 来自 layout，sidebar.* 来自 sidebar）
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
-import { createReaderStore, relativeTime, useReaderStore, VIRTUAL_VIEWS, type Filter, type MarkAllRange, type ReaderState, type ReaderStore, type ReaderStoreDeps } from './store.js'
+import { createReaderStore, nextExpandedOf, relativeTime, useReaderStore, VIRTUAL_VIEWS, type Filter, type MarkAllRange, type ReaderState, type ReaderStore, type ReaderStoreDeps } from './store.js'
 import { backLabelOf } from './return-stack.js'
 import { DISPLAY_WINDOW_OPTIONS, displayWindowNameOf, unreadCountTextOf } from './window-control.js'
 import { todayDividerIndexOf } from '../today-divider.js'
@@ -73,7 +73,7 @@ import { paragraphsOf } from '../html-text.js'
 // resolveReaderKey 也搬去了（keyboard-routing.ts 第 1 层）；这里只留帮助浮窗要用的两张表。
 import { READER_KEY_HELP, READER_HELP_SCOPE_LABEL } from '../keys.js'
 // 只剩「跟随选中项滚动」那条 effect 用的两个（nextScrollTop / SCROLL_ATTR）；
-// 扫视与翻页那几个（scanTop / pageTop / halfPageTop / scanStepFor / scrollSelectorFor / lineStepFrom）
+// 扫视与翻页那几个（scanTop / pageTop / halfPageTop / scrollSelectorFor / lineStepFrom）
 // 已随 141 行键盘路由搬进 keyboard-routing.ts（2026-10-15）。
 // 夹取（clampScrollTop）已收进 store.takeListScrollTop：面板拿到的就是夹取后的值，
 // 这里不再保留第二份夹取（同一条判据只留一个裁决者）。
@@ -985,15 +985,18 @@ export function createReader(store: ReaderStore): () => ReactNode {
     const setListBox = useCallback((node: HTMLDivElement | null): void => { listBox.current = node }, [])
 
     /**
-     * 行点击 / Enter / Space 共用：激活（选中 + 标已读）+ 展开切换。
+     * 行点击 / 行内 Enter / Space 共用 = `o`（R16 D4）。
      *
-     * 三个入口必须走同一条：此前点击是 toggle、o 是 toggle，而 Enter/Space 写成了「恒展开」——
-     * 同一条 GR 规则（o / enter = open/close）在三个地方有三种实现。
+     * 只有「展开」方向走 activate（选中 + 标读）；折叠只改展开态、不动读态 —— 旧实现无条件
+     * activate，收起一条未读条目也会把它标掉。三个入口必须走同一条：此前点击是 toggle、o 是
+     * toggle，而 Enter/Space 写成了「恒展开」—— 同一条 GR 规则在三个地方有三种实现。
      */
     const activateRow = useCallback((itemId: string): void => {
-      store.activate(itemId)
-      transient.commands.toggleExpanded(itemId)
-    }, [store, transient.commands])
+      const next = nextExpandedOf(transient.state.expanded, itemId)
+      transient.commands.setExpanded(next)
+      if (next === itemId) store.activate(itemId)
+      else store.select(itemId)
+    }, [store, transient.commands, transient.state.expanded])
 
     const articleItemId = state.article?.itemId
     /**
@@ -1511,8 +1514,8 @@ export function createReader(store: ReaderStore): () => ReactNode {
             const selected = state.selectedId === item.id
             // R12：作者只由 src/author.ts 在读路径归一化；这里直接用投影值，不再加桩件守卫。
             const author = item.author
-            // FR-01：分界线本身**不是** `[data-rss-row]` —— j/k 行序、measureRowHeight、visible()
-            // 一律按 `data-rss-row` 取行，所以键盘路径零改动，分界线天然被跳过。
+            // FR-01：分界线本身**不是** `[data-rss-row]` —— j/k 行序与跟随滚动都按
+            // `data-rss-row` 取行，所以键盘路径零改动，分界线天然被跳过。
             //
             // 文案刻意**不带条数**：若报数，那个数是「今天且当前可见的行数」，而顶栏的「今天 N」是
             // 「今天且未读」—— 两者口径注定不同（前者含已读、后者不含）。并排放两个数会让读者
@@ -1529,7 +1532,14 @@ export function createReader(store: ReaderStore): () => ReactNode {
                   data-rss-unread={unread ? '' : undefined} data-rss-selected={selected ? '' : undefined}>
                   <div role="button" tabIndex={0} className="dsh-rss-row-main"
                     onClick={() => { activateRow(item.id) }}
-                    onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); activateRow(item.id) } }}
+                    onKeyDown={(event) => {
+                      // Enter 是**行内行为**（R16 D4）：只有行元素自己持有焦点时才等价于 o。
+                      // 行内「保持未读 / 读正文 / 打开原站」获得焦点时，keydown 会冒泡到这里；
+                      // target !== currentTarget 说明按键来自内层控件，不能顺手开关整行。
+                      // Space 用同一条守卫：否则内层按钮的空格会同时触发行激活。
+                      if (event.target !== event.currentTarget) return
+                      if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); activateRow(item.id) }
+                    }}
                     >
                     <span aria-hidden="true" className="dsh-rss-dot" />
                     <span style={{ flex: 1, minWidth: 0 }}>

@@ -25,7 +25,7 @@
  */
 import { resolveReaderKey } from '../keys.js'
 import {
-  scanTop, pageTop, halfPageTop, scanStepFor, scrollSelectorFor, lineStepFrom,
+  scanTop, pageTop, halfPageTop, scrollSelectorFor, lineStepFrom, ARTICLE_LINE_STEP_FALLBACK,
 } from '../list-scroll.js'
 import { isElementNode } from './element-node.js'
 import { nextExpandedOf, type ReaderState, type ReaderStore } from './store.js'
@@ -79,21 +79,6 @@ function isTypingTarget(target: EventTarget | null): boolean {
     return false
   }
   return false
-}
-
-/**
- * 量列表「一行条目」的高度。量不到返回 undefined，由 scanStepFor 决定兜底 ——
- * 这里不自己编一个常数，否则「兜底多少」就会散落在两个文件里。
- *
- * ⚠️ 逐字搬：原实现读 `offsetHeight`（jsdom 下恒为 0，真机上是实值）。
- * 若改成 getBoundingClientRect().height 就不等价了 —— 后者含缩放且 jsdom 也恒为 0，
- * 「量不到」的两种原因会混在一起。
- */
-function measureRowHeight(box: HTMLElement): number | undefined {
-  const row = box.querySelector('[data-rss-row]')
-  if (!isElementNode(row)) return undefined
-  const height = row.offsetHeight
-  return Number.isFinite(height) && height > 0 ? height : undefined
 }
 
 /**
@@ -180,26 +165,42 @@ export function routeKey(event: KeyboardEvent, ctx: KeyRoutingCtx): void {
    */
   if (NON_READING_VIEWS.has(view) && action !== 'help' && action !== 'manageFeeds' && action !== 'back') return
   const run = (act: () => void): void => { event.preventDefault(); act() }
+  /**
+   * 列表内移动选中：j/k 与 n/p 的**唯一差别**是要不要像 GR 一样「移动并展开」（D4）。
+   *
+   * 三步写在一处而不是各复制一遍：展开状态不在 store（2026-10-15 裁决 Q2，见 activate 的注释），
+   * 所以「移动 → 展开 → 标读」只能由路由层收口。参数只用 open 标志 —— 把两者合并（n/p 也走
+   * 展开 + activate）是这轮最关键的回归，必须让一条判据能直接盯住它。
+   */
+  const moveInList = (delta: 1 | -1, open: boolean): void => {
+    store.selectRelative(delta)
+    if (!open) return
+    const selected = store.get().selectedId
+    // 列表空 / 无可选（visible() 为空）时 selectRelative 不动，也就没有落点可展开。
+    if (selected === undefined) return
+    ctx.transient.commands.setExpanded(selected)
+    store.activate(selected)
+  }
   switch (action) {
     case 'search':
       if (view !== 'list') return
       run(() => ctx.root?.querySelector<HTMLInputElement>('[data-rss-search-input]')?.focus())
       break
-    // 正文视图里 j/k 不移动：每次移动都意味着一次抓取，误按代价太高（Esc 回列表再移动）
     // j/k 按视图分流——同一个键始终是「换条目」，语义不因视图而变：
-    //   列表页 → 移动选中（不标已读，用户 2026-10-06 定）
+    //   列表页 → 移动选中 + 展开落点 + 标已读（GR 的 j = jump and expand；R16 D4 推翻
+    //     2026-10-06 的「只移动」）
     //   正文页 → 切上/下一条文章（B1：显示即打开，故标已读；在途防抖、边界停住）
     case 'next':
       if (view === 'article') { run(() => { store.stepArticle(1) }); break }
       if (view !== 'list') return
-      run(() => store.selectRelative(1))
+      run(() => { moveInList(1, true) })
       break
     case 'prev':
       if (view === 'article') { run(() => { store.stepArticle(-1) }); break }
       if (view !== 'list') return
-      run(() => store.selectRelative(-1))
+      run(() => { moveInList(-1, true) })
       break
-    // Google Reader 语义：o 展开/折叠 + 标已读（已读的唯一自动触发点，另有显式的 m）
+    // o = 开关当前条；只有「展开」方向标已读（R16 D4：折叠不改读态）。
     case 'expand':
       // 只在列表页有意义：正文页按 o 曾会展开「背后那个看不见的列表」里的条目，
       // 表现为按 Esc 回列表后发现某行莫名展开（既存缺陷，2026-10-06 修）
@@ -207,26 +208,29 @@ export function routeKey(event: KeyboardEvent, ctx: KeyRoutingCtx): void {
       run(() => {
         const selected = store.get().selectedId
         if (selected === undefined) return
-        // 与行内 Enter / Space 同一条规则（nextExpandedOf），激活 = 选中 + 标已读。
-        ctx.transient.commands.setExpanded(nextExpandedOf(ctx.transient.state.expanded, selected))
-        store.activate(selected)
+        // 与行内 Enter / 点击同一条规则（nextExpandedOf）；activate 只负责「选中 + 标读」，
+        // 展开状态由调用方写入 —— 见 list-actions.ts 里 activate 的注释。
+        const next = nextExpandedOf(ctx.transient.state.expanded, selected)
+        ctx.transient.commands.setExpanded(next)
+        if (next === selected) store.activate(selected)
       })
       break
-    // n/p = 扫视：滚动视野但**不改变选中**（GR 原义）—— 列表页滚列表，详情页滚文章
+    // n/p = 只移动、不打开（GR 原义）：列表页移动选中，正文页滚动视野。
+    // 2026-12 起列表页不再滚动：旧的「扫视」习惯由 space / d 接盘（spec §7 的风险条）。
     case 'scanNext':
     case 'scanPrev': {
       const direction: 1 | -1 = action === 'scanNext' ? 1 : -1
+      if (view === 'list') { run(() => { moveInList(direction, false) }); break }
       const box = focusScrollBox(view)
       if (box === null) return
       run(() => {
-        // 步长按视图算：列表用「一行条目」的高度，正文用「一行正文」的高度。
-        // 此前两者共用列表行高，正文页量不到就落回硬编码 48px —— 正文行高约 29.6px，
-        // 于是 n/p 在详情页成了「按一次滚一行半」（2026-10-09 修）。
+        // 步长只量「正文一行」的高度。此前正文页量不到列表行高就落回硬编码 48px ——
+        // 正文行高约 29.6px，于是 n/p 在详情页成了「按一次滚一行半」（2026-10-09 修）。
         const win = ctx.root === null ? undefined : ctx.root.ownerDocument.defaultView
-        const step = scanStepFor(view, {
-          rowHeight: measureRowHeight(box),
-          lineHeight: measureLineStep(box, win ?? undefined),
-        })
+        // 列表页的 n/p 已在上面分流为「移动选中」；这里只剩正文页，步长只量正文行高。
+        // 量不到时用正文兜底 30（16 × 1.85 ≈ 29.6），绝不回落到列表行高 48 —— 那正是
+        // 2026-10-09 的老病象：按一次滚一行半。
+        const step = measureLineStep(box, win ?? undefined) ?? ARTICLE_LINE_STEP_FALLBACK
         box.scrollTop = scanTop(box.scrollTop, step, box.scrollHeight - box.clientHeight, direction)
       })
       break

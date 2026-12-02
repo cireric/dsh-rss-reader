@@ -14,7 +14,6 @@
  */
 import { useMemo, useState } from 'react'
 import { EMPTY_IMAGE_GROUPS } from '../image-fold.js'
-import { nextExpandedOf } from './nav-model.js'
 
 export interface TransientViewState {
   readonly expanded: string | undefined
@@ -26,9 +25,8 @@ export interface TransientViewState {
 }
 
 export interface TransientViewCommands {
+  /** 展开态的唯一写入口：调用方先用 `nextExpandedOf` 算出方向，再决定要不要标读（R16 D4）。 */
   setExpanded(next: string | undefined): void
-  /** 行点击 / Enter / Space 的展开切换：与 `o` 共用 `nextExpandedOf` 这一条判据。 */
-  toggleExpanded(itemId: string): void
   setHelpOpen(next: boolean): void
   setImagesExpanded(next: boolean | undefined): void
   /** 点折叠提示：只展开这一组，保留其它组（函数式累加，连点两组不会互相覆盖）。 */
@@ -62,10 +60,6 @@ export function useTransientView(): TransientView {
   // commands 只依赖稳定的 setState：所有写入都走函数式更新，永远基于最新 state。
   const commands = useMemo<TransientViewCommands>(() => ({
     setExpanded: (next) => setState((current) => current.expanded === next ? current : { ...current, expanded: next }),
-    toggleExpanded: (itemId) => setState((current) => {
-      const next = nextExpandedOf(current.expanded, itemId)
-      return next === current.expanded ? current : { ...current, expanded: next }
-    }),
     setHelpOpen: (next) => setState((current) => current.helpOpen === next ? current : { ...current, helpOpen: next }),
     setImagesExpanded: (next) => setState((current) => current.imagesExpanded === next ? current : { ...current, imagesExpanded: next }),
     expandImageGroup: (index) => setState((current) => {

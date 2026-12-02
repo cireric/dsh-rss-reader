@@ -155,7 +155,6 @@ function transientOf({ expanded, helpOpen = false, markAllConfirm = false, image
     state: { expanded, helpOpen, imagesExpanded, expandedGroups, lightboxSrc, markAllConfirm },
     commands: {
       setExpanded: () => {},
-      toggleExpanded: () => {},
       setHelpOpen: () => {},
       setImagesExpanded: () => {},
       expandImageGroup: () => {},
@@ -266,14 +265,37 @@ test('Review Focus 4：左栏折叠时导航键静默不响应', { skip }, () =>
   }
 })
 
-test('j/k 按视图分流：列表页移动选中，正文页切文章', { skip }, () => {
+test('j/k 列表页 = 移动 + 展开 + 标读（GR 的 jump and expand）；正文页切文章', { skip }, () => {
+  // R16-05：j/k 不再是「只移动」。展开状态不在 store 里（transient 的 expanded），
+  // 所以这条接缝要同时看到三个动作：移动 → 展开落点 → activate（选中 + 标读）。
   const list = makeCtx({ state: { view: 'list' } })
   routeKeyOf('j', list)
-  assert.deepEqual(list.store.calls[0], ['selectRelative', 1], '列表页 j = 移动选中')
+  assert.deepEqual(list.store.calls[0], ['selectRelative', 1], '列表页 j 先移动选中')
+  assert.deepEqual(list.expandedCalls, ['a1'], 'j 必须展开落点条目')
+  assert.ok(list.store.calls.some(([name, id]) => name === 'activate' && id === 'a1'),
+    'j 展开即标读：必须走 activate（已读的唯一复合入口），不许自己拼 markRead')
+
+  const back = makeCtx({ state: { view: 'list' } })
+  routeKeyOf('k', back)
+  assert.deepEqual(back.store.calls[0], ['selectRelative', -1], '列表页 k 向上移动选中')
+  assert.deepEqual(back.expandedCalls, ['a1'], 'k 同样展开落点条目')
+  assert.ok(back.store.calls.some(([name, id]) => name === 'activate' && id === 'a1'), 'k 同样标读')
 
   const article = makeCtx({ state: { view: 'article' } })
   routeKeyOf('j', article)
   assert.deepEqual(article.store.calls[0], ['stepArticle', 1], '正文页 j = 下一条文章')
+})
+
+test('n/p 列表页只移动选中：不展开、不标读（与 j/k 唯一的差别）', { skip }, () => {
+  for (const [key, delta] of [['n', 1], ['p', -1]]) {
+    const h = makeCtx({ state: { view: 'list' } })
+    routeKeyOf(key, h)
+    assert.deepEqual(h.store.calls, [['selectRelative', delta]],
+      key + ' 只许调用 selectRelative —— 多调任何动作都会让 n/p 变成 j/k')
+    assert.deepEqual(h.expandedCalls, [], key + ' 不得改变展开状态')
+    assert.equal(h.store.calls.some(([name]) => name === 'activate' || name === 'markRead'), false,
+      key + ' 不得标读')
+  }
 })
 
 test('o 键在列表页翻转展开：已展开则收起，否则展开当前行并标已读', { skip }, () => {
@@ -290,6 +312,9 @@ test('o 键在列表页翻转展开：已展开则收起，否则展开当前行
   const closed = makeCtx({ state: { view: 'list', selectedId: 'a1' }, expanded: 'a1' })
   routeKeyOf('o', closed)
   assert.deepEqual(closed.expandedCalls, [undefined], '已展开则收起')
+  // R16-05 / D4：折叠不改读态。此前 o 无条件走 activate，收起一条**未读**条目也会把它标掉。
+  assert.equal(closed.store.calls.some(([name]) => name === 'activate' || name === 'markRead'), false,
+    '折叠不得标读（o 只在展开方向标读）')
 })
 
 /* ==================== C4-b：候选清单「基线零覆盖」判定的收编（2026-10-16） ==================== */
