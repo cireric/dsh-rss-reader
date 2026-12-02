@@ -218,7 +218,7 @@ export const READER_KEY_HELP: ReaderHelpSection[] = [
         bindings: [{ key: 'r', action: 'refreshCount' }, { key: 'R', shift: true, action: 'refreshCount' }] },
       { label: 'f / F', summary: '订阅管理（OPML 导入导出、加源、退订）', scope: 'any',
         bindings: [{ key: 'f', action: 'manageFeeds' }, { key: 'F', shift: true, action: 'manageFeeds' }] },
-      { label: 'Esc', summary: '正文 → 列表；订阅管理 → 列表', scope: 'any',
+      { label: 'Esc', summary: '正文 → 列表；管理页 → 上一页（按返回栈的目标，可能是正文 / 订阅 / 设置 / 精选源 / 列表）', scope: 'any',
         bindings: [{ key: 'Escape', action: 'back' }] },
       { label: '?', summary: '打开 / 关闭本帮助', scope: 'any',
         bindings: [{ key: '?', action: 'help' }] },

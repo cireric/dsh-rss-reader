@@ -21,10 +21,15 @@ export interface NavActionHost {
   setFilter: (filter: 'all' | 'unread' | 'starred') => void
   /** 切作用域前退出正文 / 设置页：`view` / `article` 由列表域的 leaveTransientViews 收回（见 list-actions）。 */
   leaveTransientViews: () => void
+  /**
+   * 进入管理页的统一入口（R16 03 / ADR-0013）：压栈与「已在该视图 = 弹栈」由 store 根上收口。
+   * 这里不自己写 `set({ view })` —— 否则订阅页会绕开返回栈，返回又退化成固定回列表。
+   */
+  enterManagementView: (view: 'feeds') => boolean
 }
 
 export function createNavActions(host: NavActionHost) {
-  const { get, set, reload, persistView, relocateSelection, searchActions, setFilter, leaveTransientViews } = host
+  const { get, set, reload, persistView, relocateSelection, searchActions, setFilter, leaveTransientViews, enterManagementView } = host
 
   /**
    * 切导航选中（左栏点源 / 任务 6 的键位都走这里）。
@@ -113,8 +118,13 @@ export function createNavActions(host: NavActionHost) {
     persistView()
   }
 
-  /** 打开/关闭订阅管理视图（票据 05 搬家时这条注释留在了 store.ts 的 setLayout 头上，06a 顺手归位）。 */
-  const toggleFeeds = (): void => { set({ view: get().view === 'feeds' ? 'list' : 'feeds' }) }
+  /**
+   * 打开 / 关闭订阅管理视图（票据 05 搬家时这条注释留在了 store.ts 的 setLayout 头上，06a 顺手归位）。
+   *
+   * R16 03：不再直接写 view —— 进入时把来源视图压进返回栈，已经在订阅页时再按 = 弹栈。
+   * 这条规则与设置 / 精选源共用 `enterManagementView`，三处各写一份迟早分家。
+   */
+  const toggleFeeds = (): void => { enterManagementView('feeds') }
 
   /** 导出 OPML：拿到文本后交给浏览器下载（File System Access 不可用时退化为 blob 下载）。 */
   // OPML 导入/导出已搬进 src/client/opml-actions.ts（它们不碰 UI 状态，先于订阅域其余部分搬）。

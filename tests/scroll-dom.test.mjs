@@ -877,8 +877,8 @@ test('文件夹内成员行序跟随宿主下发顺序（不是成员数组的�
   await h.settle()
   const doc = h.win.document
 
-  assert.equal(doc.querySelector('[data-rss-nav-row="folder:技术"]').getAttribute('aria-expanded'), 'true',
-    '前置：文件夹已展开，成员行就在左栏')
+  assert.equal(doc.querySelector('[data-rss-folder-toggle="技术"]').getAttribute('aria-expanded'), 'true',
+    '前置：文件夹已展开（aria-expanded 在箭头按钮上），成员行就在左栏')
   assert.deepEqual(folderMemberRows(doc, '技术'), ['b', 'a'],
     '展开的文件夹里，成员行序 = 宿主下发顺序；若读 feedIds 的键序会变成 a、b')
   h.press('f')
@@ -2478,13 +2478,19 @@ test('文件夹展开与折叠同步键盘行序，汇总未读且保留订阅�
   const key = 'folder:技术/工具'
   const folder = () => doc.querySelector('[data-rss-nav-row="' + key + '"]')
   const rows = () => Array.from(doc.querySelectorAll('[data-rss-nav-row]'), (row) => row.getAttribute('data-rss-nav-row'))
-  const cursor = () => doc.querySelector('[data-rss-nav-cursor]')?.getAttribute('data-rss-nav-row')
+  // 光标标记在外层容器（C 的整行高亮需要它），行键仍在名字按钮上 —— 从子元素反查，
+  // `closest` 往上是取不到的。光标停在源行时标记与行键在同一元素上，两条都覆盖。
+  const cursor = () => {
+    const marked = doc.querySelector('[data-rss-nav-cursor]')
+    const row = marked?.hasAttribute('data-rss-nav-row') ? marked : marked?.querySelector('[data-rss-nav-row]')
+    return row?.getAttribute('data-rss-nav-row')
+  }
   const visible = () => h.store.visible().map(({ id }) => id)
   // 面板入口（探索 / 设置 / 精选源）不进左栏，所以键盘行序里只有虚拟视图三行 + 源/文件夹（R15 08 修正）。
   const top = ['filter:all', 'filter:unread', 'filter:starred', key]
   assert.deepEqual(rows(), [...top, 'feed:a', 'feed:b', 'feed:c'])
   assert.equal(folder().getAttribute('data-rss-nav-badge'), '2')
-  assert.equal(folder().getAttribute('aria-expanded'), 'true')
+  assert.equal(doc.querySelector('[data-rss-folder-toggle="技术/工具"]').getAttribute('aria-expanded'), 'true')
 
   h.store.selectNav({ kind: 'feed', feedId: 'a' })
   assert.deepEqual(visible(), ['first'])
@@ -2494,14 +2500,15 @@ test('文件夹展开与折叠同步键盘行序，汇总未读且保留订阅�
   h.press('O', true)
   await h.settle()
   assert.deepEqual(rows(), [...top, 'feed:c'])
-  assert.equal(folder().getAttribute('aria-expanded'), 'false')
+  assert.equal(doc.querySelector('[data-rss-folder-toggle="技术/工具"]').getAttribute('aria-expanded'), 'false')
   assert.equal(folder().getAttribute('data-rss-nav-badge'), '2')
   h.press('N', true)
   await h.settle()
   assert.equal(cursor(), 'feed:c')
   assert.deepEqual(visible(), ['first'])
 
-  folder().click()
+  // 名字按钮现在 = 进入文件夹；展开/折叠是箭头按钮（C 的两个动作各有入口）
+  doc.querySelector('[data-rss-folder-toggle="技术/工具"]').click()
   await h.settle()
   assert.deepEqual(rows(), [...top, 'feed:a', 'feed:b', 'feed:c'])
   h.press('N', true)
@@ -2510,6 +2517,180 @@ test('文件夹展开与折叠同步键盘行序，汇总未读且保留订阅�
   h.store.setShowUnread(false)
   await h.settle()
   assert.equal(folder().hasAttribute('data-rss-nav-badge'), false)
+})
+
+test('订阅源树（C）：文件夹图标 / 名称 13px·600 / 24×24 箭头 / 虚线导引 / 5px 叶子点 / 选中两套', skip, async () => {
+  const h = await mountReader({
+    items: [
+      item({ id: 'a1', feedId: 'a' }),
+      item({ id: 'b1', feedId: 'b' }),
+      item({ id: 'c1', feedId: 'c' }),
+    ],
+    feeds: [
+      { id: 'a', title: '源 A', folder: '技术' },
+      { id: 'b', title: '源 B', folder: '技术' },
+      { id: 'c', title: '源 C' },
+    ],
+    folders: [{ name: '技术', feedIds: ['a', 'b'] }],
+  })
+  await h.store.load('overview')
+  await h.settle()
+  const doc = h.win.document
+  const folderRow = doc.querySelector('[data-rss-folder-row="技术"]')
+  assert.ok(folderRow !== null, '订阅源树必须把文件夹画成一个整行容器（C 的整行高亮挂在外层）')
+
+  const icon = folderRow.querySelector('[data-rss-folder-icon]')
+  assert.ok(icon !== null, '文件夹行必须有图标')
+  assert.equal(icon.style.width, '16px', '文件夹图标 16px')
+  assert.equal(icon.style.height, '16px', '文件夹图标 16px')
+  assert.equal(icon.style.color, 'var(--rss-muted)', '文件夹图标用 --rss-muted')
+  const iconSvg = icon.querySelector('svg')
+  assert.ok(iconSvg !== null, '文件夹图标必须是 SVG（不是 emoji / 字符）')
+  assert.equal(iconSvg.getAttribute('width'), '16')
+  assert.equal(iconSvg.getAttribute('height'), '16')
+
+  const name = folderRow.querySelector('[data-rss-nav-row="folder:技术"]')
+  assert.ok(name !== null, '行键 data-rss-nav-row 留在名字按钮上')
+  assert.equal(name.style.fontSize, '13px', '文件夹名称 13px')
+  assert.equal(name.style.fontWeight, '600', '文件夹名称 600')
+
+  const chevron = folderRow.querySelector('[data-rss-folder-toggle="技术"]')
+  assert.ok(chevron !== null, '箭头必须有独立的 data-rss-folder-toggle')
+  assert.equal(chevron.style.width, '24px', '箭头点击区 24×24')
+  assert.equal(chevron.style.height, '24px', '箭头点击区 24×24')
+  assert.equal(chevron.style.color, 'var(--rss-muted)', '箭头默认 --rss-muted（hover 转 --rss-fg 由样式表负责）')
+  const count = folderRow.querySelector('[data-rss-folder-count]')
+  assert.ok(count !== null, '文件夹行必须有未读计数')
+  assert.equal(count.style.fontSize, '12px', '计数 12px')
+  assert.equal(count.style.color, 'var(--rss-faint)', '计数用 --rss-faint')
+  assert.equal(count.textContent, '2', '计数 = 成员源未读之和')
+  const chevronSvg = chevron.querySelector('svg')
+  assert.ok(chevronSvg !== null, '箭头必须是 SVG chevron')
+  assert.equal(chevronSvg.getAttribute('width'), '14')
+  assert.equal(chevronSvg.getAttribute('height'), '14')
+  assert.equal(chevronSvg.getAttribute('stroke-width'), '1.6')
+  assert.equal(chevron.getAttribute('aria-expanded'), 'true', 'aria-expanded 在箭头上')
+
+  const children = doc.querySelector('[data-rss-folder-children="技术"]')
+  assert.ok(children !== null, '展开的文件夹必须有子源容器')
+  assert.equal(children.style.borderInlineStart, '1px dashed var(--rss-line)', '子源外层画 1px 虚线左导引')
+  const leaf = children.querySelector('[data-rss-nav-row="feed:a"]')
+  assert.ok(leaf !== null, '子源行在子源容器里')
+  const dot = leaf.querySelector('[data-rss-nav-leaf-dot]')
+  assert.ok(dot !== null, '每个子源前必须有叶子圆点')
+  assert.equal(dot.style.width, '5px')
+  assert.equal(dot.style.height, '5px')
+  assert.equal(dot.style.borderRadius, '50%')
+
+  // 进入文件夹：整行圆角高亮，名字转 --rss-fg（两条选中态各按 C 的规则）
+  name.click()
+  await h.settle()
+  assert.deepEqual({ ...h.store.get().navSelection }, { kind: 'folder', folder: '技术' })
+  assert.equal(folderRow.getAttribute('data-rss-nav-selected'), '', '文件夹的选中标记挂外层容器')
+  assert.equal(folderRow.style.borderRadius, '8px', '选中文件夹是圆角 8px')
+  assert.equal(folderRow.style.backgroundColor, 'rgb(238, 242, 255)', '选中文件夹背景 #eef2ff')
+  assert.equal(name.style.color, 'var(--rss-fg)', '选中文件夹的名字转 --rss-fg')
+
+  // 源行仍是现有整行高亮：标记挂在行本身，底色交给全局 --rss-selected 规则
+  leaf.click()
+  await h.settle()
+  const feedRow = doc.querySelector('[data-rss-nav-row="feed:a"]')
+  assert.equal(feedRow.getAttribute('data-rss-nav-selected'), '', '选中源仍用现有 data-rss-nav-selected 整行高亮')
+  assert.equal(feedRow.style.backgroundColor, '', '源行不写内联底色，继续走全局 --rss-selected 规则')
+})
+
+test('订阅源与标签之间的分割线：有标签才渲染，且位置在最后一个源行之后', skip, async () => {
+  const h = await mountReader({
+    items: [
+      item({ id: 'a1', feedId: 'a' }),
+      item({ id: 'b1', feedId: 'b', tagIds: ['t1'] }),
+    ],
+    feeds: [{ id: 'a', title: '源 A', folder: '技术' }, { id: 'b', title: '源 B' }],
+    folders: [{ name: '技术', feedIds: ['a'] }],
+    tags: [{ id: 't1', name: '标签一' }],
+  })
+  await h.store.load('overview')
+  await h.settle()
+  const doc = h.win.document
+  const divider = doc.querySelector('[data-rss-tag-divider]')
+  assert.ok(divider !== null, '有标签时源区与标签区之间必须有分割线')
+  assert.equal(divider.getAttribute('role'), 'separator')
+  assert.equal(divider.style.flex, '0 0 1px')
+  assert.equal(divider.style.background, 'var(--rss-line)')
+  assert.equal(divider.style.margin, '6px 8px')
+
+  const lastSource = doc.querySelector('[data-rss-nav-row="feed:b"]')
+  const tagRow = doc.querySelector('[data-rss-nav-row="tag:t1"]')
+  assert.ok(lastSource !== null, '前置：未归档源仍渲染')
+  assert.ok(tagRow !== null, '前置：标签行仍渲染')
+  const followedBy = (a, b) => (a.compareDocumentPosition(b) & h.win.Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+  assert.equal(followedBy(lastSource, divider), true, '分割线必须在最后一个源行之后')
+  assert.equal(followedBy(divider, tagRow), true, '分割线必须在第一个标签行之前')
+
+  // C 只改订阅源树：标签行仍是原来的 # 行（没被包成胶囊），顶部虚拟视图也保持原行样式。
+  assert.equal(tagRow.textContent.startsWith('# 标签一'), true, '标签行仍是 # 前缀')
+  assert.equal(tagRow.style.padding, '7px 10px', '标签行沿用原 ROW_STYLE')
+  assert.equal(tagRow.style.borderRadius, '6px', '标签行沿用原 ROW_STYLE')
+  const allRow = doc.querySelector('[data-rss-nav-row="filter:all"]')
+  assert.ok(allRow !== null, '前置：顶部虚拟视图仍在')
+  assert.equal(allRow.style.padding, '7px 10px', '虚拟视图沿用原 ROW_STYLE')
+  assert.equal(allRow.style.borderRadius, '6px', '虚拟视图沿用原 ROW_STYLE')
+})
+
+test('没有标签时源区与标签区之间不渲染分割线', skip, async () => {
+  const h = await mountReader({
+    items: [item({ id: 'a1', feedId: 'a' })],
+    feeds: [{ id: 'a', title: '源 A' }],
+  })
+  await h.store.load('overview')
+  await h.settle()
+  assert.equal(h.win.document.querySelector('[data-rss-tag-divider]'), null,
+    '没有标签时整条分割线不存在（不是空 div）')
+})
+
+test('文件夹两个动作：名字进入、箭头只折叠；没有 ↗；Enter / Space 各走各的', skip, async () => {
+  const h = await mountReader({
+    items: [item({ id: 'a1', feedId: 'a' }), item({ id: 'b1', feedId: 'b' })],
+    feeds: [{ id: 'a', title: '源 A', folder: '技术' }, { id: 'b', title: '源 B', folder: '技术' }],
+    folders: [{ name: '技术', feedIds: ['a', 'b'] }],
+  })
+  await h.store.load('overview')
+  await h.settle()
+  const doc = h.win.document
+  const nav = doc.querySelector('[data-rss-nav]')
+  assert.equal(nav.textContent.includes('↗'), false, 'C 树形删掉了 ↗ 按钮')
+  const name = () => doc.querySelector('[data-rss-folder-open="技术"]')
+  const arrow = () => doc.querySelector('[data-rss-folder-toggle="技术"]')
+  assert.ok(name() !== null, 'data-rss-folder-open 保留在名字按钮上')
+  assert.equal(name().getAttribute('data-rss-nav-row'), 'folder:技术', '名字按钮同时是行键所在')
+  assert.ok(arrow() !== null)
+  assert.equal(arrow().getAttribute('aria-expanded'), 'true')
+
+  // 键盘：名字按钮有焦点时 Enter = 进入文件夹（不是折叠）
+  name().focus()
+  const enter = new h.win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+  name().dispatchEvent(enter)
+  await h.settle()
+  assert.equal(enter.defaultPrevented, true, 'Enter 必须由名字按钮自己接管，不留给浏览器默认点击')
+  assert.deepEqual({ ...h.store.get().navSelection }, { kind: 'folder', folder: '技术' }, 'Enter 进入文件夹')
+  assert.equal(doc.querySelector('.dsh-rss-toolbar-title strong').textContent, '技术', '右栏切到该文件夹')
+
+  // 点箭头只折叠：作用域不变，右栏不切
+  arrow().click()
+  await h.settle()
+  assert.deepEqual({ ...h.store.get().navSelection }, { kind: 'folder', folder: '技术' }, '点箭头不改作用域')
+  assert.equal(arrow().getAttribute('aria-expanded'), 'false', '箭头反映折叠态')
+  assert.equal(doc.querySelector('[data-rss-nav-row="feed:a"]'), null, '折叠后子源行消失')
+  assert.equal(doc.querySelector('.dsh-rss-toolbar-title strong').textContent, '技术', '右栏仍是该文件夹')
+
+  // 键盘：箭头有焦点时 Space = 展开，且必须 stopPropagation（否则同时触发全局翻页）
+  arrow().focus()
+  const space = new h.win.KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true })
+  arrow().dispatchEvent(space)
+  await h.settle()
+  assert.equal(space.defaultPrevented, true, 'Space 必须被箭头接管并阻止全局翻页')
+  assert.equal(arrow().getAttribute('aria-expanded'), 'true', 'Space 展开文件夹')
+  assert.ok(doc.querySelector('[data-rss-nav-row="feed:a"]') !== null, '展开后子源行回来')
 })
 
 test('文件夹浏览：空目录可见，进入后只显示成员条目，空目录有明确空状态', skip, async () => {
@@ -6718,4 +6899,137 @@ test('FR-02 A13（全量在飞）：state.loading 为真时失败横幅里所有
   assert.equal(h.store.get().loading, false, '放行后全量落地')
   assert.deepEqual(buttons().map((button) => button.disabled), [false, false],
     '全量落地后单源刷新按钮必须恢复可点（loading 不许卡在真）')
+})
+
+/* ==================== R16 03：返回栈（视图层） ==================== */
+
+/**
+ * 这一组只钉**视图层**的返回目标与按钮文案（ADR-0013 / spec §4.2）：
+ * 正文 → 订阅 → 设置 → 摘要卡这几层能不能逐级弹回去，而不是一律回列表。
+ * 正文 `scrollTop` 的记忆属于票据 04，不在这里断言。
+ */
+
+/** 打开一篇正文，再进订阅管理页。返回 mountReader 与正文列，供返回栈用例共用。 */
+async function openArticleThenFeeds(h) {
+  await openArticle(h)
+  assert.equal(h.press('F'), true, 'F 在正文页必须可用')
+  await h.waitFor(() => h.store.get().view === 'feeds', { label: '订阅管理页上屏' })
+  await h.settle()
+}
+
+test('R16 03 返回栈（两级）：正文 → 订阅页 → Esc = 回到正文，按钮写「返回正文」', skip, async () => {
+  const h = await mountReader({
+    items: [item({ id: 'a1', feedId: 'a' })],
+    article: { itemId: 'a1', title: 'ART', blocks: [{ kind: 'p', text: '正文段落。' }] },
+  })
+  try {
+    await openArticleThenFeeds(h)
+    const back = h.win.document.querySelector('[data-rss-feeds-back]')
+    assert.ok(back !== null, '订阅管理页必须有返回按钮')
+    assert.equal(back.textContent, '← 返回正文（Esc）', '按钮文案按弹栈目标写，不是固定「返回列表」')
+    assert.deepEqual(h.store.get().returnStack, ['article'], '来源视图（正文）已压栈')
+
+    assert.equal(h.press('Escape'), true, 'Esc 在订阅页必须被接管')
+    await h.waitFor(() => h.store.get().view === 'article', { label: 'Esc 回正文' })
+    await h.settle()
+    assert.ok(h.win.document.querySelector('article.dsh-rss-article-column') !== null, '回到的是原来的正文面')
+    assert.deepEqual(h.store.get().returnStack, [], '弹完栈为空')
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('R16 03 返回栈（三级）：正文 → 订阅 → 设置 → 返回 = 订阅 → 返回 = 正文 → Esc = 列表', skip, async () => {
+  const h = await mountReader({
+    items: [item({ id: 'a1', feedId: 'a' })],
+    article: { itemId: 'a1', title: 'ART', blocks: [{ kind: 'p', text: '正文段落。' }] },
+  })
+  try {
+    await openArticleThenFeeds(h)
+    h.win.document.querySelector('[data-rss-settings-open]').click()
+    await h.waitFor(() => h.store.get().view === 'settings', { label: '设置页上屏' })
+    await h.settle()
+    assert.deepEqual(h.store.get().returnStack, ['article', 'feeds'], '设置页的来源是订阅页，不是列表')
+    assert.equal(h.win.document.querySelector('[data-rss-settings-back]').textContent,
+      '← 返回订阅（Esc）', '设置页按钮指向栈顶的订阅页')
+
+    assert.equal(h.press('Escape'), true)
+    await h.waitFor(() => h.store.get().view === 'feeds', { label: '第一层返回 → 订阅页' })
+    await h.settle()
+    assert.equal(h.win.document.querySelector('[data-rss-feeds-back]').textContent,
+      '← 返回正文（Esc）', '回到订阅页后按钮改为指向正文')
+
+    assert.equal(h.press('Escape'), true)
+    await h.waitFor(() => h.store.get().view === 'article', { label: '第二层返回 → 正文' })
+    await h.settle()
+
+    assert.equal(h.press('Escape'), true)
+    await h.waitFor(() => h.store.get().view === 'list', { label: '正文 Esc → 列表' })
+    assert.deepEqual(h.store.get().returnStack, [], '全部弹空')
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('R16 03 返回栈（复位）：订阅页点左栏导航 = 回列表且清栈，再按 Esc 不回正文', skip, async () => {
+  const h = await mountReader({
+    items: [item({ id: 'a1', feedId: 'a' })],
+    feeds: [{ id: 'a', title: '源 A' }],
+    article: { itemId: 'a1', title: 'ART', blocks: [{ kind: 'p', text: '正文段落。' }] },
+  })
+  try {
+    await openArticleThenFeeds(h)
+    const row = h.win.document.querySelector('[data-rss-nav-row="feed:a"]')
+    assert.ok(row !== null, '前置：左栏有源行')
+    row.click()
+    await h.waitFor(() => h.store.get().view === 'list', { label: '点左栏回到列表' })
+    await h.settle()
+    assert.deepEqual(h.store.get().returnStack, [], '进入新作用域即清栈（旧正文位置不再有意义）')
+    assert.equal(h.press('Escape'), false, '列表页本来就不拦 Esc（没有返回目标时不抢浏览器的键）')
+    assert.equal(h.store.get().view, 'list', '栈已清：Esc 不许再弹回正文')
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('R16 03 返回栈（精选源）：正文 → 订阅 → 精选源 → Esc = 订阅 → Esc = 正文；精选源 → 设置 → 返回 = 精选源', skip, async () => {
+  const h = await mountReader({
+    items: [item({ id: 'a1', feedId: 'a' })],
+    article: { itemId: 'a1', title: 'ART', blocks: [{ kind: 'p', text: '正文段落。' }] },
+  })
+  try {
+    await openArticleThenFeeds(h)
+    h.win.document.querySelector('[data-rss-source-pack-open]').click()
+    await h.waitFor(() => h.store.get().view === 'sourcePack', { label: '精选源上屏' })
+    await h.settle()
+    assert.deepEqual(h.store.get().returnStack, ['article', 'feeds'])
+    assert.equal(h.win.document.querySelector('[data-rss-pack-back]').textContent,
+      '← 返回订阅（Esc）', '精选源按钮指向栈顶的订阅页')
+
+    assert.equal(h.press('Escape'), true)
+    await h.waitFor(() => h.store.get().view === 'feeds', { label: '精选源 Esc → 订阅' })
+    await h.settle()
+    assert.equal(h.win.document.querySelector('[data-rss-feeds-back]').textContent, '← 返回正文（Esc）')
+
+    assert.equal(h.press('Escape'), true)
+    await h.waitFor(() => h.store.get().view === 'article', { label: '订阅 Esc → 正文' })
+    await h.settle()
+
+    // 另一条链：精选源 → 设置 → 返回 = 精选源（文案「返回精选源」）
+    h.press('F')
+    await h.waitFor(() => h.store.get().view === 'feeds', { label: '回订阅页' })
+    await h.settle()
+    h.win.document.querySelector('[data-rss-source-pack-open]').click()
+    await h.waitFor(() => h.store.get().view === 'sourcePack', { label: '再进精选源' })
+    await h.settle()
+    h.win.document.querySelector('[data-rss-settings-open]').click()
+    await h.waitFor(() => h.store.get().view === 'settings', { label: '精选源 → 设置' })
+    await h.settle()
+    assert.equal(h.win.document.querySelector('[data-rss-settings-back]').textContent,
+      '← 返回精选源（Esc）', '设置页按钮指向栈顶的精选源')
+    assert.equal(h.press('Escape'), true)
+    await h.waitFor(() => h.store.get().view === 'sourcePack', { label: '返回精选源' })
+  } finally {
+    h.cleanup()
+  }
 })

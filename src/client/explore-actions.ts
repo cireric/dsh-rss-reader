@@ -18,7 +18,7 @@ import type { ExploreState, ReaderStoreDeps, StateSlice } from './store.js'
 export interface ExploreActionHost {
   // 跨域登记：view（进入 / 退出探索页），与设置页同一条呈现规则。
   get: () => StateSlice<'explore' | 'onlyRunnable' | 'rsshubSettings' | 'view'>
-  set: (patch: Partial<StateSlice<'explore' | 'onlyRunnable' | 'view'>>) => void
+  set: (patch: Partial<StateSlice<'explore' | 'onlyRunnable' | 'returnStack' | 'view'>>) => void
   rpc: ReaderStoreDeps['rpc']
   /**
    * 订阅的唯一入口（feed-actions 的 addFeed）。探索只把拼好的 URL 交给它，
@@ -145,15 +145,20 @@ export function createExploreActions(host: ExploreActionHost) {
     }
   }
 
-  /** 打开探索：整份新状态 + 第一页。每次打开都重新请求（宿主侧 12h 缓存负责不重复出网）。 */
+  /**
+   * 打开探索：整份新状态 + 第一页。每次打开都重新请求（宿主侧 12h 缓存负责不重复出网）。
+   *
+   * R16 03 / ADR-0013：进入探索时清空返回栈 —— 探索离开即丢弃（D14），它永远不会成为
+   * 返回目标；不清的话，从探索进设置再返回会落到一块没有内容的主栏。
+   */
   const openExplore = (): void => {
     if (get().view === 'explore') return
-    set({ view: 'explore', explore: emptyExplore() })
+    set({ view: 'explore', explore: emptyExplore(), returnStack: [] })
     void fetchFirstPage()
   }
 
-  /** 关闭即整份丢弃（D14）：下一次打开回到干净状态。 */
-  const closeExplore = (): void => { set({ view: 'list', explore: undefined }) }
+  /** 关闭即整份丢弃（D14）：下一次打开回到干净状态；离开探索同样清栈（ADR-0013）。 */
+  const closeExplore = (): void => { set({ view: 'list', explore: undefined, returnStack: [] }) }
 
   /**
    * 改查询条件：q / category / namespace 任一变化 ⇒ 已加载行与游标作废，重新取第一页。

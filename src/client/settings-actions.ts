@@ -60,10 +60,17 @@ export interface SettingsActionHost {
   log: ReaderStoreDeps['log']
   /** 统一通知队列（FR-03 02）：恢复默认成功不再写 `state.notice`。 */
   notify: (level: NoticeLevel, message: string) => void
+  /**
+   * 进入管理页的统一入口（R16 03 / ADR-0013）：压栈 + 已在该视图 = 弹栈。
+   * 返回值 false 表示这一下其实是弹栈，调用方别再触发一次取数。
+   */
+  enterManagementView: (view: 'settings') => boolean
+  /** 所有返回入口共用的弹栈（空栈兜底回列表）。 */
+  goBack: () => void
 }
 
 export function createSettingsActions(host: SettingsActionHost) {
-  const { get, set, rpc, log, notify } = host
+  const { get, set, rpc, log, notify, enterManagementView, goBack } = host
 
   /**
    * 正在飞的取数。设置页每次进入都重取（值可能被另一个入口或直接改文件变过），
@@ -303,17 +310,23 @@ export function createSettingsActions(host: SettingsActionHost) {
     }
   }
 
-  /** 进入设置页并取一次快照。返回固定回列表（D20：不记 prevView）。 */
+  /**
+   * 进入设置页并取一次快照。
+   *
+   * R16 03 起不再固定「返回列表」（D20 已被 ADR-0013 取代）：进入时把来源视图压进返回栈，
+   * 于是从正文 / 订阅页 / 精选源进来都能回到原处。
+   */
   const openSettings = (): void => {
-    set({ view: 'settings' })
+    if (!enterManagementView('settings')) return
     void loadSettings()
     // 池子与 settings 是两处数据：进设置页时一并取，别让 RSSHub 分区先闪一屏空值。
     void loadRsshubSettings()
   }
 
-  const closeSettings = (): void => { set({ view: 'list' }) }
+  /** 关闭设置页 = 弹返回栈（空栈兜底回列表，不再是固定回列表）。 */
+  const closeSettings = (): void => { goBack() }
 
-  /** 工具栏按钮与既有「订阅」按钮同型：再点一次回列表。 */
+  /** 工具栏按钮与既有「订阅」按钮同型：再点一次 = 弹栈。 */
   const toggleSettings = (): void => {
     if (get().view === 'settings') closeSettings()
     else openSettings()

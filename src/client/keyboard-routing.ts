@@ -329,7 +329,10 @@ export function routeKey(event: KeyboardEvent, ctx: KeyRoutingCtx): void {
     // r：刷新未读计数（只重取本地视图，不抓取 —— 规格不变量 1）
     case 'refreshCount': run(() => { void store.refreshCount() }); break
     case 'manageFeeds': run(() => store.toggleFeeds()); break
-    // Esc：帮助浮窗 → 灯箱 → 正文 → 订阅管理 → 探索 → 设置 → 列表。列表态不拦截（不抢弹层的 Esc）
+    // Esc：帮助浮窗 → 灯箱 → 正文 → 管理页（弹返回栈）。列表态不拦截（不抢弹层的 Esc）
+    //
+    // R16 03 / ADR-0013：管理页的「返回」不再固定回列表 —— toggleFeeds / closeSettings /
+    // closeSourcePack 三个入口统一弹栈；正文的 Esc 仍只关正文（不弹栈：正文是阅读面，不是管理页）。
     case 'back':
       // 帮助浮窗优先：开着帮助时 Esc **只**关帮助 —— 否则在正文页按 Esc 会「浮窗与文章一起
       // 消失」，而读者只是想收掉那张挡住视线的卡片（用户拍板的三个关闭出口之一）。
@@ -341,13 +344,13 @@ export function routeKey(event: KeyboardEvent, ctx: KeyRoutingCtx): void {
       if (ctx.transient.state.markAllConfirm) { run(() => ctx.transient.commands.setMarkAllConfirm(false)); break }
       if (ctx.transient.state.lightboxSrc !== undefined) { run(() => ctx.transient.commands.closeLightbox()); break }
       if (view === 'article') { event.preventDefault(); store.closeArticle(); break }
+      // 订阅页：再按入口 = 弹栈（来源可能是正文 / 设置 / 精选源 —— 不是固定回列表）。
       if (view === 'feeds') { event.preventDefault(); store.toggleFeeds(); break }
-      // 探索与设置同级：返回固定回列表（不记来源视图，D20）。
+      // 探索：离开即丢弃（D14），进出探索都清过返回栈，所以这里回落列表而不是某个管理页。
       if (view === 'explore') { event.preventDefault(); store.closeExplore(); break }
-      // 设置页与订阅管理同级：返回固定回列表，不记来源视图（D20 —— 记 prevView 会把
-      // ArticleView 的重挂与正文滚动恢复牵进来，收益低于风险）。
+      // 设置页：弹栈（ADR-0013 取代 D20 的「固定回列表」）。
       if (view === 'settings') { event.preventDefault(); store.closeSettings(); break }
-      // 精选源（R15 08）：Esc 固定回列表，与设置 / 探索同一条收口。
+      // 精选源（R15 08）：同样弹栈，来源可能是订阅 / 设置 / 正文。
       if (view === 'sourcePack') { event.preventDefault(); store.closeSourcePack(); break }
       return
     // 视图密度只在条目流上有意义（在正文页/订阅管理页按 1/2 不该改背后的列表）
