@@ -213,6 +213,13 @@ ID 内部是 64 位数字，对外有两种表示：
 | `shift-o` | navigation open subscription | 打开导航中选中的订阅或文件夹 |
 | `-` / `=` | zoom out / in | 缩小/放大当前条目字号 |
 
+> **注（2026-12-02，R16 查证）**：本表对 `j/k` 只写了 "selects"，但多份当年资料与复刻实现一致指向：
+> **`j/k` 跳转时展开落点条目并标已读，`n/p` 才是只移动不展开**。证据：2013 年 NewsBlur 论坛的 GR 用户逐条回忆
+> （`j`: skip to next story, expand it, mark it as read；`n`: skip；`return`: expand/collapse, mark read upon expansion）、
+> `g2ttrss-mobile` README（`j` - Jump and expand next item）、2008 年 dan.hersam.com 快捷键清单
+> （`k/j` – navigate up and down and expand feeds）。官方原文没有这句话，故标 **【B】**。
+> 本仓库 R16 起按此实现，见 `.scratch/r16-reader-ux/spec.md` 附录 A。另外，本仓库的 `shift+o` 对文件夹保持**折叠/展开**（GR 是 navigation open），见 R16 spec §4.1.2——这是有意偏离，不是漏实现。
+
 **Acting on Items**
 
 | 键 | 名称 | 行为 |
