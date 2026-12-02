@@ -1431,6 +1431,28 @@ export const MUTATIONS = [
     //    仍只命中一次，且判定语义不变（去掉的仍是 markRead）。
     from: '\t\t\t\trememberSelection();\n\t\t\t\tmarkRead(itemId);',
     to: '\t\t\t\trememberSelection();' },
+  // ── R16-05 列表 GR 三键 ────────────────────────────────────────────────
+  // 把 n/p 也接到「展开 + 标读」上：列表里 n 变成 j。判据是 keyboard-routing 的 n/p 用例
+  //（n 只许调 selectRelative，多调 setExpanded / activate 即红）。这是本轮最关键的一条语义分界。
+  { id: 'client-np 也展开标读', file: 'lib/client.js',
+    judges: ['keyboard-routing.test.mjs'],
+    judgeTests: ['n/p 列表页只移动选中：不展开、不标读（与 j/k 唯一的差别）'],
+    from: 'moveInList(direction, false);',
+    to: 'moveInList(direction, true);' },
+  // o 的折叠方向不标读（D4）。改成无条件 activate 后，收起一条未读条目也会把它标掉；
+  // 判据是 keyboard-routing 的 o 用例（closed 分支断言不许调 activate / markRead）。
+  { id: 'client-o 折叠也标读', file: 'lib/client.js',
+    judges: ['keyboard-routing.test.mjs'],
+    judgeTests: ['o 键在列表页翻转展开：已展开则收起，否则展开当前行并标已读'],
+    from: 'if (next === selected) store.activate(selected);',
+    to: 'store.activate(selected);' },
+  // 行内 Enter 的 target 守卫（D4）：删掉后行内「保持未读 / 打开原站」的 Enter 冒泡成 o，
+  // 把正在看的展开行收起。判据是 scroll-dom 的行内 Enter 用例。
+  { id: 'client-行内 Enter 无 target 守卫', file: 'lib/client.js',
+    judges: ['scroll-dom.test.mjs'],
+    judgeTests: ['R16-05 行内 Enter 守卫：只有行自己有焦点才等于 o，行内按钮/链接的 Enter 不触发行激活'],
+    from: 'if (event.target !== event.currentTarget) return;',
+    to: '' },
   { id: 'store-viewPreferences 不校验标签', file: 'lib/store-sqlite.js',
     judges: ['store-sqlite.test.mjs'],
     judgeTests: ['viewPreferences：标签被删之后回落虚拟视图（读侧校验，与已退订的源同一条）'],
