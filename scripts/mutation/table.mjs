@@ -3985,4 +3985,11 @@ export const MUTATIONS = [
     ],
     from: 'tagRows.length > 0 && /* @__PURE__ */',
     to: '/* @__PURE__ */' },
+  // 箭头按钮改成「进入文件夹」：点箭头会切右栏作用域，而 C 要求它只改折叠态。
+  // 「文件夹两个动作」用例里「点箭头不改作用域」当场翻红；与上一条合计覆盖名字/箭头两个入口。
+  { id: 'nav-文件夹箭头改为进入', file: 'lib/client.js',
+    judges: ['scroll-dom.test.mjs'],
+    judgeTests: ['文件夹两个动作：名字进入、箭头只折叠；没有 ↗；Enter / Space 各走各的'],
+    from: 'onClick: (event) => {\n\t\t\t\t\t\t\t\t\t\t\tevent.stopPropagation();\n\t\t\t\t\t\t\t\t\t\t\tonToggleFolder(row.folder);',
+    to: 'onClick: (event) => {\n\t\t\t\t\t\t\t\t\t\t\tevent.stopPropagation();\n\t\t\t\t\t\t\t\t\t\t\tonSelectFolder(row.folder);' },
 ]
