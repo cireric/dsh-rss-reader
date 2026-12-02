@@ -428,6 +428,13 @@ export const MUTATIONS = [
     judgeTests: ['单调性：向下移动时目标滚动位置不减小（不会来回跳）'],
     from: 'if (rowTop >= currentTop && rowTop + rowHeight <= currentTop + containerHeight)',
     to: 'if (rowTop > currentTop && rowTop + rowHeight <= currentTop + containerHeight)' },
+  // R16-01：高行「行首在视口内不动」是「点击展开不跳动」的唯一承重点。删掉它之后高行一律
+  // 返回 rowTop —— 行首本来在视口内（rowTop > currentTop）时会把列表往前拽，点击展开当场跳。
+  { id: 'scroll-高行行首在视口内不动', file: 'lib/list-scroll.js',
+    judges: ['list-scroll.test.mjs'],
+    judgeTests: ['高行：行首已在视口内时不动（点击展开不跳到中段/末尾）'],
+    from: '    if (rowHeight > containerHeight) {\n        return rowTop >= currentTop && rowTop < currentTop + containerHeight ? currentTop : rowTop;\n    }',
+    to: '    if (rowHeight > containerHeight) {\n        return rowTop;\n    }' },
   { id: 'list-scroll-夹取保护', file: 'lib/list-scroll.js',
     judges: ['list-scroll.test.mjs'],
     judgeTests: ['滚动计算对非法输入免疫（NaN/0/负数不该把滚动条写坏）'],

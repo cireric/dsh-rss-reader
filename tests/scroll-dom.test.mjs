@@ -3731,6 +3731,63 @@ test('R2-02 恢复的滚动位置让选中行落到视口外：跟随规则把�
   assert.equal(h.scrollTop(list), 1748, '先恢复 0，再按跟随规则把 b1 带进视口（2000 + 48 - 300）')
 })
 
+/* ──────────────── R16-01：长条目跟随滚动以行首为锚（真 React + jsdom） ──────────────── */
+
+test('R16-01 高行点击展开：行首已在视口内，列表不跳到中段/末尾', skip, async () => {
+  // 病象：点击展开一条比视口高的条目，effect 按展开后的新行高把**行尾**贴到容器底部，
+  // 读者刚点的那一行瞬间跳到中段。行首本来就在视口里，正确行为是原地不动。
+  const h = await mountReader({
+    items: [
+      item({ id: 'short' }),
+      item({ id: 'long', summary: '<p>' + '这是一段足够长的摘要，用来让展开后的行高超过视口。'.repeat(4) + '</p>' }),
+    ],
+  })
+  await h.store.load('overview')
+  await h.settle()
+  const list = h.arm(h.box('list'), { scrollHeight: 5000, clientHeight: 300 })
+  const row = list.querySelector('[data-rss-row="long"]')
+  assert.ok(row !== null, '前置：列表里有长条目这一行')
+  Object.defineProperty(row, 'offsetTop', { value: 200, configurable: true })
+  // 展开前是普通行高（48），展开后高于视口（900）—— 行高随 DOM 里的摘要区出现而变化。
+  Object.defineProperty(row, 'offsetHeight', {
+    configurable: true,
+    get() { return row.querySelector('.dsh-rss-summary') === null ? 48 : 900 },
+  })
+  assert.equal(h.store.get().selectedId, 'short', '前置：首行是当前选中项')
+
+  const main = row.querySelector('.dsh-rss-row-main')
+  assert.ok(main !== null, '前置：行内有可点击的主区')
+  main.click()
+  await h.settle()
+
+  assert.equal(h.store.get().selectedId, 'long', '前置：点击把选中项移到这一行（联动跟随 effect）')
+  assert.notEqual(row.querySelector('.dsh-rss-summary'), null, '前置：点击后该行已展开')
+  assert.equal(h.scrollTop(list), 0, '行首在视口内：展开后不许滚动（旧实现会滚到 200 + 900 - 300 = 800）')
+})
+
+test('R16-01 高行跟随选中：行首在视口外时贴顶，不是贴底', skip, async () => {
+  const h = await mountReader({
+    items: [item({ id: 'short' }), item({ id: 'long', summary: '<p>长条目</p>' })],
+  })
+  await h.store.load('overview')
+  await h.settle()
+  const list = h.arm(h.box('list'), { scrollHeight: 5000, clientHeight: 300 })
+  const shortRow = list.querySelector('[data-rss-row="short"]')
+  const longRow = list.querySelector('[data-rss-row="long"]')
+  assert.ok(shortRow !== null && longRow !== null, '前置：两行都在 DOM 里')
+  Object.defineProperty(shortRow, 'offsetTop', { value: 0, configurable: true })
+  Object.defineProperty(shortRow, 'offsetHeight', { value: 48, configurable: true })
+  Object.defineProperty(longRow, 'offsetTop', { value: 1000, configurable: true })
+  Object.defineProperty(longRow, 'offsetHeight', { value: 900, configurable: true })
+  assert.equal(h.store.get().selectedId, 'short', '前置：首行是当前选中项')
+
+  h.press('j')
+  await h.settle()
+
+  assert.equal(h.store.get().selectedId, 'long', '前置：j 把选中项移到长条目')
+  assert.equal(h.scrollTop(list), 1000, '行首在视口外：必须贴顶（旧实现会贴底到 1600）')
+})
+
 /* ──────────────── R1-03：顶栏时间范围档位（真 React + jsdom + 真 bundle） ──────────────── */
 
 /** R1-03 的固定「现在」：本地自然日边界必须可预测（边界由被测代码用本地日期构造器算）。 */

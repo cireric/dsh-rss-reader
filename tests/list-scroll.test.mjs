@@ -26,6 +26,25 @@ test('越出上边界：顶到容器顶部', () => {
   assert.equal(nextScrollTop(200, H, 0, 40), 0)
 })
 
+test('高行：行首已在视口内时不动（点击展开不跳到中段/末尾）', () => {
+  // 行高 900 > 视口 300：旧实现会把行尾贴底（50 + 900 - 300 = 650），读者眼前的内容会跳走。
+  assert.equal(nextScrollTop(0, H, 50, 900), 0)
+  assert.equal(nextScrollTop(0, H, 260, 900), 0, '行首在视口内即可，行尾超出不影响')
+  assert.equal(nextScrollTop(100, H, 150, 900), 100)
+  assert.equal(nextScrollTop(0, H, 299, 900), 0, '行首恰好还在视口内（下沿开区间）')
+})
+
+test('高行：行首在视口下方时贴顶（不是贴底）', () => {
+  // 旧实现：0 + 320 + 900 - 300 = 920；新语义只保证行首可见。
+  assert.equal(nextScrollTop(0, H, 320, 900), 320)
+  assert.equal(nextScrollTop(0, H, 300, 900), 300, '行首刚好越过视口下沿也算视口外')
+})
+
+test('高行：行首在视口上方时贴顶', () => {
+  assert.equal(nextScrollTop(500, H, 400, 900), 400)
+  assert.equal(nextScrollTop(500, H, 0, 900), 0)
+})
+
 test('单调性：向下移动时目标滚动位置不减小（不会来回跳）', () => {
   let top = 0
   for (let row = 0; row < 40; row += 1) {
