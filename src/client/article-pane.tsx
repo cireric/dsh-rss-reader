@@ -22,7 +22,7 @@ import { foldOf, groupImageBlocks, type ImageFold, type ImageGroup } from '../im
 import { paragraphsOf } from '../html-text.js'
 import { READING_FONT_SIZES, READING_LINE_WIDTHS } from '../preferences.js'
 import type { ReadingPreferences } from '../preferences.js'
-import type { ArticleState } from './store.js'
+import type { ArticleScrollMemory, ArticleState } from './store.js'
 import type { TransientView } from './transient-view-state.js'
 import {
   hasTranslations, translationModelsOf,
@@ -605,7 +605,7 @@ function Lightbox({ src, onClose }: {
   )
 }
 
-export function ArticleView({ article, item, onBack, onRetry, scrollAttr, canPrev, canNext, onPrev, onNext, reading, onReading, onSaveProgress, transient, translation, translationPending, translationMode, onTranslationMode, translateAvailable, translateTarget, onTranslateTarget, onTranslate, onContinueTranslate, onRetranslate, translateConfirm, onConfirmTranslate, onCancelTranslate, onStopTranslate, onRetryBatch }: {
+export function ArticleView({ article, item, onBack, onRetry, scrollAttr, canPrev, canNext, onPrev, onNext, reading, onReading, onSaveProgress, rememberScroll, scrollMemoryOf, transient, translation, translationPending, translationMode, onTranslationMode, translateAvailable, translateTarget, onTranslateTarget, onTranslate, onContinueTranslate, onRetranslate, translateConfirm, onConfirmTranslate, onCancelTranslate, onStopTranslate, onRetryBatch }: {
   article: ArticleState | undefined
   item: ItemView | undefined
   onBack: () => void
@@ -665,6 +665,18 @@ export function ArticleView({ article, item, onBack, onRetry, scrollAttr, canPre
   onRetry: () => void
   /** 记一次阅读进度（M5 02）：只在切换 / 关闭 / 卸载时调，滚动本身不写盘 */
   onSaveProgress: (itemId: string, contentVersion: string, ratio: number) => void
+  /**
+   * 记录正文滚动位置（R16 04）：**滚动监听里持续调用**，只存 store 内存。
+   *
+   * 为什么不能放到卸载 cleanup：那一刻节点已脱离文档，scrollHeight / clientHeight 为 0，
+   * 比例必然成 0（阅读进度写入恒 0 的同一个坑）。滚动过程中记，最后一次就是离开时的位置。
+   */
+  rememberScroll: (itemId: string, contentVersion: string | undefined, top: number, ratio: number) => void
+  /**
+   * 读正文滚动记忆（R16 04）：`itemId` 与 `contentVersion` 都相同才命中。
+   * 恢复点在下面那条既有 restore effect 里 —— 不能在挂载前新开布局 effect（会被归零 effect 覆盖）。
+   */
+  scrollMemoryOf: (itemId: string, contentVersion: string | undefined) => ArticleScrollMemory | undefined
   /** 正文排版偏好（M5 01）：值归 store 所有，本组件只负责照着画、把用户的改动交回去 */
   reading: ReadingPreferences
   onReading: (patch: Partial<ReadingPreferences>) => void
@@ -854,6 +866,26 @@ export function ArticleView({ article, item, onBack, onRetry, scrollAttr, canPre
   useEffect(() => { onStopTranslateRef.current = onStopTranslate }, [onStopTranslate])
   useEffect(() => () => { onStopTranslateRef.current() }, [])
 
+  /**
+   * 正文滚动记忆的两个入口（R16 04）。
+   *
+   * 用 ref 转发而不是把 prop 放进 handleScroll 的依赖数组：滚动监听挂在 DOM 节点上，是长驻
+   * 监听器；依赖一旦变化就会重挂监听，而监听器读到「注册那一刻的旧文章」正是 §3.1 那一族事故。
+   * `rememberScroll` 与 `scrollMemoryOf` 都来自 store 闭包、身份稳定，但这里按同一约定处理。
+   */
+  const rememberScrollRef = useRef(rememberScroll)
+  useEffect(() => { rememberScrollRef.current = rememberScroll }, [rememberScroll])
+  const scrollMemoryOfRef = useRef(scrollMemoryOf)
+  useEffect(() => { scrollMemoryOfRef.current = scrollMemoryOf }, [scrollMemoryOf])
+  /**
+   * 当前正文的元数据：滚动监听据此判断「这次滚动属于哪一篇」。
+   *
+   * 不能直接在 handleScroll 里读 `article`：它的依赖数组是空的（见 attachBox 的稳定引用），
+   * 闭包会永远停在挂载那一刻的 article —— 换篇后仍把位置记到上一篇名下。
+   */
+  const articleRef = useRef<ArticleState | undefined>(article)
+  useEffect(() => { articleRef.current = article }, [article])
+
   /** 贴到底部，并记下这次是我们写的（供 handleScroll 区分用户滚动）。 */
   const pinToBottom = useCallback((box: HTMLDivElement): void => {
     box.scrollTop = edgeTopFor(box.scrollHeight - box.clientHeight, 'bottom')
@@ -863,6 +895,13 @@ export function ArticleView({ article, item, onBack, onRetry, scrollAttr, canPre
   const handleScroll = useCallback((): void => {
     const box = boxRef.current
     if (box === null) return
+    // R16 04：滚动过程中持续记录当前位置（卸载时量不到，见 rememberScroll 的说明）。
+    // 记的是「哪一篇」由 articleRef 现取：换篇后监听器仍挂在同一个容器上。
+    const current = articleRef.current
+    if (current !== undefined) {
+      rememberScrollRef.current(current.itemId, current.contentVersion, box.scrollTop,
+        readingRatioOf(box.scrollTop, box.scrollHeight, box.clientHeight))
+    }
     // 容差 2px：滚动位置是小数、浏览器也可能做亚像素取整，不该因这点偏差误判成用户滚动
     if (Math.abs(box.scrollTop - expectedTopRef.current) > 2) {
       pinnedRef.current = false
@@ -926,6 +965,22 @@ export function ArticleView({ article, item, onBack, onRetry, scrollAttr, canPre
   useEffect(() => {
     const box = boxRef.current
     if (box === null || article === undefined) return
+    /**
+     * 内存记忆优先（R16 04）：从管理页弹回正文时按离开前的像素位置恢复。
+     *
+     * 命中（itemId 与 contentVersion 都相同）时**直接 return**，不执行下面的 reading-progress
+     * 分支 —— 否则一篇带进度的文章从订阅页弹回来会被旧比例覆盖（票据验收 #2 的核心）。
+     * 这一支刻意**不按 bodyState 把关**：回退态正文没有 contentVersion，但它同样要恢复位置。
+     */
+    const memory = scrollMemoryOfRef.current(article.itemId, article.contentVersion)
+    if (memory !== undefined) {
+      // 顺序固定：先写 top 并同步 expectedTopRef（否则 handleScroll 会把这次程序化滚动误判成
+      // 用户滚动、清掉 restoreRatioRef，长高补正随即失效），再把比例交给补正逻辑。
+      box.scrollTop = memory.top
+      expectedTopRef.current = memory.top
+      restoreRatioRef.current = memory.ratio
+      return
+    }
     // 回退态没有 contentVersion，也就没有可恢复的阅读进度（R4-B5）：别拿旧比例去对一段摘要。
     if (bodyState !== 'content') return
     const ratio = article.restoreRatio
@@ -935,7 +990,7 @@ export function ArticleView({ article, item, onBack, onRetry, scrollAttr, canPre
     expectedTopRef.current = top
     // 图片还没进场时内容更矮：记住这个比例，长高时按它补正（用户一动就解除，见 handleScroll）
     restoreRatioRef.current = ratio
-  }, [article?.itemId, article?.loading, article?.failure, article?.restoreRatio, bodyState])
+  }, [article?.itemId, article?.contentVersion, article?.loading, article?.failure, article?.restoreRatio, bodyState])
 
   /**
    * 离开这篇时把「读到哪儿」写回去（M5 02）。
