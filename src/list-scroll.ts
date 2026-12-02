@@ -4,6 +4,10 @@
  * 起因：用户实测 j/k 移到超出可视区时列表纹丝不动（原实现里根本没有滚动代码）。
  * 抽成纯函数是因为真实滚动位置依赖 DOM 尺寸，我无法在浏览器里自测；把**该滚到哪**的
  * 判断独立出来后，"上方越界 / 下方越界 / 已在视内不动"这三种情况都能被测试覆盖。
+ *
+ * 2026-12 补高行分支：条目高于视口时「完整可见」不可能达成，旧算法于是退化成把行尾贴底 ——
+ * 点击展开的那一下会把读者甩到中段/末尾。高行只保证**行首**可见：行首已在视口内就不动
+ * （点击展开本身不该产生位移），在视口外才贴顶。
  */
 export function nextScrollTop(
   currentTop: number,
@@ -11,6 +15,10 @@ export function nextScrollTop(
   rowTop: number,
   rowHeight: number,
 ): number {
+  // 高行：行尾贴底会跳过整屏内容，只按「行首是否可见」判断
+  if (rowHeight > containerHeight) {
+    return rowTop >= currentTop && rowTop < currentTop + containerHeight ? currentTop : rowTop
+  }
   // 已在视口内：不动（避免每次移动都抖动或把选中项顶到边缘）
   if (rowTop >= currentTop && rowTop + rowHeight <= currentTop + containerHeight) return currentTop
   // 越出上边界：把该行顶到容器顶部
