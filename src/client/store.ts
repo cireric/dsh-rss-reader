@@ -75,6 +75,7 @@ import { createSettingsActions, type TranslateRouteSettingsPatch } from './setti
 import { createExploreActions } from './explore-actions.js'
 import { createSourcePackActions, type SourcePackState } from './source-pack-actions.js'
 import { createTagActions } from './tag-actions.js'
+import { popReturn, pushReturn, type ReturnView } from './return-stack.js'
 import { createTranslateActions } from './translate-actions.js'
 import {
   navRowsOf, navCursorKey, nextExpandedOf, memorableSelectionOf, VIRTUAL_VIEWS,
@@ -105,6 +106,20 @@ export interface ArticleState {
    * （能在界面/日志里说明「这个站禁嵌」）。真正内嵌原站页面的路径已整条删除，理由见 article-pane.tsx。
    */
   frameable?: boolean
+}
+
+/**
+ * 正文滚动记忆（R16 04）：只在本会话内存里存在，不是 ReaderState 的一部分。
+ *
+ * `top` 是离开那一刻的像素位置（立即恢复用），`ratio` 是同一位置的比例（图片懒加载把内容
+ * 撑高之后按它补正 —— 像素会指向另一段文字，比例才跟着内容伸缩）。`contentVersion` 缺失
+ * 表示正文处于回退态：回退内容没有版本，但仍要按 `itemId` 恢复位置。
+ */
+export interface ArticleScrollMemory {
+  readonly itemId: string
+  readonly contentVersion: string | undefined
+  readonly top: number
+  readonly ratio: number
 }
 
 /**
@@ -191,6 +206,14 @@ export interface ReaderState {
   undo: { ids: string[] } | undefined
   /** 当前视图：列表 / 正文 / 订阅管理 / 设置 / 探索 / 精选源（后四者同样在主栏内切换） */
   view: 'list' | 'article' | 'feeds' | 'settings' | 'explore' | 'sourcePack'
+  /**
+   * 有界返回栈（R16 03 / ADR-0013）：进入订阅 / 设置 / 精选源 / 探索时把**来源视图**压进来，
+   * 返回时弹栈。探索只作来源、永不入栈（D14）—— 离开即丢弃，作为目标只剩一块空白主栏。
+   *
+   * 为什么不只记一层 prevView：`article → feeds → settings` 会少回一页，而实现省不了几行。
+   * 边界（最多 5 层）与空栈兜底是纯函数 `return-stack.ts` 的唯一实现，这里只存数据。
+   */
+  returnStack: readonly ReturnView[]
   /**
    * 条目流的**视图密度**（GR 的两视图）：expanded 含条目描述/正文摘录，list 只有标题行。
    * 注意与上面的 view 是两条正交的轴：view 决定「看哪个面板」，layout 决定「条目流怎么排」。
@@ -479,7 +502,9 @@ const browserDeps: ReaderStoreDeps = {
  *
  * `view` / `article` 是跨域呈现状态：列表的 openArticle / retryArticle / closeArticle 与 setFilter、
  * 搜索的 submitSearch、导航的 selectNav（经列表域入口）、toggleFeeds 与设置域的 open/closeSettings
- * 都会写 —— 它不属于任何一块的私有 state。
+ * 都会写 —— 它不属于任何一块的私有 state。`returnStack` 与 `view` 同一条：进入管理页的
+ * `enterManagementView` 在根上统一写两者，各域只调入口、不各自拼 set({ view })。
+
  *
  * `loadError`（FR-03 03）同样是列表 / 搜索共用的呈现状态：列表首屏、续页与搜索各写各的失败。
  * **任何一次成功的 overview 落地都会清空它**——包括动作成功后顺手重取的那一次：那时页面内容
@@ -499,7 +524,7 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
   let state: ReaderState = {
     items: [], feeds: [], folders: [], tags: [], unread: 0, unreadSplit: undefined, filter: 'all',
     selectedId: undefined, loading: true, loadError: undefined, undo: undefined,
-    view: 'list', layout: 'list', markAllRange: 'all', displayWindow: 'all', accountWindow: 'all', showUnread: DEFAULT_VIEW_PREFERENCES.showUnread, onlyRunnable: DEFAULT_VIEW_PREFERENCES.onlyRunnable, settings: undefined, settingsError: undefined, rsshubSettings: undefined, rsshubSettingsError: undefined, settingsWarningDismissed: false, explore: undefined, sourcePack: undefined, article: undefined, translations: new Map(), translationMode: 'original', translationInfo: undefined, translateConfirm: undefined, translateTarget: DEFAULT_TARGET_LANGUAGE, translatePending: undefined,
+    view: 'list', returnStack: [], layout: 'list', markAllRange: 'all', displayWindow: 'all', accountWindow: 'all', showUnread: DEFAULT_VIEW_PREFERENCES.showUnread, onlyRunnable: DEFAULT_VIEW_PREFERENCES.onlyRunnable, settings: undefined, settingsError: undefined, rsshubSettings: undefined, rsshubSettingsError: undefined, settingsWarningDismissed: false, explore: undefined, sourcePack: undefined, article: undefined, translations: new Map(), translationMode: 'original', translationInfo: undefined, translateConfirm: undefined, translateTarget: DEFAULT_TARGET_LANGUAGE, translatePending: undefined,
     notices: [], noticeDurationMs: DEFAULT_VIEW_PREFERENCES.noticeDurationMs, feedRefreshBusy: {}, feedRefreshNextAt: {},
     importReport: undefined, discovery: undefined, feedsBusy: false,
     navSelection: { kind: 'virtual' }, perFeedUnread: {}, navVisible: true,
@@ -525,6 +550,43 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
   }
 
   const get = (): ReaderState => state
+
+  /** 管理页的三种目标视图：进入它们时压来源视图；探索同样压来源、但自身永不入栈（D14）。 */
+  type ManagementView = Extract<ReturnView, 'feeds' | 'settings' | 'sourcePack'>
+
+  /**
+   * 弹一次返回栈：所有返回入口（Esc / 页内返回按钮 / 再按一次入口键）共用这一处。
+   *
+   * 空栈兜底回列表，且**不**把 list 压回去：否则「列表 → 订阅 → 返回 → 返回」会多出一层
+   * 不可达的旧历史，下一次进入管理页的返回目标会莫名其妙地变成列表。
+   */
+  const goBack = (): void => {
+    const outcome = popReturn(state.returnStack)
+    set({ view: outcome.view, returnStack: outcome.stack })
+  }
+
+  /**
+   * 进入管理页的统一入口（spec §4.2）：三个 push 入口都走它，别各写一份 set({ view })。
+   *
+   * 三条规则在这里收口：
+   *  ① 已在该视图时再按同一入口 = 弹栈（旧的 toggle 语义，现在与返回共用一条路径）；
+   *  ② 从探索进入不压栈 —— 探索离开即丢弃（D14），压进去的返回目标只会是空白主栏；
+   *  ③ 从探索进入时，若栈顶恰好就是这个目标（探索的来处），弹掉它：留下就是自指的一层，
+   *     返回会原地不动（`feeds → 探索 → F` 这条真实出口）。
+   *
+   * @returns 是否真的进入了目标视图（false = 刚才那一下是弹栈，调用方不要再触发取数）
+   */
+  const enterManagementView = (target: ManagementView): boolean => {
+    if (state.view === target) { goBack(); return false }
+    if (state.view === 'explore') {
+      const stack = state.returnStack[state.returnStack.length - 1] === target
+        ? state.returnStack.slice(0, -1)
+        : state.returnStack
+      set({ view: target, returnStack: stack })
+    } else set({ view: target, returnStack: pushReturn(state.returnStack, state.view) })
+    return true
+  }
+
   /**
    * FR-03 01 通知的模块内状态：定时器、暂停剩余毫秒、暂停深度。
    *
@@ -714,6 +776,43 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
   let listScrollTouched = false
   /** 写盘串行化：记忆按用户动作的先后收敛，不能让两个在飞的请求乱序落库（后发的先到 ⇒ 记忆回退）。 */
   let viewWriteChain: Promise<void> = Promise.resolve()
+
+  /**
+   * 正文滚动记忆（R16 04）：**刻意停在模块内**，与列表滚动位置同型（不进 ReaderState、不落盘）。
+   *
+   * 为什么不进 state：滚动事件一秒几十次，进 state 等于每帧重渲染整个阅读器，而界面没有任何
+   * 一处读它。为什么**必须**在滚动监听里持续记、而不是卸载时量一次：卸载 cleanup 量的是已经
+   * 脱离文档的节点，scrollHeight / clientHeight 都是 0，比例会变成 0（阅读进度写入恒 0 的同一个坑，
+   * 见 spec §1.5）。滚动过程中记，最后一次滚动就是读者离开时看到的位置。
+   *
+   * 形状带 itemId 与 contentVersion：命中要求两者都相同；回退态正文没有版本，用 undefined 表示。
+   * 同时记 top 与 ratio：top 用于立即落位，ratio 用于图片懒加载把内容撑高后按同一段文字补正。
+   */
+  let articleScroll: ArticleScrollMemory | undefined
+
+  /** 记录正文滚动位置（只有滚动监听该调它；见上面那段「为什么不能在卸载时量」）。 */
+  const rememberArticleScroll = (itemId: string, contentVersion: string | undefined, top: number, ratio: number): void => {
+    if (!Number.isFinite(top) || top < 0) return
+    if (!Number.isFinite(ratio) || ratio < 0 || ratio > 1) return
+    articleScroll = { itemId, contentVersion, top, ratio }
+  }
+
+  /** 读正文滚动记忆：itemId 与 contentVersion 都相同才算命中（两个 undefined 也按严格相等匹配）。 */
+  const articleScrollFor = (itemId: string, contentVersion: string | undefined): ArticleScrollMemory | undefined => {
+    const saved = articleScroll
+    if (saved === undefined) return undefined
+    if (saved.itemId !== itemId || saved.contentVersion !== contentVersion) return undefined
+    return saved
+  }
+
+  /**
+   * 丢弃正文滚动记忆（R16 04 的**唯一**清空出口）。
+   *
+   * 调用点：closeArticle、leaveTransientViews（含 feeds 分支）、openArticle / stepArticle 换篇、
+   * flushViewMemory（面板卸载）。离开那个上下文之后，旧位置不再指向读者看到的内容；
+   * 留着只会让下一次打开从半截开始。
+   */
+  const clearArticleScroll = (): void => { articleScroll = undefined }
 
   /**
    * 阅读位置的去抖窗口（R2-01）。
@@ -948,6 +1047,8 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
     viewTouched = false
     listScrollTouched = false
     restoredListScrollTop = undefined
+    // 面板卸载 = 本次会话结束：正文位置也不能留到下一次挂载（R16 04）。
+    clearArticleScroll()
     if (state.displayWindow !== 'all') set({ displayWindow: 'all' })
   }
 
@@ -1008,6 +1109,8 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
     currentListVersion: () => listVersion,
     reload: () => listActions.load('overview'),
     refreshDuplicateHints,
+    // 搜索提交也会离开旧正文（spec §4.2 的清栈点之一）：正文位置同一条清空出口。
+    clearArticleScroll,
   })
 
   // 列表域工厂：setFilter 要清搜索结果（reset 只能经搜索域的入口），所以建在搜索域之后；
@@ -1022,6 +1125,8 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
     viewMemory: { restored: () => viewRestored, read: readViewPreferences, apply: applyRestoredView },
     refreshDuplicateHints,
     notify,
+    // 正文滚动记忆的清理跟着「正文动作 / 切作用域」走：那些入口都在列表域里。
+    clearArticleScroll,
   })
 
   // OPML 域放在最后（const，与搜索/标签同形）。
@@ -1041,6 +1146,7 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
     get, set, reload: () => listActions.load('overview'), persistView, relocateSelection, searchActions,
     setFilter: listActions.setFilter,
     leaveTransientViews,
+    enterManagementView,
   })
 
   const feedActions = createFeedActions({
@@ -1048,7 +1154,9 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
   })
 
   // 设置域（R11 01）：只读快照 + 视图开关。写路径是 02 票的 saveSettings。
-  const settingsActions = createSettingsActions({ get, set, rpc: deps.rpc, log: deps.log, notify })
+  const settingsActions = createSettingsActions({
+    get, set, rpc: deps.rpc, log: deps.log, notify, enterManagementView, goBack,
+  })
 
   // 翻译域（R7 01）：只写 translations；正文块本身归 article，动作只读不写。
   // R7 06：首次外发确认标记复用设置域的保存串行链（走 saveSettings 的 patch，不新开端点）。
@@ -1070,7 +1178,7 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
 
   // 探索域（R8b 04）：订阅只经 feedActions.addFeed（唯一入口），探索自己不碰 feeds 真相。
   const sourcePackActions = createSourcePackActions({
-    get, set, rpc: deps.rpc, now: deps.now, notify,
+    get, set, rpc: deps.rpc, now: deps.now, notify, enterManagementView, goBack,
     // 导入所选走宿主 opmlImport 写完订阅后，订阅列表必须重取（与 opml-actions.importOpml 一致）。
     reload: () => listActions.load('overview'),
   })
@@ -1093,7 +1201,7 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
 
   const exploreActions = createExploreActions({
     get, set, rpc: deps.rpc, addFeed: feedActions.addFeed,
-    persistView, notify,
+    persistView, notify, goBack,
     saveRsshubHideNsfw: settingsActions.saveRsshubHideNsfw,
     // 探索行也必须走**根上的组合动作**：只有它把写盘失败发成错误通知（`settingsActions.
     // hideRsshubNamespace` 自己只记一行日志）。这里曾经传的是裸动作，于是探索页隐藏站点失败时
@@ -1119,6 +1227,13 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
     rememberListScrollTop,
     /** 取一次恢复的滚动位置（按传入的最大可滚位置夹取）；取过即清空，用户已滚过则放弃。 */
     takeListScrollTop,
+    /**
+     * 正文滚动位置（R16 04）：只存内存、不触发渲染、不写盘。
+     * 恢复与清空的判据都在 store 闭包里 —— 多个 store 实例之间天然隔离。
+     */
+    rememberArticleScroll,
+    articleScrollFor,
+    clearArticleScroll,
     ...navActions, ...opmlActions, ...feedActions,
     hideNamespace,
     notify, dismissNotice, pauseNotice, resumeNotice, clearNotices,

@@ -30,6 +30,8 @@ export interface SourcePackViewProps {
   readonly onImport: () => void
   readonly onRestoreSeed: () => void
   readonly onBack: () => void
+  /** 返回按钮文案（R16 03）：由入口按返回栈栈顶算好，本组件不猜目的地。 */
+  readonly backLabel: string
 }
 
 /** 分类筛选项：全部分类 + 每个分类的条数（按清单里第一次出现的顺序）。 */
@@ -189,7 +191,7 @@ function ImportReportBlock(props: { readonly report: NonNullable<SourcePackState
 }
 
 export function SourcePackView(props: SourcePackViewProps): ReactNode {
-  const { state, onQuery, onCategory, onOpenForm, onCloseForm, onDraft, onProbe, onSave, onRemove, onEdit, onEditDraft, onEditSave, onEditCancel, onToggleSelect, onImport, onRestoreSeed, onBack } = props
+  const { state, onQuery, onCategory, onOpenForm, onCloseForm, onDraft, onProbe, onSave, onRemove, onEdit, onEditDraft, onEditSave, onEditCancel, onToggleSelect, onImport, onRestoreSeed, onBack, backLabel } = props
   const categories = categoriesOf(state.entries)
   const visible = visibleEntriesOf(state)
   const hasFilters = state.q.trim() !== '' || state.category !== undefined
@@ -197,6 +199,10 @@ export function SourcePackView(props: SourcePackViewProps): ReactNode {
   return (
     <div className="dsh-rss-pack-page" data-rss-pack-page="">
       <div className="dsh-rss-pack-head">
+        {/* 与订阅管理 / 探索页同一套排布：返回在最左，然后才是标题、元信息与页内动作。
+            标题只在页头出现一次（顶栏仍写面板名「RSS 阅读器」），不重复。 */}
+        <button type="button" className="dsh-rss-btn dsh-rss-btn--ghost" data-rss-pack-back=""
+          onClick={onBack}>{backLabel}</button>
         <span className="dsh-rss-pack-title">精选源</span>
         <span className="dsh-rss-meta" data-rss-pack-seed="">
           内置快照 {state.seed.count} 条 · 采集日 {state.seed.collectedAt || '—'}
@@ -207,8 +213,6 @@ export function SourcePackView(props: SourcePackViewProps): ReactNode {
         </button>
         <button type="button" className="dsh-rss-btn" data-rss-pack-restore=""
           disabled={state.saving} onClick={onRestoreSeed}>恢复内置快照</button>
-        <button type="button" className="dsh-rss-btn dsh-rss-btn--ghost" data-rss-pack-back=""
-          onClick={onBack}>返回列表</button>
       </div>
 
       {state.warning !== undefined && (

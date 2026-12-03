@@ -137,7 +137,7 @@ export const MUTATIONS = [
   // 文件夹计数必须保留同组前面各源的未读数。
   { id: 'folder-未读汇总覆盖同组', file: 'lib/client.js',
     judges: ['scroll-dom.test.mjs'],
-    judgeTests: ['C4-b 判定：行高量不到（offsetHeight=0）时按列表兜底 48 滚，而不是按 0 滚（量错对象的「有值但不正确」是实测事故）', '文件夹展开与折叠同步键盘行序，汇总未读且保留订阅选择'],
+    judgeTests: ['R16-05 列表 n 只移动选中：行高量到 0 也不再按 48px 滚动（旧逐行扫视已退场）', '文件夹展开与折叠同步键盘行序，汇总未读且保留订阅选择'],
     from: '(unreadByFolder.get(feed.folder) ?? 0) + (perFeedUnread[feed.id] ?? 0)', to: '(perFeedUnread[feed.id] ?? 0)' },
   // 搜索刷新可能移动同一条目，跟随滚动必须响应新结果。
   { id: 'search-刷新后跟随同一选中项', file: 'lib/client.js',
@@ -428,6 +428,13 @@ export const MUTATIONS = [
     judgeTests: ['单调性：向下移动时目标滚动位置不减小（不会来回跳）'],
     from: 'if (rowTop >= currentTop && rowTop + rowHeight <= currentTop + containerHeight)',
     to: 'if (rowTop > currentTop && rowTop + rowHeight <= currentTop + containerHeight)' },
+  // R16-01：高行「行首在视口内不动」是「点击展开不跳动」的唯一承重点。删掉它之后高行一律
+  // 返回 rowTop —— 行首本来在视口内（rowTop > currentTop）时会把列表往前拽，点击展开当场跳。
+  { id: 'scroll-高行行首在视口内不动', file: 'lib/list-scroll.js',
+    judges: ['list-scroll.test.mjs'],
+    judgeTests: ['高行：行首已在视口内时不动（点击展开不跳到中段/末尾）'],
+    from: '    if (rowHeight > containerHeight) {\n        return rowTop >= currentTop && rowTop < currentTop + containerHeight ? currentTop : rowTop;\n    }',
+    to: '    if (rowHeight > containerHeight) {\n        return rowTop;\n    }' },
   { id: 'list-scroll-夹取保护', file: 'lib/list-scroll.js',
     judges: ['list-scroll.test.mjs'],
     judgeTests: ['滚动计算对非法输入免疫（NaN/0/负数不该把滚动条写坏）'],
@@ -744,8 +751,10 @@ export const MUTATIONS = [
     // 2026-11-22 R11 01：入口改名 leaveTransientViews 并多收一类 settings，锚点按产物重锚；
     // 本条只抹掉「正文退出」，settings / explore / sourcePack 分支留着 —— 否则多条判定会被同一条变异一起带走。
     // 2026-11-27 R15 08：新增 sourcePack 分支后按产物重锚（仍只抹 article 那一支）。
-    from: '\t\t\tconst leaveTransientViews = () => {\n\t\t\t\tconst view = get().view;\n\t\t\t\tif (view === "article") set({\n\t\t\t\t\tview: "list",\n\t\t\t\t\tarticle: void 0\n\t\t\t\t});\n\t\t\t\telse if (view === "settings") set({ view: "list" });\n\t\t\t\telse if (view === "explore") set({\n\t\t\t\t\tview: "list",\n\t\t\t\t\texplore: void 0\n\t\t\t\t});\n\t\t\t\telse if (view === "sourcePack") set({ view: "list" });\n\t\t\t};',
-    to: '\t\t\tconst leaveTransientViews = () => {\n\t\t\t\tconst view = get().view;\n\t\t\t\tif (view === "article") {\n\t\t\t\t} else if (view === "settings") set({ view: "list" });\n\t\t\t\telse if (view === "explore") set({\n\t\t\t\t\tview: "list",\n\t\t\t\t\texplore: void 0\n\t\t\t\t});\n\t\t\t\telse if (view === "sourcePack") set({ view: "list" });\n\t\t\t};' },
+    // 2026-12-02 R16 03：leaveTransientViews 增补 feeds 分支并清返回栈，按产物再重锚；
+    // 仍只抹 article 那一支 —— 不能让一条变异顺带带走 settings / feeds / explore 的判据。
+    from: '\t\t\t\tif (view === "article") set({\n\t\t\t\t\tview: "list",\n\t\t\t\t\tarticle: void 0,\n\t\t\t\t\treturnStack: []\n\t\t\t\t});',
+    to: '\t\t\t\tif (view === "article") {\n\t\t\t\t}' },
   // 每源未读数的**键域**（2026-10-10）。左栏角标按 feeds 表逐行渲染，键域必须严格 = feeds 表：
   // 删掉「以 feeds 表铺 0」后，0 未读的源会丢键，那一行变成「角标空白」而不是「角标 0」——
   // 界面上无从分辨，是最贵的那类沉默失败。非等价变异：丢键后取值变 undefined，两条测试会红。
@@ -797,7 +806,7 @@ export const MUTATIONS = [
   // 判据由 tests/scroll-dom.test.mjs 的「滚动不误命中左栏」看着（纯函数层看不见这层错位）。
   { id: 'client-左栏也被标成滚动容器', file: 'lib/client.js',
     judges: ['scroll-dom.test.mjs'],
-    judgeTests: ['滚动不误命中左栏：n/p 与空格只滚右栏', 'C4-b 判定：行高量不到（offsetHeight=0）时按列表兜底 48 滚，而不是按 0 滚（量错对象的「有值但不正确」是实测事故）', '刷新搜索后相同选中项移出视口时，列表跟随其新位置', '文件夹浏览：空目录可见，进入后只显示成员条目，空目录有明确空状态'],
+    judgeTests: ['列表 n/p 只移动选中不滚动（R16-05）；空格仍只滚右栏', 'R16-05 列表 n 只移动选中：行高量到 0 也不再按 48px 滚动（旧逐行扫视已退场）', '刷新搜索后相同选中项移出视口时，列表跟随其新位置', '文件夹浏览：空目录可见，进入后只显示成员条目，空目录有明确空状态'],
     // from 照**编译产物**的真实形状写：lib/client.js:634 的 `"data-rss-nav": "",` 是全产物唯一一处
     // （左栏容器只此一个，见 docs/pitfalls.md 一、1.4）。
     from: '"data-rss-nav": "",',
@@ -1424,6 +1433,28 @@ export const MUTATIONS = [
     //    仍只命中一次，且判定语义不变（去掉的仍是 markRead）。
     from: '\t\t\t\trememberSelection();\n\t\t\t\tmarkRead(itemId);',
     to: '\t\t\t\trememberSelection();' },
+  // ── R16-05 列表 GR 三键 ────────────────────────────────────────────────
+  // 把 n/p 也接到「展开 + 标读」上：列表里 n 变成 j。判据是 keyboard-routing 的 n/p 用例
+  //（n 只许调 selectRelative，多调 setExpanded / activate 即红）。这是本轮最关键的一条语义分界。
+  { id: 'client-np 也展开标读', file: 'lib/client.js',
+    judges: ['keyboard-routing.test.mjs'],
+    judgeTests: ['n/p 列表页只移动选中：不展开、不标读（与 j/k 唯一的差别）'],
+    from: 'moveInList(direction, false);',
+    to: 'moveInList(direction, true);' },
+  // o 的折叠方向不标读（D4）。改成无条件 activate 后，收起一条未读条目也会把它标掉；
+  // 判据是 keyboard-routing 的 o 用例（closed 分支断言不许调 activate / markRead）。
+  { id: 'client-o 折叠也标读', file: 'lib/client.js',
+    judges: ['keyboard-routing.test.mjs'],
+    judgeTests: ['o 键在列表页翻转展开：已展开则收起，否则展开当前行并标已读'],
+    from: 'if (next === selected) store.activate(selected);',
+    to: 'store.activate(selected);' },
+  // 行内 Enter 的 target 守卫（D4）：删掉后行内「保持未读 / 打开原站」的 Enter 冒泡成 o，
+  // 把正在看的展开行收起。判据是 scroll-dom 的行内 Enter 用例。
+  { id: 'client-行内 Enter 无 target 守卫', file: 'lib/client.js',
+    judges: ['scroll-dom.test.mjs'],
+    judgeTests: ['R16-05 行内 Enter 守卫：只有行自己有焦点才等于 o，行内按钮/链接的 Enter 不触发行激活'],
+    from: 'if (event.target !== event.currentTarget) return;',
+    to: '' },
   { id: 'store-viewPreferences 不校验标签', file: 'lib/store-sqlite.js',
     judges: ['store-sqlite.test.mjs'],
     judgeTests: ['viewPreferences：标签被删之后回落虚拟视图（读侧校验，与已退订的源同一条）'],
@@ -2027,11 +2058,12 @@ export const MUTATIONS = [
     to: 'for (const name of []) if (!folders.has(name)) folders.set(name, []);' },
   { id: 'folder-进入按钮变成折叠', file: 'lib/client.js',
     judges: ['scroll-dom.test.mjs'],
-    judgeTests: ['文件夹浏览：空目录可见，进入后只显示成员条目，空目录有明确空状态', '当前浏览文件夹：改名迁移范围，删除回到跨源列表'],
-    // 第一个 onSelectFolder 是「进入文件夹」按钮的点击处理器；改成折叠后点击文件夹名不会切范围。
-    // 2026-11-17 重锚：onSelectFolder(row.folder) 在 onClick 与 onKeyDown 各一处；
-    // 带上 onClick 前缀后唯一，保留「只坏鼠标路径」的原意。
-    from: "onClick: (event) => {\n\t\t\t\t\t\t\t\t\t\tevent.stopPropagation();\n\t\t\t\t\t\t\t\t\t\tonSelectFolder(row.folder);", to: "onClick: (event) => {\n\t\t\t\t\t\t\t\t\t\tevent.stopPropagation();\n\t\t\t\t\t\t\t\t\t\tonToggleFolder(row.folder);" },
+    judgeTests: ['文件夹浏览：空目录可见，进入后只显示成员条目，空目录有明确空状态', '当前浏览文件夹：改名迁移范围，删除回到跨源列表', '文件夹两个动作：名字进入、箭头只折叠；没有 ↗；Enter / Space 各走各的'],
+    // 名字按钮的点击处理器是「进入文件夹」的唯一鼠标入口；改成折叠后点名字不切范围。
+    // 2026-12-02（R16 02）重锚：C 树形删掉 ↗ 按钮后，进入入口从旁边的独立按钮移到名字按钮本身，
+    // 锚点从带 stopPropagation 的 onClick 块换成名字按钮的一行处理器（onKeyDown 里还有一处 onSelectFolder，
+    // 带上 onClick 前缀后仍唯一，保留「只坏鼠标路径」的原意）。
+    from: 'onClick: () => onSelectFolder(row.folder),', to: 'onClick: () => onToggleFolder(row.folder),' },
   { id: 'folder-改名不迁移选中', file: 'lib/client.js',
     judges: ['scroll-dom.test.mjs'],
     judgeTests: ['当前浏览文件夹：改名迁移范围，删除回到跨源列表'],
@@ -2970,7 +3002,8 @@ export const MUTATIONS = [
   { id: 'settings-左栏导航不退出', file: 'lib/client.js',
     judges: ['settings-page-dom.test.mjs'],
     judgeTests: ['R11 01 左栏与过滤：设置页下点导航项或切过滤立即回列表且导航生效'],
-    from: '\t\t\t\telse if (view === "settings") set({ view: "list" });',
+    // R16 03：设置分支也清返回栈，锚点随产物重锚（仍只抹 settings 那一支）。
+    from: '\t\t\t\telse if (view === "settings") set({\n\t\t\t\t\tview: "list",\n\t\t\t\t\treturnStack: []\n\t\t\t\t});',
     to: '\t\t\t\telse if (view === "settings") { /* 变异：不退出设置页 */ }' },
 
   // ── R11 02：第一个参数可写（2026-11-22）──────────────────────────────────
@@ -3965,4 +3998,91 @@ export const MUTATIONS = [
     judgeTests: ['updateConfigFile：连续两次改不同键，两个都活（没有整份覆盖）'],
     from: 'const current = readConfigFile(path);\n    return writeConfigFile(path, change(current));',
     to: 'const current = { version: 1, feeds: {} };\n    return writeConfigFile(path, change(current));' },
+
+  // ── R16 03：有界返回栈（ADR-0013）──────────────────────────────────────────
+  // 上限 5 层是「有界」的全部含义：去掉截断后 article → feeds → settings → … 能无限长，
+  // 而返回次数与读者按过的入口对不上。纯函数用例直接钉 6 次压栈后的形状。
+  { id: 'return-stack-上限不截断', file: 'lib/client.js',
+    judges: ['return-stack.test.mjs'],
+    judgeTests: ['return-stack：最多 5 层，超出丢最早的一层'],
+    from: 'return next.length > 5 ? next.slice(next.length - 5) : next;',
+    to: 'return next;' },
+  // 探索只作来源、不作目标（D14）：把 explore 分支改回无条件 push，从探索进订阅页再按 Esc 会弹回
+  // 一块已经丢弃内容的探索主栏（验收 #12 的空白主屏）。store 用例与探索 DOM 用例同时守。
+  { id: 'return-stack-探索入栈', file: 'lib/client.js',
+    judges: ['return-stack.test.mjs', 'explore-view-dom.test.mjs'],
+    judgeTests: [
+      'return-stack 接线：探索压的是来源视图，探索自身永不入栈',
+      'R8b 04 键盘：探索视图里 j/k 不被接管；Esc 回到进入探索前的页面且焦点有归处',
+    ],
+    from: '\t\t\t\tif (state.view === "explore") set({\n\t\t\t\t\tview: target,\n\t\t\t\t\treturnStack: state.returnStack[state.returnStack.length - 1] === target ? state.returnStack.slice(0, -1) : state.returnStack\n\t\t\t\t});\n\t\t\t\telse set({\n\t\t\t\t\tview: target,\n\t\t\t\t\treturnStack: pushReturn(state.returnStack, state.view)\n\t\t\t\t});',
+    to: '\t\t\t\tset({\n\t\t\t\t\tview: target,\n\t\t\t\t\treturnStack: pushReturn(state.returnStack, state.view)\n\t\t\t\t});' },
+  // 探索的返回必须是弹栈（R16 08）：写死回列表之后「订阅管理 → RSSHub源 → 返回」会掉到列表，
+  // 读者以为自己按错了；回来处的信息就是从 openExplore 压栈的那一刻起才存在的。
+  { id: 'return-stack-探索返回固定回列表', file: 'lib/client.js',
+    judges: ['return-stack.test.mjs', 'explore-view-dom.test.mjs'],
+    judgeTests: [
+      'return-stack 接线：探索压的是来源视图，探索自身永不入栈',
+      'R8b 04 键盘：探索视图里 j/k 不被接管；Esc 回到进入探索前的页面且焦点有归处',
+    ],
+    from: 'const closeExplore = () => {\n\t\t\t\tgoBack();\n\t\t\t};',
+    to: 'const closeExplore = () => {\n\t\t\t\tset({ view: "list", returnStack: [] });\n\t\t\t};' },
+  // 空栈兜底目标改成别的视图：返回栈空了以后 Esc / 返回按钮会落到一个没有来源的页面，
+  // 「列表 → 订阅 → 返回 → 返回」的终点就不再是列表。纯函数用例直接断言 popReturn([]) 的形状。
+  { id: 'return-stack-空栈兜底不回列表', file: 'lib/client.js',
+    judges: ['return-stack.test.mjs'],
+    judgeTests: ['return-stack：空栈兜底回列表，且不把 list 压回栈里'],
+    from: 'if (view === void 0) return {\n\t\t\t\tview: "list",\n\t\t\t\tstack: []\n\t\t\t};',
+    to: 'if (view === void 0) return {\n\t\t\t\tview: "settings",\n\t\t\t\tstack: []\n\t\t\t};' },
+  // 去掉「已在该视图时再按同一入口 = 弹栈」：入口按钮退化成「重复压同一个视图」，
+  // 列表 → 订阅 → 再按订阅会停在订阅页、栈里多一层 list，返回次数与读者的操作对不上。
+  { id: 'return-stack-同视图再按不弹栈', file: 'lib/client.js',
+    judges: ['return-stack.test.mjs'],
+    judgeTests: ['return-stack 接线：列表 → 订阅 → 再按入口 = 回列表'],
+    from: '\t\t\t\tif (state.view === target) {\n\t\t\t\t\tgoBack();\n\t\t\t\t\treturn false;\n\t\t\t\t}',
+    to: '\t\t\t\tif (false) {' },
+
+  // ── R16 04：正文滚动记忆（spec §4.2）────────────────────────────────────────
+  // 内存位置命中（itemId + contentVersion 相同）时必须**跳过**旧的阅读进度分支：去掉这个
+  // return 之后，带 progress 的文章从订阅页弹回来会先落内存位置、又被旧比例覆盖回进度位置。
+  // 判据是「进度 0.5 的文章、本次滚到 600、返回仍在 600」——只断言 DOM 的 scrollTop。
+  { id: 'article-scroll-内存不优先', file: 'lib/client.js',
+    judges: ['scroll-dom.test.mjs'],
+    judgeTests: ['R16 04 正文滚动记忆：带进度的文章返回时内存位置优先，不被旧比例覆盖'],
+    from: '\t\t\t\t\tbox.scrollTop = memory.top;\n\t\t\t\t\texpectedTopRef.current = memory.top;\n\t\t\t\t\trestoreRatioRef.current = memory.ratio;\n\t\t\t\t\treturn;',
+    to: '\t\t\t\t\tbox.scrollTop = memory.top;\n\t\t\t\t\texpectedTopRef.current = memory.top;\n\t\t\t\t\trestoreRatioRef.current = memory.ratio;' },
+  // ── R16 02 左栏订阅源树（C）────────────────────────────────────────────
+  // 分区线改成无条件渲染：无标签时源区末尾会多出一条悬空的 1px 线，读者会以为下面还有内容。
+  // 「没有标签时源区与标签区之间不渲染分割线」当场翻红；有标签用例仍绿，所以必须两条都看。
+  { id: 'nav-分区线无条件渲染', file: 'lib/client.js',
+    judges: ['scroll-dom.test.mjs'],
+    judgeTests: [
+      '没有标签时源区与标签区之间不渲染分割线',
+      '订阅源与标签之间的分割线：有标签才渲染，且位置在最后一个源行之后',
+    ],
+    from: 'tagRows.length > 0 && /* @__PURE__ */',
+    to: '/* @__PURE__ */' },
+  // 箭头按钮改成「进入文件夹」：点箭头会切右栏作用域，而 C 要求它只改折叠态。
+  // 「文件夹两个动作」用例里「点箭头不改作用域」当场翻红；与上一条合计覆盖名字/箭头两个入口。
+  { id: 'nav-文件夹箭头改为进入', file: 'lib/client.js',
+    judges: ['scroll-dom.test.mjs'],
+    judgeTests: ['文件夹两个动作：名字进入、箭头只折叠；没有 ↗；Enter / Space 各走各的'],
+    from: 'onClick: (event) => {\n\t\t\t\t\t\t\t\t\t\t\tevent.stopPropagation();\n\t\t\t\t\t\t\t\t\t\t\tonToggleFolder(row.folder);',
+    to: 'onClick: (event) => {\n\t\t\t\t\t\t\t\t\t\t\tevent.stopPropagation();\n\t\t\t\t\t\t\t\t\t\t\tonSelectFolder(row.folder);' },
+
+  // ── R16 06 薄摘要展开区的「读正文」──────────────────────────────────────
+  // 去掉 layout 判据：`1`（展开视图）下每行都铺一个「读正文」，列表变成按钮墙。
+  // 判据是「展开视图下不渲染该按钮」——收窄到 list 的单独展开行是本票最关键的布局决定。
+  { id: 'client-读正文按钮铺满展开视图', file: 'lib/client.js',
+    judges: ['scroll-dom.test.mjs'],
+    judgeTests: ['R16-06 展开视图（1）不逐行渲染「读正文」，V 仍可读正文'],
+    from: 'state.layout === "list" && !summaryHasBody && /* @__PURE__ */',
+    to: '!summaryHasBody && /* @__PURE__ */' },
+  // openArticle 丢掉 itemId 参数：退回「按选中行打开」。n/p 只移动选中不改展开态，
+  // 于是点 A 行展开区的按钮会打开 B 的正文——按钮属于哪一行就不再是判据。
+  { id: 'client-读正文按选中行打开', file: 'lib/client.js',
+    judges: ['scroll-dom.test.mjs'],
+    judgeTests: ['R16-06 「读正文」按行 id 打开：展开行不是选中行时也不许开错条目'],
+    from: 'const targetId = itemId ?? get().selectedId;',
+    to: 'const targetId = get().selectedId;' },
 ]

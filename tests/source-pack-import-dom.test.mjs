@@ -140,6 +140,8 @@ async function mountView(state, overrides = {}) {
     onImport: () => { calls.push(['import']) },
     onRestoreSeed: () => {},
     onBack: () => {},
+    // R16 03：返回按钮文案改由入口按返回栈栈顶算好；直接渲染本组件时给一份与「从列表进入」等价的文案。
+    backLabel: '← 返回列表（Esc）',
     ...overrides,
   }
   const root = createRoot(win.document.getElementById('root'))

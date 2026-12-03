@@ -47,15 +47,15 @@ export interface ListActionHost {
   get: () => StateSlice<
     | 'article' | 'displayWindow' | 'feedRefreshBusy' | 'feedRefreshNextAt' | 'feeds' | 'filter'
     | 'items' | 'loading' | 'loadingMore' | 'markAllRange' | 'navSelection' | 'nextCursor'
-    | 'perFeedUnread' | 'search' | 'selectedId' | 'undo' | 'unread' | 'view'
+    | 'perFeedUnread' | 'returnStack' | 'search' | 'selectedId' | 'undo' | 'unread' | 'view'
   >
   /** 与宿主的唯一通道（账目动作、取数与正文都走它）。 */
   rpc: ReaderStoreDeps['rpc']
   set: (patch: Partial<StateSlice<
     | 'accountWindow' | 'article' | 'displayWindow' | 'explore' | 'feedRefreshBusy' | 'feedRefreshNextAt'
     | 'feeds' | 'filter' | 'folders' | 'items' | 'layout' | 'loadError' | 'loading' | 'loadingMore'
-    | 'markAllRange' | 'navCursor' | 'nextCursor' | 'perFeedUnread' | 'selectedId' | 'showUnread'
-    | 'tags' | 'undo' | 'unread' | 'unreadSplit' | 'view'
+    | 'markAllRange' | 'navCursor' | 'nextCursor' | 'perFeedUnread' | 'returnStack' | 'selectedId'
+    | 'showUnread' | 'tags' | 'undo' | 'unread' | 'unreadSplit' | 'view'
   >>) => void
   /** 切过滤是「关键动作」：要写视图记忆（persistView 的归属仍按票据 05 的裁定留在 store）。 */
   persistView: () => void
@@ -96,12 +96,18 @@ export interface ListActionHost {
   clearTimeout: (handle: unknown) => void
   /** 外部浏览器打开（v 键）。 */
   open: (url: string) => void
+  /**
+   * 丢弃正文滚动记忆（R16 04）：退出正文 / 切作用域 / 换篇之后，旧位置不再指向读者看到的内容。
+   *
+   * 实现住在 store 闭包（与列表滚动记忆同型，不进 ReaderState），列表域只负责在正确的时点调用。
+   */
+  clearArticleScroll: () => void
 }
 
 export function createListActions(host: ListActionHost) {
   const {
     get, set, rpc, persistView, rememberSelection, search, nextListVersion, currentListVersion, viewMemory,
-    refreshDuplicateHints, log, now, setTimeout, clearTimeout, open, notify,
+    refreshDuplicateHints, log, now, setTimeout, clearTimeout, open, notify, clearArticleScroll,
   } = host
 
   /**
@@ -173,16 +179,26 @@ export function createListActions(host: ListActionHost) {
    *
    * **边界**：只接这三个入口。视图恢复、Esc 关闭（`closeArticle`）与搜索提交各有自己的语义，
    * 不要顺手接上来 —— 关闭正文后保留 `article` 是阅读进度落盘要用的。
+   *
+   * **返回栈（R16 03 / ADR-0013）**：点左栏导航 / 切过滤 / 切时间窗 = 进入新作用域，旧的返回栈
+   * 全部作废（新作用域与旧正文无关），所以在同一个入口里一并清空。`feeds` 分支是本次补的：
+   * 它此前不在表里，导致订阅页点左栏没反应，验收 #6 过不了。
    */
   const leaveTransientViews = (): void => {
+    // 进入新作用域 = 旧正文（无论此刻还停在哪个管理页）的位置都不再有意义（R16 04）。
+    clearArticleScroll()
     const view = get().view
-    if (view === 'article') set({ view: 'list', article: undefined })
+    if (view === 'article') set({ view: 'list', article: undefined, returnStack: [] })
     // 设置页与探索都是「跨域呈现」：左栏导航 / 切过滤 / 切档必须收回列表。
     // 探索没有内容快照要留（整份 explore 随视图丢弃，D14），所以连状态一起清。
-    else if (view === 'settings') set({ view: 'list' })
-    else if (view === 'explore') set({ view: 'list', explore: undefined })
+    else if (view === 'feeds') set({ view: 'list', returnStack: [] })
+    else if (view === 'settings') set({ view: 'list', returnStack: [] })
+    else if (view === 'explore') set({ view: 'list', explore: undefined, returnStack: [] })
     // 精选源同理：切源 / 切过滤时不能停在一个「只属于上一次作用域」的面板上。
-    else if (view === 'sourcePack') set({ view: 'list' })
+    else if (view === 'sourcePack') set({ view: 'list', returnStack: [] })
+    // 已经在列表时也可能留着栈（例如刚弹回列表的上一帧）：清栈是「进入新作用域」的语义，
+    // 与视图是否有变化无关。没有栈就不写，避免制造一次空 set。
+    else if (get().returnStack.length > 0) set({ returnStack: [] })
   }
 
   /**
@@ -227,10 +243,14 @@ export function createListActions(host: ListActionHost) {
   }
 
   /**
-   * j/k：**只移动选中，不标已读**（用户 2026-10-06 明确要求）。
+   * 列表内**只移动选中**（n/p 的落点，见 R16 spec §4.3 / D4）。
    *
-   * ⚠️ 这是对 Google Reader 的**有意偏离**——GR 里 j/k 扫过即标已读。别当 bug 改回去：
-   * 已读只由「打开条目」触发（o / Enter / 鼠标点击）以及显式的 m。
+   * j/k 的 GR 语义是 jump and expand：移动之后还要展开落点并标已读，那一步由路由层调
+   * `activate` 完成（展开状态不在 store，见 activate 的注释）。这里刻意只做移动 —— 把
+   * 「移动」与「移动并打开」拆开，n/p 才能保持「扫过但不打开」。
+   *
+   * ⚠️ 2026-12 已推翻 2026-10-06 的「j/k 不标读」。别再按旧裁决把它改回去：
+   * GR 里 j/k 扫过即标读，n/p 才是只移动；本轮要求与 GR 对齐（spec D4 / 验收 8）。
    */
   const selectRelative = (delta: number): void => {
     const state = get()
@@ -381,9 +401,10 @@ export function createListActions(host: ListActionHost) {
   }
 
   /**
-   * 「打开一条」= 选中 + 标已读。**已读的唯一自动触发点**：行点击 / Enter / Space / o / v / 正文加载。
+   * 「打开一条」= 选中 + 标已读 —— j/k、o / 行内 Enter / 点击、v 与正文加载共用的复合入口。
    *
-   * 展开状态不进 store（2026-10-15 键盘路由轮的裁决 Q2），调用方用 nextExpandedOf 决定它。
+   * 展开状态不进 store（2026-10-15 键盘路由轮的裁决 Q2），调用方用 nextExpandedOf 决定它；
+   * **折叠方向不得调用本动作**（R16 D4：折叠不改读态），否则收起一条未读条目也会把它标掉。
    * 为什么收成一个动作：此前五个入口各拼一遍「选中 + 展开 + 标已读」，其中行内 Enter 那一版
    * 把展开写成了「恒展开」—— 同一条规则写五遍，迟早有一个版本不一样。
    */
@@ -1051,11 +1072,19 @@ export function createListActions(host: ListActionHost) {
     })
   }
 
-  /** 打开当前选中的条目为正文（列表页的 V 走这里）。 */
-  const openArticle = async (): Promise<void> => {
-    const selectedId = get().selectedId
-    if (selectedId === undefined) return
-    await loadArticle(selectedId)
+  /**
+   * 打开正文页。不传 itemId 时打开当前选中条目（列表页的 V 与键盘路径）。
+   *
+   * 带 itemId 的入口是展开区的「读正文」按钮：展开行**未必是选中行** —— `n/p` 只移动选中、
+   * 不改展开态，读者可以先看 A 的摘要、把选中移开，再点 A 的按钮。若这里仍从 selectedId
+   * 取目标，点 A 会打开 B 的正文；按行 id 打开才符合「按钮属于哪一行」的直觉。
+   */
+  const openArticle = async (itemId?: string): Promise<void> => {
+    const targetId = itemId ?? get().selectedId
+    if (targetId === undefined) return
+    // 新一次打开是新的阅读会话：上一次的正文位置（含同一条目）不能带进来（R16 04）。
+    clearArticleScroll()
+    await loadArticle(targetId)
   }
 
   /**
@@ -1088,11 +1117,17 @@ export function createListActions(host: ListActionHost) {
     const index = list.findIndex((entry) => entry.id === article?.itemId)
     const target = list[index + delta]
     if (target === undefined) return false
+    // 换篇 = 离开上一篇：它的位置不再属于当前正文面（R16 04）。边界按上一条守卫停住，不清。
+    clearArticleScroll()
     void loadArticle(target.id)
     return true
   }
 
-  const closeArticle = (): void => { set({ view: 'list' }) }
+  const closeArticle = (): void => {
+    // 退出正文到列表：正文位置随「这一次阅读」结束而丢弃（R16 04）。
+    clearArticleScroll()
+    set({ view: 'list' })
+  }
 
   /**
    * 清理预演（R11 04 / spec D27.1）：只问宿主「如果现在执行会删多少」，**一条都不删**。

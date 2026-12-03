@@ -4,6 +4,10 @@
  * 起因：用户实测 j/k 移到超出可视区时列表纹丝不动（原实现里根本没有滚动代码）。
  * 抽成纯函数是因为真实滚动位置依赖 DOM 尺寸，我无法在浏览器里自测；把**该滚到哪**的
  * 判断独立出来后，"上方越界 / 下方越界 / 已在视内不动"这三种情况都能被测试覆盖。
+ *
+ * 2026-12 补高行分支：条目高于视口时「完整可见」不可能达成，旧算法于是退化成把行尾贴底 ——
+ * 点击展开的那一下会把读者甩到中段/末尾。高行只保证**行首**可见：行首已在视口内就不动
+ * （点击展开本身不该产生位移），在视口外才贴顶。
  */
 export function nextScrollTop(
   currentTop: number,
@@ -11,6 +15,10 @@ export function nextScrollTop(
   rowTop: number,
   rowHeight: number,
 ): number {
+  // 高行：行尾贴底会跳过整屏内容，只按「行首是否可见」判断
+  if (rowHeight > containerHeight) {
+    return rowTop >= currentTop && rowTop < currentTop + containerHeight ? currentTop : rowTop
+  }
   // 已在视口内：不动（避免每次移动都抖动或把选中项顶到边缘）
   if (rowTop >= currentTop && rowTop + rowHeight <= currentTop + containerHeight) return currentTop
   // 越出上边界：把该行顶到容器顶部
@@ -26,21 +34,18 @@ export function clampScrollTop(value: number, maxTop: number): number {
 }
 
 /**
- * 「扫视」：按**一行**为单位滚动视野，**不改变选中**（Google Reader 的 n/p 语义：
- * scroll to the next item **without viewing it**）。
+ * 「扫视」：按**一行**为单位滚动视野，**不改变选中** —— 只用于**正文页**的 n/p。
  *
- * 与 nextScrollTop 的分工：那个是「让选中项可见」（跟随光标），这个是「只看不动」
- * ——用户在决定要不要打开某一项之前，需要先把视野推下去看看有什么。
+ * R16-05 起列表页的 n/p 改成「移动选中但不展开」（GR 的 next without opening），列表的
+ * 逐行滚动由 space / d 接盘；这里的调用方只剩正文页，所以步长只量正文行高。
+ * 与 nextScrollTop 的分工：那个是「让选中项可见」（跟随光标），这个是「只看不动」。
  */
 export function scanTop(currentTop: number, step: number, maxTop: number, direction: 1 | -1): number {
-  // 步长由调用方按视图决定（见 scanStepFor）。量不到步长时**不动**，
+  // 步长由调用方量（正文行高，量不到用 ARTICLE_LINE_STEP_FALLBACK）。步长非法时**不动**，
   // 而不是回落到一个「看起来能动」的常数 —— 详情页那个 48 就是这么变成「按一次滚一行半」的。
   const safeStep = Number.isFinite(step) && step > 0 ? step : 0
   return clampScrollTop(currentTop + direction * safeStep, maxTop)
 }
-
-/** 列表行高量不到时的兜底步长（改动前就是这个值，保持列表行为不变）。 */
-export const LIST_ROW_STEP_FALLBACK = 48
 
 /** 正文行高量不到时的兜底：正文样式是 16px × 1.85 ≈ 29.6，取整 30。 */
 export const ARTICLE_LINE_STEP_FALLBACK = 30
@@ -110,20 +115,6 @@ export function lineStepFrom(fontSize: string | undefined, lineHeight: string | 
   const ratio = Number.parseFloat(lineHeight)
   if (!Number.isFinite(ratio) || ratio <= 0) return undefined
   return size * ratio
-}
-
-/**
- * 逐行扫视（n/p）在该视图下的步长。
- *
- * 抽成纯函数的原因：这里正是**同一个键在两类视图下步长不同**的地方，而它此前错了 ——
- * 详情页量不到列表行高，于是落回硬编码 48px，而正文行高约 29.6px，成了「按一次滚一行半」。
- * 把「哪个视图用哪种步长、量不到时用哪个兜底」独立出来，才不会再次退化成某个常数。
- */
-export function scanStepFor(view: string, measured: { rowHeight?: number; lineHeight?: number }): number {
-  const pick = (value: number | undefined, fallback: number): number =>
-    typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback
-  if (view === 'article') return pick(measured.lineHeight, ARTICLE_LINE_STEP_FALLBACK)
-  return pick(measured.rowHeight, LIST_ROW_STEP_FALLBACK)
 }
 
 /**

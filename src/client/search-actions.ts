@@ -15,17 +15,19 @@ import type { ReaderStoreDeps, StateSlice } from './store.js'
 export interface SearchActionHost {
   // 跨域登记：借列表域的展示槽（items / selectedId / nextCursor / loading / loadError）与 view。
   get: () => StateSlice<'feeds' | 'filter' | 'items' | 'navSelection' | 'search' | 'searchRevision' | 'selectedId'>
-  set: (patch: Partial<StateSlice<'article' | 'items' | 'loadError' | 'loading' | 'loadingMore' | 'nextCursor' | 'search' | 'searchRevision' | 'selectedId' | 'view'>>) => void
+  set: (patch: Partial<StateSlice<'article' | 'items' | 'loadError' | 'loading' | 'loadingMore' | 'nextCursor' | 'returnStack' | 'search' | 'searchRevision' | 'selectedId' | 'view'>>) => void
   rpc: ReaderStoreDeps['rpc']
   newAbortController: ReaderStoreDeps['newAbortController']
   nextListVersion: () => number
   currentListVersion: () => number
   reload: () => Promise<void>
   refreshDuplicateHints: () => void
+  /** 提交搜索 = 新作用域：返回栈与旧正文位置一起作废（R16 04 的唯一清空出口在 store）。 */
+  clearArticleScroll: () => void
 }
 
 export function createSearchActions(host: SearchActionHost) {
-  const { get, set, rpc, newAbortController, nextListVersion, currentListVersion, reload, refreshDuplicateHints } = host
+  const { get, set, rpc, newAbortController, nextListVersion, currentListVersion, reload, refreshDuplicateHints, clearArticleScroll } = host
   let searchRequest: AbortController | undefined
   let searchPages = 0
 
@@ -112,11 +114,15 @@ export function createSearchActions(host: SearchActionHost) {
       if (!get().search) return
       nextListVersion()
       searchRequest?.abort()
-      set({ search: undefined, items: [], nextCursor: undefined, selectedId: undefined, loadingMore: false })
+      // 提交搜索 = 新作用域：返回栈与它记录的那个正文一起作废（ADR-0013 的清栈点之一）。
+      clearArticleScroll()
+      set({ search: undefined, items: [], nextCursor: undefined, selectedId: undefined, loadingMore: false, returnStack: [] })
       void reload()
       return
     }
-    set({ search: { ...query, text: query.text.trim() }, view: 'list', article: undefined })
+    // 新搜索同样离开旧正文：旧位置不再指向读者看到的内容（R16 04）。
+    clearArticleScroll()
+    set({ search: { ...query, text: query.text.trim() }, view: 'list', article: undefined, returnStack: [] })
     resetSearchPage()
   }
 

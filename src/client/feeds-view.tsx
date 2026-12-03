@@ -85,7 +85,7 @@ export function FeedsView({
   onImport, onExport, onAdd, onRemove, onDiscover, onClearDiscovery, onProbe, onHideNamespace,
   onCreateFolder, onRenameFolder, onDeleteFolder, onMoveFeed, onMoveOrder,
   onBackfill,
-  tags, onCreateTag, onRenameTag, onDeleteTag, onBack,
+  tags, onCreateTag, onRenameTag, onDeleteTag, onBack, backLabel,
   exploreAvailable, onExplore, onOpenSourcePack,
 }: {
   feeds: FeedView[]
@@ -124,6 +124,8 @@ export function FeedsView({
   onRenameTag: (id: string, name: string) => void
   onDeleteTag: (id: string) => void
   onBack: () => void
+  /** 返回按钮文案（R16 03）：由入口按返回栈栈顶算好，本组件不猜目的地。 */
+  backLabel: string
   /** 探索入口是否可见（R8b 04 / D11）：判据由入口按 settings 快照统一算好。 */
   exploreAvailable: boolean
   /** 打开探索视图（订阅管理页只发意图）。 */
@@ -132,11 +134,8 @@ export function FeedsView({
 }): ReactNode {
   const [draft, setDraft] = useState('')
   /**
-   * 试读状态（R15 10）。候选结果按 URL 存：同一批候选里各看各的，互不覆盖；
-   * 地址输入框的结果单独一份（它还没有「候选 URL」这个身份）。
+   * 试读状态（R15 10）。候选结果按 URL 存：同一批候选里各看各的，互不覆盖。
    */
-  const [inputProbe, setInputProbe] = useState<ProbeResult | undefined>(undefined)
-  const [inputProbing, setInputProbing] = useState(false)
   const [candidateProbes, setCandidateProbes] = useState<Readonly<Record<string, ProbeResult>>>({})
   const [probingCandidates, setProbingCandidates] = useState<ReadonlySet<string>>(() => new Set())
   /** 连点的同步守卫：setState 要等下一次渲染才置灰，同一事件循环的第二下会赶在它之前。 */
@@ -240,27 +239,6 @@ export function FeedsView({
     reader.readAsText(file)
   }
 
-  /**
-   * 试读输入框里的地址（R15 10）。返回的单条结果就地显示；通道错误也变成同一行的可读原因，
-   * 不发全局通知（一次试读失败不该把整页打成错误）。
-   */
-  const probeInput = async (): Promise<void> => {
-    const url = draft.trim()
-    if (url === '' || inputProbing) return
-    const startedAt = Date.now()
-    setInputProbing(true)
-    setInputProbe(undefined)
-    try {
-      const results = await onProbe([url])
-      setInputProbe(results[0])
-    } catch (failure) {
-      const reason = failure instanceof Error ? failure.message : String(failure)
-      setInputProbe({ url, ok: false, elapsedMs: Date.now() - startedAt, reason: '试读请求失败：' + reason })
-    } finally {
-      setInputProbing(false)
-    }
-  }
-
   /** 试读一条候选；结果按 URL 存，连点由 ref 同步挡住（按钮置灰要等下一帧）。 */
   const probeCandidate = async (url: string): Promise<void> => {
     if (probeInFlight.current.has(url)) return
@@ -302,7 +280,7 @@ export function FeedsView({
   return (
     <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '12px 22px 24px', fontSize: 14 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 14 }}>
-        <button type="button" className="dsh-rss-btn dsh-rss-btn--ghost" onClick={onBack}>← 返回列表（Esc）</button>
+        <button type="button" className="dsh-rss-btn dsh-rss-btn--ghost" data-rss-feeds-back="" onClick={onBack}>{backLabel}</button>
         <strong style={{ fontSize: 15 }}>订阅管理</strong>
         <span style={{ opacity: 0.6, fontSize: 12 }}>{feeds.length} 个源 · {folders.length} 个文件夹</span>
       </div>
@@ -316,7 +294,7 @@ export function FeedsView({
         <button type="button" className="dsh-rss-btn" disabled={busy || feeds.length === 0} onClick={onExport}>导出 OPML</button>
         <span style={{ flex: 1 }} />
         <input data-rss-add-input="" value={draft} placeholder="粘贴 feed 地址或站点首页（会自动发现 feed）后回车" disabled={busy}
-          onChange={(event) => { setDraft(event.target.value); setInputProbe(undefined) }}
+          onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => {
             // 本插件的全局快捷键挂在 document 上，输入框里的键不该被它截走；
             // 这里的 stopPropagation 是**双保险**（守卫已按 target 判断，但回车提交不该外泄）
@@ -324,19 +302,13 @@ export function FeedsView({
               event.stopPropagation()
               onAdd(draft.trim())
               setDraft('')
-              setInputProbe(undefined)
             }
             if (event.key === 'Escape') {
               event.stopPropagation()
               setDraft('')
-              setInputProbe(undefined)
             }
           }}
           style={{ flex: '0 1 320px', fontSize: 13, padding: '4px 8px' }} />
-        {/* 「试读」只观测、不写入（R15 10）：和「发现候选」并列，给手填的地址一个先看再存的机会。 */}
-        <button type="button" className="dsh-rss-btn" data-rss-add-probe=""
-          disabled={busy || inputProbing || draft.trim() === ''}
-          onClick={() => { void probeInput() }}>{inputProbing ? '试读中…' : '试读'}</button>
         {/* 「发现」与回车「直接添加」并存：回车保持既有语义（粘贴 feed 地址一步到位），
             发现是显式的第二条路 —— 站点首页常常有多个声明，挑哪个只有用户知道。 */}
         <button type="button" className="dsh-rss-btn" data-rss-discover=""
@@ -354,15 +326,6 @@ export function FeedsView({
           </button>
         )}
       </div>
-
-      {inputProbe !== undefined && (
-        <div data-rss-add-probe-result="" style={{
-          fontSize: 12, marginBottom: 10, wordBreak: 'break-all',
-          color: inputProbe.ok ? undefined : '#c0392b',
-        }}>
-          {probeResultLabel(inputProbe)}
-        </div>
-      )}
 
       {/* 说明文案提前讲清边界（R3-4）：排序只是显示先后，OPML 标准没有顺序字段，别把它当备份。 */}
       <div data-rss-feed-order-hint="" style={{ fontSize: 12, opacity: 0.65, marginBottom: 10 }}>

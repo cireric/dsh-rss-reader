@@ -24,7 +24,8 @@ import type {} from '@deepseek-ai/dsh-client-ui-slots'
 // 用到的槽位键由这两个包声明进 SlotMap（main 来自 layout，sidebar.* 来自 sidebar）
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
-import { createReaderStore, relativeTime, useReaderStore, VIRTUAL_VIEWS, type Filter, type MarkAllRange, type ReaderState, type ReaderStore, type ReaderStoreDeps } from './store.js'
+import { createReaderStore, nextExpandedOf, relativeTime, useReaderStore, VIRTUAL_VIEWS, type Filter, type MarkAllRange, type ReaderState, type ReaderStore, type ReaderStoreDeps } from './store.js'
+import { backLabelOf } from './return-stack.js'
 import { DISPLAY_WINDOW_OPTIONS, displayWindowNameOf, unreadCountTextOf } from './window-control.js'
 import { todayDividerIndexOf } from '../today-divider.js'
 import { translationEntryOf } from './translate-actions.js'
@@ -41,6 +42,9 @@ export { RpcError } from './rpc-error.js'
 // tests/keyboard-routing.test.mjs 用 vm 加载 lib/client.js 后从这里取它来驱动那 10 处 view 守卫。
 // ⚠️ 它**不是**运行时需要的导出 —— 删掉它，键盘功能照常，只是那组守卫失去单测。
 export { routeKey } from './keyboard-routing.js'
+// **仅供单测取用**：有界返回栈的纯函数（R16 03 / ADR-0013）。与 routeKey 同一条理由 ——
+// client 半只出单文件 bundle，tests/return-stack.test.mjs 只能从入口取它。
+export { pushReturn, popReturn, backLabelOf, RETURN_STACK_LIMIT } from './return-stack.js'
 // 左栏宽度：横向 flex 布局与本组件共用同一个常量（feed-nav.tsx），分散写会出现 1px 的缝
 export { LEFT_NAV_WIDTH } from './feed-nav.js'
 // **仅供单测取用**：源包 → OPML 的客户端最小序列化器（src/client/source-pack-opml.ts）。
@@ -69,7 +73,7 @@ import { paragraphsOf } from '../html-text.js'
 // resolveReaderKey 也搬去了（keyboard-routing.ts 第 1 层）；这里只留帮助浮窗要用的两张表。
 import { READER_KEY_HELP, READER_HELP_SCOPE_LABEL } from '../keys.js'
 // 只剩「跟随选中项滚动」那条 effect 用的两个（nextScrollTop / SCROLL_ATTR）；
-// 扫视与翻页那几个（scanTop / pageTop / halfPageTop / scanStepFor / scrollSelectorFor / lineStepFrom）
+// 扫视与翻页那几个（scanTop / pageTop / halfPageTop / scrollSelectorFor / lineStepFrom）
 // 已随 141 行键盘路由搬进 keyboard-routing.ts（2026-10-15）。
 // 夹取（clampScrollTop）已收进 store.takeListScrollTop：面板拿到的就是夹取后的值，
 // 这里不再保留第二份夹取（同一条判据只留一个裁决者）。
@@ -116,6 +120,8 @@ const STYLE = `
   --rss-bg: var(--dsw-alias-bg-base, Canvas);
   --rss-fg: var(--dsw-alias-label-primary, CanvasText);
   --rss-muted: var(--dsw-alias-label-secondary, color-mix(in srgb, var(--rss-fg) 68%, var(--rss-bg)));
+  /* R16 02 的计数与叶子点比 --rss-muted 更弱一档；宿主没有三级别时按 52% 混出同义的「faint」。 */
+  --rss-faint: var(--dsw-alias-label-tertiary, color-mix(in srgb, var(--rss-fg) 52%, var(--rss-bg)));
   --rss-accent: var(--dsw-alias-state-business-primary, LinkText);
   --rss-line: var(--dsw-alias-border-l2, color-mix(in srgb, var(--rss-fg) 12%, transparent));
   --rss-hover: var(--dsw-alias-interactive-bg-hover, color-mix(in srgb, var(--rss-fg) 6%, var(--rss-bg)));
@@ -262,6 +268,8 @@ const STYLE = `
 .dsh-rss-explore-page { flex:1; min-height:0; overflow-y:auto; padding:12px clamp(12px, 2vw, 28px) 24px; }
 .dsh-rss-explore-head { display:flex; align-items:center; flex-wrap:wrap; gap:8px 12px; }
 .dsh-rss-explore-title { font-size:16px; line-height:1.35; }
+/* R16 08：两个开关与上方页头之间留出呼吸；原先没有规则，label 直接贴着头顶。 */
+.dsh-rss-explore-toggles { display:flex; flex-wrap:wrap; align-items:center; gap:6px 16px; margin-top:10px; }
 .dsh-rss-explore-search { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:12px; }
 .dsh-rss-explore-input { font:inherit; font-size:13px; padding:3px 8px; border-radius:4px;
   color:inherit; background:var(--rss-bg); border:1px solid var(--rss-line); min-width:0; flex:1 1 220px; }
@@ -343,6 +351,13 @@ const STYLE = `
 .dsh-rss-row[data-rss-selected], [data-rss-nav-selected] { background:var(--rss-selected); }
 [data-rss-nav-selected] { font-weight:600; }
 [data-rss-nav-cursor] { box-shadow:inset 3px 0 0 var(--rss-accent); }
+/* R16 02 C 树形：整行 hover 由外层容器负责（名字按钮的 background 是内联 transparent，
+   否则 [data-rss-nav-row]:hover 只点亮按钮那一截，看起来像半行被选中）。 */
+.dsh-rss-folder-row:hover { background:var(--rss-hover); }
+/* 箭头基色放样式表而不是内联：内联 color 的优先级高于 :hover，会让箭头 hover 不变色。 */
+.dsh-rss-folder-toggle { color:var(--rss-muted); }
+.dsh-rss-folder-row:hover .dsh-rss-folder-toggle { color:var(--rss-fg); }
+.dsh-rss-folder-toggle:hover { background:color-mix(in srgb, currentColor 10%, transparent); color:var(--rss-fg); }
 .dsh-rss-row-main { display:flex; gap:10px; align-items:baseline; cursor:pointer;
   padding:10px clamp(12px, 2vw, 28px); }
 .dsh-rss-dot { width:6px; height:6px; border-radius:50%; flex:none; background:transparent; }
@@ -831,6 +846,9 @@ function MarkAllConfirm({ state, store, onCancel, onConfirm }: {
 export function createReader(store: ReaderStore): () => ReactNode {
   return function Reader(): ReactNode {
     const state = useReaderStore(store)
+    // 返回按钮文案按弹栈目标写（R16 03 / ADR-0013）：栈顶是正文就写「返回正文」，
+    // 空栈才是「返回列表」。三个管理页共用同一份判据，不在各自组件里猜。
+    const backLabel = backLabelOf(state.returnStack)
     const [root, setRoot] = useState<HTMLDivElement | null>(null)
     /**
      * 列表滚动容器句柄。**刻意不用 useState**：useRef 的身份跨渲染稳定，读的永远是最新的 .current。
@@ -971,15 +989,18 @@ export function createReader(store: ReaderStore): () => ReactNode {
     const setListBox = useCallback((node: HTMLDivElement | null): void => { listBox.current = node }, [])
 
     /**
-     * 行点击 / Enter / Space 共用：激活（选中 + 标已读）+ 展开切换。
+     * 行点击 / 行内 Enter / Space 共用 = `o`（R16 D4）。
      *
-     * 三个入口必须走同一条：此前点击是 toggle、o 是 toggle，而 Enter/Space 写成了「恒展开」——
-     * 同一条 GR 规则（o / enter = open/close）在三个地方有三种实现。
+     * 只有「展开」方向走 activate（选中 + 标读）；折叠只改展开态、不动读态 —— 旧实现无条件
+     * activate，收起一条未读条目也会把它标掉。三个入口必须走同一条：此前点击是 toggle、o 是
+     * toggle，而 Enter/Space 写成了「恒展开」—— 同一条 GR 规则在三个地方有三种实现。
      */
     const activateRow = useCallback((itemId: string): void => {
-      store.activate(itemId)
-      transient.commands.toggleExpanded(itemId)
-    }, [store, transient.commands])
+      const next = nextExpandedOf(transient.state.expanded, itemId)
+      transient.commands.setExpanded(next)
+      if (next === itemId) store.activate(itemId)
+      else store.select(itemId)
+    }, [store, transient.commands, transient.state.expanded])
 
     const articleItemId = state.article?.itemId
     /**
@@ -1111,7 +1132,7 @@ export function createReader(store: ReaderStore): () => ReactNode {
           <div className="dsh-rss-toolbar-title">
             <strong>{state.view === 'list'
               ? selectedFeed?.title ?? selectedFolder?.name ?? selectedTag?.name ?? filters.find((filter) => filter.key === state.filter)?.label
-              : state.view === 'sourcePack' ? '精选源' : 'RSS 阅读器'}</strong>
+              : 'RSS 阅读器'}</strong>
             {state.view === 'list' && (
               <div className="dsh-rss-meta dsh-rss-counts">
                 {/* 时间范围档位（R1-03，spec 决策 22）：只在列表视图、与「已加载 X 条」同一行。
@@ -1325,6 +1346,7 @@ export function createReader(store: ReaderStore): () => ReactNode {
             onRenameTag={(id, name) => { void store.renameTag(id, name) }}
             onDeleteTag={(id) => { void store.deleteTag(id) }}
             onBack={() => store.toggleFeeds()}
+            backLabel={backLabel}
             exploreAvailable={exploreAvailable}
             onExplore={openExplore}
             onOpenSourcePack={store.openSourcePack}
@@ -1344,6 +1366,9 @@ export function createReader(store: ReaderStore): () => ReactNode {
             reading={state.reading}
             onReading={store.setReading}
             onSaveProgress={store.saveArticleProgress}
+            // 正文滚动记忆（R16 04）：位置住在 store 闭包里，正文面只负责持续记录与按命中的记忆恢复。
+            rememberScroll={store.rememberArticleScroll}
+            scrollMemoryOf={store.articleScrollFor}
             // 瞬时视图状态（候选 7）：图片覆盖 / 灯箱的 state 与 commands 一起交给正文面。
             transient={transient}
             translation={articleTranslation}
@@ -1388,6 +1413,7 @@ export function createReader(store: ReaderStore): () => ReactNode {
             onBuild={() => { void store.buildExploreAddress() }}
             onAdd={() => { void store.addExploreSubscription() }}
             onBack={() => store.closeExplore()}
+            backLabel={backLabel}
           />
         )}
 
@@ -1410,6 +1436,7 @@ export function createReader(store: ReaderStore): () => ReactNode {
             onImport={() => { void store.importSelectedSourcePack() }}
             onRestoreSeed={() => { void store.restoreSourcePackSeed() }}
             onBack={store.closeSourcePack}
+            backLabel={backLabel}
           />
         )}
 
@@ -1429,6 +1456,7 @@ export function createReader(store: ReaderStore): () => ReactNode {
             translationInfo={state.translationInfo}
             onSaveTranslateRoute={(patch) => store.saveTranslateRoute(patch)}
             onClose={() => store.closeSettings()}
+            backLabel={backLabel}
             onDismissWarning={() => store.dismissSettingsWarning()}
             onSave={(key, value) => store.saveSetting(key, value)}
             onReset={() => store.resetSettings()}
@@ -1491,8 +1519,8 @@ export function createReader(store: ReaderStore): () => ReactNode {
             const selected = state.selectedId === item.id
             // R12：作者只由 src/author.ts 在读路径归一化；这里直接用投影值，不再加桩件守卫。
             const author = item.author
-            // FR-01：分界线本身**不是** `[data-rss-row]` —— j/k 行序、measureRowHeight、visible()
-            // 一律按 `data-rss-row` 取行，所以键盘路径零改动，分界线天然被跳过。
+            // FR-01：分界线本身**不是** `[data-rss-row]` —— j/k 行序与跟随滚动都按
+            // `data-rss-row` 取行，所以键盘路径零改动，分界线天然被跳过。
             //
             // 文案刻意**不带条数**：若报数，那个数是「今天且当前可见的行数」，而顶栏的「今天 N」是
             // 「今天且未读」—— 两者口径注定不同（前者含已读、后者不含）。并排放两个数会让读者
@@ -1502,6 +1530,10 @@ export function createReader(store: ReaderStore): () => ReactNode {
                   今天到此为止
                 </div>
               : null
+            // 展开区与「读正文」按钮共用同一份摘要判据。只在展开行解析 HTML：紧凑列表里
+            // 绝大多数行根本没展开，不该为一次不渲染的按钮付整段摘要的解析成本。
+            const summaryParagraphs = isOpen ? paragraphsOf(item.summary) : []
+            const summaryHasBody = hasBodyText(summaryParagraphs)
             return (
               <Fragment key={item.id}>
                 {divider}
@@ -1509,7 +1541,14 @@ export function createReader(store: ReaderStore): () => ReactNode {
                   data-rss-unread={unread ? '' : undefined} data-rss-selected={selected ? '' : undefined}>
                   <div role="button" tabIndex={0} className="dsh-rss-row-main"
                     onClick={() => { activateRow(item.id) }}
-                    onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); activateRow(item.id) } }}
+                    onKeyDown={(event) => {
+                      // Enter 是**行内行为**（R16 D4）：只有行元素自己持有焦点时才等价于 o。
+                      // 行内「保持未读 / 读正文 / 打开原站」获得焦点时，keydown 会冒泡到这里；
+                      // target !== currentTarget 说明按键来自内层控件，不能顺手开关整行。
+                      // Space 用同一条守卫：否则内层按钮的空格会同时触发行激活。
+                      if (event.target !== event.currentTarget) return
+                      if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); activateRow(item.id) }
+                    }}
                     >
                     <span aria-hidden="true" className="dsh-rss-dot" />
                     <span style={{ flex: 1, minWidth: 0 }}>
@@ -1552,23 +1591,35 @@ export function createReader(store: ReaderStore): () => ReactNode {
                       {isOpen && (
                         <span className="dsh-rss-summary">
                           {(() => {
-                            const paragraphs = paragraphsOf(item.summary)
                             // 「勉强算有正文」不该冒充正文：像 HN 那样 feed 里只有一串 Comments 链接时，
                             // 剥完标签只剩几个字符——与其显示一行孤零零的 "Comments"，不如如实说明。
                             // 门槛与判据都住在 shared.ts（hasBodyText），与正文面的回退内容共用一份。
-                            if (!hasBodyText(paragraphs)) {
+                            if (!summaryHasBody) {
                               return (
                                 <span style={{ display: 'block', opacity: 0.7 }}>
-                                  {paragraphs.length === 0
-                                    ? '（此源未提供正文，点下面到原站阅读）'
-                                    : '（此源只提供标题与外链，正文在原站）'}
+                                  {summaryParagraphs.length === 0
+                                    ? '（此源未提供正文，可以读正文或打开原站）'
+                                    : '（此源只提供标题与外链，可以读正文或打开原站）'}
                                 </span>
                               )
                             }
-                            return paragraphs.map((paragraph, index) => (
+                            return summaryParagraphs.map((paragraph, index) => (
                               <span key={index} style={{ display: 'block', margin: index === 0 ? '0' : '0.6em 0 0' }}>{paragraph}</span>
                             ))
                           })()}
+                          {/* 摘要不足时，下一步（读全文）必须可见：按钮在「保持未读」之前。
+                              stopPropagation 与「保持未读」同理——整行是 role=button，点内层控件
+                              不能顺手把行折叠掉（那会在进入正文页前先收起展开区）。
+                              只在 layout === 'list' 的单独展开行渲染：`1`（展开视图）下每行都展开，
+                              按钮会铺满整屏把列表变成按钮墙；那里 `V` 仍是读正文的入口。 */}
+                          {state.layout === 'list' && !summaryHasBody && (
+                            <button type="button" className="dsh-rss-btn dsh-rss-btn--ghost"
+                              data-rss-open-article=""
+                              style={{ fontSize: 12, marginTop: 8, marginRight: 12 }}
+                              onClick={(event) => { event.stopPropagation(); void store.openArticle(item.id) }}>
+                              读正文
+                            </button>
+                          )}
                           {/* 「保持未读」按规格是**条目下方的链接**（GR 没给它快捷键），所以这里不放键位 */}
                           <button type="button" className="dsh-rss-btn dsh-rss-btn--ghost"
                             style={{ fontSize: 12, marginTop: 8, marginRight: safeLink === '' ? 0 : 12 }}

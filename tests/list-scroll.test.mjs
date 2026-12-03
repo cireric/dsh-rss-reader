@@ -3,8 +3,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   nextScrollTop, clampScrollTop, scanTop, pageTop, halfPageTop,
-  scanStepFor, lineStepFrom, scrollSelectorFor, isElementNode, edgeTopFor, SCROLL_ATTR,
-  LIST_ROW_STEP_FALLBACK, ARTICLE_LINE_STEP_FALLBACK,
+  lineStepFrom, scrollSelectorFor, isElementNode, edgeTopFor, SCROLL_ATTR,
 } from '../lib/list-scroll.js'
 
 const H = 300 // 容器可视高度
@@ -26,6 +25,25 @@ test('越出上边界：顶到容器顶部', () => {
   assert.equal(nextScrollTop(200, H, 0, 40), 0)
 })
 
+test('高行：行首已在视口内时不动（点击展开不跳到中段/末尾）', () => {
+  // 行高 900 > 视口 300：旧实现会把行尾贴底（50 + 900 - 300 = 650），读者眼前的内容会跳走。
+  assert.equal(nextScrollTop(0, H, 50, 900), 0)
+  assert.equal(nextScrollTop(0, H, 260, 900), 0, '行首在视口内即可，行尾超出不影响')
+  assert.equal(nextScrollTop(100, H, 150, 900), 100)
+  assert.equal(nextScrollTop(0, H, 299, 900), 0, '行首恰好还在视口内（下沿开区间）')
+})
+
+test('高行：行首在视口下方时贴顶（不是贴底）', () => {
+  // 旧实现：0 + 320 + 900 - 300 = 920；新语义只保证行首可见。
+  assert.equal(nextScrollTop(0, H, 320, 900), 320)
+  assert.equal(nextScrollTop(0, H, 300, 900), 300, '行首刚好越过视口下沿也算视口外')
+})
+
+test('高行：行首在视口上方时贴顶', () => {
+  assert.equal(nextScrollTop(500, H, 400, 900), 400)
+  assert.equal(nextScrollTop(500, H, 0, 900), 0)
+})
+
 test('单调性：向下移动时目标滚动位置不减小（不会来回跳）', () => {
   let top = 0
   for (let row = 0; row < 40; row += 1) {
@@ -35,12 +53,12 @@ test('单调性：向下移动时目标滚动位置不减小（不会来回跳�
   }
   assert.ok(top > 0, '长列表滚动到底部后应确实滚过了')
 })
-test('扫视 n/p：按一行滚动，方向正确', () => {
+test('正文页扫视 n/p：按一行滚动，方向正确', () => {
   assert.equal(scanTop(0, 40, 1000, 1), 40, 'n 应当向下滚一行')
   assert.equal(scanTop(200, 40, 1000, -1), 160, 'p 应当向上滚一行')
 })
 
-test('扫视 n/p：越界被夹住，不产生负值或超界', () => {
+test('正文页扫视 n/p：越界被夹住，不产生负值或超界', () => {
   assert.equal(scanTop(0, 40, 1000, -1), 0, '已在顶部再往上滚应当停在 0')
   assert.equal(scanTop(980, 40, 1000, 1), 1000, '到底部应当夹在上限')
 })
@@ -105,22 +123,6 @@ test('一行是多少像素：行高写倍数要乘字号，写 px 直接用', (
   assert.equal(lineStepFrom('16px', undefined), undefined)
   assert.equal(lineStepFrom('0px', '1.85'), undefined, '字号为 0 视为量不到')
   assert.equal(lineStepFrom('16px', 'auto'), undefined, 'auto 不是行高数值')
-})
-
-test('逐行扫视的步长按视图分流（正文页此前退化成硬编码 48px = 一行半）', () => {
-  // 列表：用条目行高
-  assert.equal(scanStepFor('list', { rowHeight: 40 }), 40)
-  // 正文：用正文行高，绝不回落到列表的 48
-  assert.equal(scanStepFor('article', { lineHeight: 29.6 }), 29.6)
-  // 量不到时各用各的兜底
-  assert.equal(scanStepFor('list', {}), LIST_ROW_STEP_FALLBACK)
-  assert.equal(scanStepFor('article', {}), ARTICLE_LINE_STEP_FALLBACK)
-  // 关键不变量：正文页即使只量到了「列表行高」也不许用它 —— 那正是原来的病
-  assert.notEqual(scanStepFor('article', { rowHeight: 48 }), LIST_ROW_STEP_FALLBACK)
-  // 非法值不产生 NaN
-  for (const step of [scanStepFor('list', { rowHeight: Number.NaN }), scanStepFor('article', { lineHeight: -1 })]) {
-    assert.equal(Number.isFinite(step), true)
-  }
 })
 
 test('扫视步长量不到时不动（不再回落到「看起来能动」的常数）', () => {

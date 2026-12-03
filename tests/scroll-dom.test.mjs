@@ -545,7 +545,9 @@ async function mountReader({ items = [], feeds, folders, tags = [], article, hol
   /** 给容器装上可控的滚动几何：jsdom 没有布局，scrollHeight/clientHeight 恒为 0。 */
   const geometry = new WeakMap()
   const arm = (el, { scrollHeight = 3000, clientHeight = 300 } = {}) => {
-    let top = 0
+    // 初值取节点当下的 scrollTop：正文可能在 arm 之前就被代码恢复过（例如 M5 的进度恢复），
+    // 从 0 开始会把那一次写入抹掉，而夹具本意只是补上 jsdom 缺失的布局几何。
+    let top = Number(el.scrollTop) || 0
     Object.defineProperty(el, 'clientHeight', { get: () => clientHeight, configurable: true })
     Object.defineProperty(el, 'scrollHeight', { get: () => scrollHeight, configurable: true })
     Object.defineProperty(el, 'scrollTop', { get: () => top, set: (next) => { top = next }, configurable: true })
@@ -877,8 +879,8 @@ test('文件夹内成员行序跟随宿主下发顺序（不是成员数组的�
   await h.settle()
   const doc = h.win.document
 
-  assert.equal(doc.querySelector('[data-rss-nav-row="folder:技术"]').getAttribute('aria-expanded'), 'true',
-    '前置：文件夹已展开，成员行就在左栏')
+  assert.equal(doc.querySelector('[data-rss-folder-toggle="技术"]').getAttribute('aria-expanded'), 'true',
+    '前置：文件夹已展开（aria-expanded 在箭头按钮上），成员行就在左栏')
   assert.deepEqual(folderMemberRows(doc, '技术'), ['b', 'a'],
     '展开的文件夹里，成员行序 = 宿主下发顺序；若读 feedIds 的键序会变成 a、b')
   h.press('f')
@@ -1674,7 +1676,7 @@ test('折叠左栏：容器整个从 DOM 消失（不是 width:0 留一条缝）
  * 文档序要点（这条判据的全部力量）：FeedNav 渲染在右栏之前，一旦左栏也被打上
  * data-rss-scroll，document.querySelector 取到的第一个匹配就是左栏 ⇒ 按键去滚左栏，本用例翻红。
  */
-test('滚动不误命中左栏：n/p 与空格只滚右栏', skip, async () => {
+test('列表 n/p 只移动选中不滚动（R16-05）；空格仍只滚右栏', skip, async () => {
   const h = await mountReader({
     items: [item({ id: 'a', feedId: 'f1', feedTitle: '源一' }), item({ id: 'b', feedId: 'f1', feedTitle: '源一' })],
     feeds: [{ id: 'f1', title: '源一' }],
@@ -1693,12 +1695,18 @@ test('滚动不误命中左栏：n/p 与空格只滚右栏', skip, async () => {
   h.arm(nav, { scrollHeight: 3000, clientHeight: 300 })
   const list = h.arm(h.box('list'), { scrollHeight: 3000, clientHeight: 300 })
 
-  // n / p：逐行扫视
+  // n / p：R16-05 起在列表页只移动选中 —— 不再滚动，也不展开、不标读
+  const selected = () => h.store.get().selectedId
+  const summary = (id) => h.win.document.querySelector('[data-rss-row="' + id + '"] .dsh-rss-summary')
+  assert.equal(selected(), 'a', '前置：首行是选中项')
   assert.equal(h.press('n'), true, 'n 应当被接管')
-  assert.equal(h.scrollTop(list), 48, '右栏应当下滚一行（jsdom 量不到行高，用列表兜底 48）')
+  assert.equal(selected(), 'b', 'n 把选中移到下一条')
+  assert.equal(h.scrollTop(list), 0, 'n 不得滚动列表（旧的逐行扫视已交给 space / d）')
+  assert.equal(summary('b'), null, 'n 不展开新选中项')
   assert.equal(h.scrollTop(nav), 0, 'n 不得滚左栏')
   assert.equal(h.press('p'), true, 'p 应当被接管')
-  assert.equal(h.scrollTop(list), 0, 'p 应当把右栏滚回顶部')
+  assert.equal(selected(), 'a', 'p 把选中移回上一条')
+  assert.equal(h.scrollTop(list), 0, 'p 同样不滚动列表')
   assert.equal(h.scrollTop(nav), 0, 'p 不得滚左栏')
 
   // 空格：翻整屏，同样只作用右栏
@@ -1792,8 +1800,8 @@ test('shift+n / shift+p 在左栏导航里移动选中（不是右栏文章列�
   assert.deepEqual(listIds(), ['a', 'b'], '移动光标**不改变**右栏列表内容')
   assert.deepEqual({ ...h.store.get().navSelection }, { kind: 'virtual' }, '移动光标**不选中**任何源')
 
-  // 小写 n 是「扫视」：滚动视野但**不改变选中**，尤其不该动左栏高亮（两条轴不能互相顶掉）
-  assert.equal(h.press('n'), true, '小写 n 仍应被接管（扫视）')
+  // 小写 n 只移动**右栏**选中（R16-05：列表内移动但不展开），尤其不该动左栏高亮（两条轴不能互相顶掉）
+  assert.equal(h.press('n'), true, '小写 n 仍应被接管（列表内移动选中）')
   await h.settle()
   assert.equal(cursorRow(), 'filter:unread', '小写 n 不得改变左栏光标')
   assert.equal(h.store.get().filter, 'all', '小写 n 不得改变生效的 filter')
@@ -2302,6 +2310,103 @@ test('C4-b 迁入：j / k 经真实监听器驱动选中项（接线判据在真
   assert.equal(h.store.get().selectedId, before, 'k 必须移回来')
 })
 
+/* ──────────────── R16-05：列表 GR 三键（j/k 展开并标读、n/p 只移动、o 开关） ──────────────── */
+
+test('R16-05 GR 三键：j/k 展开并标读，n/p 只移动；两端停住不循环', skip, async () => {
+  const h = await mountReader({ items: [item({ id: 'a' }), item({ id: 'b' }), item({ id: 'c' })] })
+  await h.store.load('overview')
+  await h.settle()
+  const summary = (id) => h.win.document.querySelector('[data-rss-row="' + id + '"] .dsh-rss-summary')
+  const readAt = (id) => h.store.get().items.find((entry) => entry.id === id)?.readAt
+  const marks = () => h.requests.filter((entry) => entry.endpoint === 'markRead').length
+
+  // 第一条按 k：停在原地不循环，但当前条仍被展开并标读（GR 的 jump and expand 无方向差别）
+  h.press('k')
+  await h.settle()
+  assert.equal(h.store.get().selectedId, 'a', '第一条再按 k 必须停在 a，不许绕到最后一条')
+  assert.notEqual(summary('a'), null, '边界上的 k 仍保持当前条展开')
+  assert.notEqual(readAt('a'), undefined, '边界上的 k 仍补标当前条（重复标读是幂等的）')
+
+  // j：下一条被选中、展开、标读；展开是单条的（旧条目自动收起）
+  const marksBeforeJ = marks()
+  h.press('j')
+  await h.settle()
+  assert.equal(h.store.get().selectedId, 'b', 'j 选中下一条')
+  assert.notEqual(summary('b'), null, 'j 展开落点条目')
+  assert.equal(summary('a'), null, '展开是单条的：旧条目自动收起')
+  assert.notEqual(readAt('b'), undefined, 'j 展开即标读')
+  assert.equal(marks(), marksBeforeJ + 1, 'j 必须发一次 markRead')
+
+  // n：选中移动，但展开状态与读态都不许动
+  h.press('n')
+  await h.settle()
+  assert.equal(h.store.get().selectedId, 'c', 'n 选中下一条')
+  assert.notEqual(summary('b'), null, 'n 不改变展开状态（b 仍展开）')
+  assert.equal(summary('c'), null, 'n 不展开新选中项')
+  assert.equal(readAt('c'), undefined, 'n 不标读')
+  assert.equal(marks(), marksBeforeJ + 1, 'n 不得发 markRead')
+
+  // p：只是把选中移回去，展开仍是 b
+  h.press('p')
+  await h.settle()
+  assert.equal(h.store.get().selectedId, 'b', 'p 向上移动选中')
+  assert.notEqual(summary('b'), null, 'p 不改变展开状态')
+
+  // 末尾再按 j：停住、保持当前条展开、不重复标读
+  h.press('j')
+  await h.settle()
+  const marksAtEnd = marks()
+  h.press('j')
+  await h.settle()
+  assert.equal(h.store.get().selectedId, 'c', '最后一条再按 j 必须停在 c，不许循环到 a')
+  assert.notEqual(summary('c'), null, '边界重复按 j 仍保持当前条展开')
+  assert.equal(marks(), marksAtEnd, '边界重复按 j 不重复标读（已读幂等）')
+})
+
+test('R16-05 未读筛选：j 标读后当前行钉住，再按 j 才让位', skip, async () => {
+  const h = await mountReader({ items: [item({ id: 'a' }), item({ id: 'b' }), item({ id: 'c' })] })
+  await h.store.load('overview')
+  await h.settle()
+  h.store.setFilter('unread')
+  await h.settle()
+  const rowIds = () => [...h.win.document.querySelectorAll('[data-rss-row]')].map((row) => row.getAttribute('data-rss-row'))
+  const summary = (id) => h.win.document.querySelector('[data-rss-row="' + id + '"] .dsh-rss-summary')
+
+  h.press('j')
+  await h.settle()
+  assert.equal(h.store.get().selectedId, 'b', 'j 选中下一条')
+  assert.deepEqual(rowIds(), ['a', 'b', 'c'], '刚标读的 b 仍是选中行，必须钉住（否则用户正要读的条目当场消失）')
+  assert.notEqual(summary('b'), null, 'b 已展开')
+
+  h.press('j')
+  await h.settle()
+  assert.equal(h.store.get().selectedId, 'c', '再按 j 选中下一条')
+  assert.deepEqual(rowIds(), ['a', 'c'], 'b 移开选中后立即让位；c 作为新的选中行钉住')
+  assert.notEqual(summary('c'), null, 'c 已展开')
+})
+
+test('R16-05 展开视图（1）下 j 标读、n 只移动：两者只差标不标读', skip, async () => {
+  const h = await mountReader({ items: [item({ id: 'a' }), item({ id: 'b' }), item({ id: 'c' })] })
+  await h.store.load('overview')
+  await h.settle()
+  const readAt = (id) => h.store.get().items.find((entry) => entry.id === id)?.readAt
+  h.press('1')
+  await h.settle()
+  assert.equal(h.store.get().layout, 'expanded', '前置：已切到展开视图')
+  assert.notEqual(h.win.document.querySelector('[data-rss-row="a"] .dsh-rss-summary'), null,
+    '展开视图下所有行本来就展开')
+
+  h.press('j')
+  await h.settle()
+  assert.equal(h.store.get().selectedId, 'b', 'j 移动选中')
+  assert.notEqual(readAt('b'), undefined, '展开视图下 j 仍标读')
+
+  h.press('n')
+  await h.settle()
+  assert.equal(h.store.get().selectedId, 'c', 'n 移动选中')
+  assert.equal(readAt('c'), undefined, '展开视图下 n 仍不标读 —— 两者只差标不标读')
+})
+
 test('C4-b 迁入：未绑定的键不动任何状态（不误触发）', skip, async () => {
   const h = await mountReader({ items: [item({ id: 'a' }), item({ id: 'b' })] })
   await h.store.load('overview')
@@ -2324,22 +2429,22 @@ test('通知的默认 10 秒自动消失窗口被武装（夹具捕获不排程�
   assert.equal(after, before + 1, 'notify 必须武装且只武装一个默认时长的消失窗口')
   assert.equal(h.store.get().notices.length, noticesBefore + 1, '通知必须进队列（不合并、不丢失）')
 })
-test('C4-b 判定：行高量不到（offsetHeight=0）时按列表兜底 48 滚，而不是按 0 滚（量错对象的「有值但不正确」是实测事故）', skip, async () => {
-  // 判据的现场：measureRowHeight 读 [data-rss-row] 的 offsetHeight，判定是
-  // Number.isFinite(height) && height > 0 —— 取反掉「0 行高」后必须落 LIST_ROW_STEP_FALLBACK(48)，
-  // 而不是把 0 当有效步长（按 0 滚 = 键盘扫视静默失效）。真 DOM 层才能把「行高=0」表达出来。
+test('R16-05 列表 n 只移动选中：行高量到 0 也不再按 48px 滚动（旧逐行扫视已退场）', skip, async () => {
+  // 旧判据（measureRowHeight 的 0 行高兜底）属于「n/p 滚动列表」的年代。R16-05 起列表 n/p 只移动
+  // 选中，滚动交给 space / d —— 这里保留原来的「行高=0」现场，改钉新行为：不许再滚，且选中前移。
   const h = await mountReader({ items: [item({ id: 'a' }), item({ id: 'b' }), item({ id: 'c' })] })
   await h.store.load('overview')
   const listBox = h.box('list')
   assert.ok(listBox !== null, '前置：列表滚动容器在 DOM 里')
   h.arm(listBox, { scrollHeight: 3000, clientHeight: 300 })
-  // 把唯一一行的 offsetHeight 打成 0（jsdom 本就无布局，这里显式钉住「量到 0」这个形状）
   const row = listBox.querySelector('[data-rss-row]')
   assert.ok(row !== null, '前置：列表里有一行 [data-rss-row]')
   Object.defineProperty(row, 'offsetHeight', { get: () => 0, configurable: true })
+  assert.equal(h.store.get().selectedId, 'a', '前置：首行选中')
   h.press('n')
   await h.settle()
-  assert.equal(h.scrollTop(listBox), 48, '行高量到 0 必须走兜底 48（offsetHeight 判定取反时这条会按 0 滚而红）')
+  assert.equal(h.store.get().selectedId, 'b', 'n 必须移动选中（列表页 n/p 的 GR 语义）')
+  assert.equal(h.scrollTop(listBox), 0, 'n 不得滚动列表 —— 行高量到 0 的 48px 兜底路径已随旧语义退场')
 })
 
 test('刷新搜索后相同选中项移出视口时，列表跟随其新位置', skip, async () => {
@@ -2375,13 +2480,19 @@ test('文件夹展开与折叠同步键盘行序，汇总未读且保留订阅�
   const key = 'folder:技术/工具'
   const folder = () => doc.querySelector('[data-rss-nav-row="' + key + '"]')
   const rows = () => Array.from(doc.querySelectorAll('[data-rss-nav-row]'), (row) => row.getAttribute('data-rss-nav-row'))
-  const cursor = () => doc.querySelector('[data-rss-nav-cursor]')?.getAttribute('data-rss-nav-row')
+  // 光标标记在外层容器（C 的整行高亮需要它），行键仍在名字按钮上 —— 从子元素反查，
+  // `closest` 往上是取不到的。光标停在源行时标记与行键在同一元素上，两条都覆盖。
+  const cursor = () => {
+    const marked = doc.querySelector('[data-rss-nav-cursor]')
+    const row = marked?.hasAttribute('data-rss-nav-row') ? marked : marked?.querySelector('[data-rss-nav-row]')
+    return row?.getAttribute('data-rss-nav-row')
+  }
   const visible = () => h.store.visible().map(({ id }) => id)
   // 面板入口（探索 / 设置 / 精选源）不进左栏，所以键盘行序里只有虚拟视图三行 + 源/文件夹（R15 08 修正）。
   const top = ['filter:all', 'filter:unread', 'filter:starred', key]
   assert.deepEqual(rows(), [...top, 'feed:a', 'feed:b', 'feed:c'])
   assert.equal(folder().getAttribute('data-rss-nav-badge'), '2')
-  assert.equal(folder().getAttribute('aria-expanded'), 'true')
+  assert.equal(doc.querySelector('[data-rss-folder-toggle="技术/工具"]').getAttribute('aria-expanded'), 'true')
 
   h.store.selectNav({ kind: 'feed', feedId: 'a' })
   assert.deepEqual(visible(), ['first'])
@@ -2391,14 +2502,15 @@ test('文件夹展开与折叠同步键盘行序，汇总未读且保留订阅�
   h.press('O', true)
   await h.settle()
   assert.deepEqual(rows(), [...top, 'feed:c'])
-  assert.equal(folder().getAttribute('aria-expanded'), 'false')
+  assert.equal(doc.querySelector('[data-rss-folder-toggle="技术/工具"]').getAttribute('aria-expanded'), 'false')
   assert.equal(folder().getAttribute('data-rss-nav-badge'), '2')
   h.press('N', true)
   await h.settle()
   assert.equal(cursor(), 'feed:c')
   assert.deepEqual(visible(), ['first'])
 
-  folder().click()
+  // 名字按钮现在 = 进入文件夹；展开/折叠是箭头按钮（C 的两个动作各有入口）
+  doc.querySelector('[data-rss-folder-toggle="技术/工具"]').click()
   await h.settle()
   assert.deepEqual(rows(), [...top, 'feed:a', 'feed:b', 'feed:c'])
   h.press('N', true)
@@ -2407,6 +2519,211 @@ test('文件夹展开与折叠同步键盘行序，汇总未读且保留订阅�
   h.store.setShowUnread(false)
   await h.settle()
   assert.equal(folder().hasAttribute('data-rss-nav-badge'), false)
+})
+
+test('订阅源树（C）：文件夹图标 / 名称 13px·600 / 24×24 箭头 / 虚线导引 / 5px 叶子点 / 选中两套', skip, async () => {
+  const h = await mountReader({
+    items: [
+      item({ id: 'a1', feedId: 'a' }),
+      item({ id: 'b1', feedId: 'b' }),
+      item({ id: 'c1', feedId: 'c' }),
+    ],
+    feeds: [
+      { id: 'a', title: '源 A', folder: '技术' },
+      { id: 'b', title: '源 B', folder: '技术' },
+      { id: 'c', title: '源 C' },
+    ],
+    folders: [{ name: '技术', feedIds: ['a', 'b'] }],
+  })
+  await h.store.load('overview')
+  await h.settle()
+  const doc = h.win.document
+  const folderRow = doc.querySelector('[data-rss-folder-row="技术"]')
+  assert.ok(folderRow !== null, '订阅源树必须把文件夹画成一个整行容器（C 的整行高亮挂在外层）')
+
+  const icon = folderRow.querySelector('[data-rss-folder-icon]')
+  assert.ok(icon !== null, '文件夹行必须有图标')
+  assert.equal(icon.style.width, '16px', '文件夹图标 16px')
+  assert.equal(icon.style.height, '16px', '文件夹图标 16px')
+  assert.equal(icon.style.color, 'var(--rss-muted)', '文件夹图标用 --rss-muted')
+  const iconSvg = icon.querySelector('svg')
+  assert.ok(iconSvg !== null, '文件夹图标必须是 SVG（不是 emoji / 字符）')
+  assert.equal(iconSvg.getAttribute('width'), '16')
+  assert.equal(iconSvg.getAttribute('height'), '16')
+
+  const name = folderRow.querySelector('[data-rss-nav-row="folder:技术"]')
+  assert.ok(name !== null, '行键 data-rss-nav-row 留在名字按钮上')
+  assert.equal(name.style.fontSize, '13px', '文件夹名称 13px')
+  assert.equal(name.style.fontWeight, '600', '文件夹名称 600')
+
+  const chevron = folderRow.querySelector('[data-rss-folder-toggle="技术"]')
+  assert.ok(chevron !== null, '箭头必须有独立的 data-rss-folder-toggle')
+  assert.equal(chevron.style.width, '24px', '箭头点击区 24×24')
+  assert.equal(chevron.style.height, '24px', '箭头点击区 24×24')
+  assert.equal(chevron.style.color, '', '箭头颜色不许写内联：内联 color 会压过 :hover，箭头 hover 不变色')
+  // jsdom 不解 var()（getComputedStyle 拿不到变量替换后的颜色），所以断样式表的声明文本：
+  // 基色必须在样式表里，hover 规则也必须在 —— 两处缺一，箭头 hover 就不会转 --rss-fg。
+  const folderCss = [...doc.querySelectorAll('style')].map((el) => el.textContent ?? '').join('\n')
+  assert.match(folderCss, /\.dsh-rss-folder-toggle\s*\{\s*color\s*:\s*var\(--rss-muted\)/, '箭头基色 --rss-muted 必须来自样式表')
+  assert.match(folderCss, /\.dsh-rss-folder-toggle:hover\s*\{[^}]*color\s*:\s*var\(--rss-fg\)/, '箭头 hover 规则必须仍在样式表里')
+  const count = folderRow.querySelector('[data-rss-folder-count]')
+  assert.ok(count !== null, '文件夹行必须有未读计数')
+  assert.equal(count.style.fontSize, '12px', '计数 12px')
+  assert.equal(count.style.color, 'var(--rss-faint)', '计数用 --rss-faint')
+  assert.equal(count.textContent, '2', '计数 = 成员源未读之和')
+  const chevronSvg = chevron.querySelector('svg')
+  assert.ok(chevronSvg !== null, '箭头必须是 SVG chevron')
+  assert.equal(chevronSvg.getAttribute('width'), '14')
+  assert.equal(chevronSvg.getAttribute('height'), '14')
+  assert.equal(chevronSvg.getAttribute('stroke-width'), '1.6')
+  assert.equal(chevron.getAttribute('aria-expanded'), 'true', 'aria-expanded 在箭头上')
+
+  const children = doc.querySelector('[data-rss-folder-children="技术"]')
+  assert.ok(children !== null, '展开的文件夹必须有子源容器')
+  assert.equal(children.style.borderInlineStart, '1px dashed var(--rss-line)', '子源外层画 1px 虚线左导引')
+  const leaf = children.querySelector('[data-rss-nav-row="feed:a"]')
+  assert.ok(leaf !== null, '子源行在子源容器里')
+  const dot = leaf.querySelector('[data-rss-nav-leaf-dot]')
+  assert.ok(dot !== null, '每个子源前必须有叶子圆点')
+  assert.equal(dot.style.width, '5px')
+  assert.equal(dot.style.height, '5px')
+  assert.equal(dot.style.borderRadius, '50%')
+
+  // 进入文件夹：整行圆角高亮，名字转 --rss-fg（两条选中态各按 C 的规则）
+  name.click()
+  await h.settle()
+  assert.deepEqual({ ...h.store.get().navSelection }, { kind: 'folder', folder: '技术' })
+  assert.equal(folderRow.getAttribute('data-rss-nav-selected'), '', '文件夹的选中标记挂外层容器')
+  assert.equal(folderRow.style.borderRadius, '8px', '选中文件夹是圆角 8px')
+  assert.equal(folderRow.style.backgroundColor, 'rgb(238, 242, 255)', '选中文件夹背景 #eef2ff')
+  assert.equal(name.style.color, 'var(--rss-fg)', '选中文件夹的名字转 --rss-fg')
+
+  // 源行仍是现有整行高亮：标记挂在行本身，底色交给全局 --rss-selected 规则
+  leaf.click()
+  await h.settle()
+  const feedRow = doc.querySelector('[data-rss-nav-row="feed:a"]')
+  assert.equal(feedRow.getAttribute('data-rss-nav-selected'), '', '选中源仍用现有 data-rss-nav-selected 整行高亮')
+  assert.equal(feedRow.style.backgroundColor, '', '源行不写内联底色，继续走全局 --rss-selected 规则')
+})
+
+test('R16 08 文件夹树：打开 = 开口图标 + 朝下箭头，收起 = 合上的图标 + 朝右箭头', skip, async () => {
+  const h = await mountReader({
+    items: [item({ id: 'a1', feedId: 'a' })],
+    feeds: [{ id: 'a', title: '源 A', folder: '技术' }],
+    folders: [{ name: '技术', feedIds: ['a'] }],
+  })
+  await h.store.load('overview')
+  await h.settle()
+  const doc = h.win.document
+  const icon = () => doc.querySelector('[data-rss-folder-icon]')
+  const chevron = () => doc.querySelector('[data-rss-folder-toggle="技术"] svg')
+  const openIconMarkup = icon().innerHTML
+
+  assert.equal(icon().getAttribute('data-rss-folder-icon'), 'open', '展开态用开口文件夹')
+  assert.equal(chevron().style.transform, '', '展开态箭头朝下（不旋转）')
+  assert.ok(doc.querySelector('[data-rss-folder-children="技术"]') !== null, '前置：展开时有子源容器')
+
+  doc.querySelector('[data-rss-folder-toggle="技术"]').click()
+  await h.settle()
+  assert.equal(icon().getAttribute('data-rss-folder-icon'), 'closed', '收起态换回合上的文件夹')
+  assert.notEqual(icon().innerHTML, openIconMarkup, '两种折叠态必须是两份不同的图标几何')
+  assert.equal(chevron().style.transform, 'rotate(-90deg)', '收起态箭头转成朝右')
+  assert.equal(doc.querySelector('[data-rss-folder-children="技术"]'), null, '收起后子源不渲染')
+  assert.equal(doc.querySelector('[data-rss-folder-toggle="技术"]').getAttribute('aria-expanded'), 'false')
+})
+
+test('订阅源与标签之间的分割线：有标签才渲染，且位置在最后一个源行之后', skip, async () => {
+  const h = await mountReader({
+    items: [
+      item({ id: 'a1', feedId: 'a' }),
+      item({ id: 'b1', feedId: 'b', tagIds: ['t1'] }),
+    ],
+    feeds: [{ id: 'a', title: '源 A', folder: '技术' }, { id: 'b', title: '源 B' }],
+    folders: [{ name: '技术', feedIds: ['a'] }],
+    tags: [{ id: 't1', name: '标签一' }],
+  })
+  await h.store.load('overview')
+  await h.settle()
+  const doc = h.win.document
+  const divider = doc.querySelector('[data-rss-tag-divider]')
+  assert.ok(divider !== null, '有标签时源区与标签区之间必须有分割线')
+  assert.equal(divider.getAttribute('role'), 'separator')
+  assert.equal(divider.style.flex, '0 0 1px')
+  assert.equal(divider.style.background, 'var(--rss-line)')
+  assert.equal(divider.style.margin, '6px 8px')
+
+  const lastSource = doc.querySelector('[data-rss-nav-row="feed:b"]')
+  const tagRow = doc.querySelector('[data-rss-nav-row="tag:t1"]')
+  assert.ok(lastSource !== null, '前置：未归档源仍渲染')
+  assert.ok(tagRow !== null, '前置：标签行仍渲染')
+  const followedBy = (a, b) => (a.compareDocumentPosition(b) & h.win.Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+  assert.equal(followedBy(lastSource, divider), true, '分割线必须在最后一个源行之后')
+  assert.equal(followedBy(divider, tagRow), true, '分割线必须在第一个标签行之前')
+
+  // C 只改订阅源树：标签行仍是原来的 # 行（没被包成胶囊），顶部虚拟视图也保持原行样式。
+  assert.equal(tagRow.textContent.startsWith('# 标签一'), true, '标签行仍是 # 前缀')
+  assert.equal(tagRow.style.padding, '7px 10px', '标签行沿用原 ROW_STYLE')
+  assert.equal(tagRow.style.borderRadius, '6px', '标签行沿用原 ROW_STYLE')
+  const allRow = doc.querySelector('[data-rss-nav-row="filter:all"]')
+  assert.ok(allRow !== null, '前置：顶部虚拟视图仍在')
+  assert.equal(allRow.style.padding, '7px 10px', '虚拟视图沿用原 ROW_STYLE')
+  assert.equal(allRow.style.borderRadius, '6px', '虚拟视图沿用原 ROW_STYLE')
+})
+
+test('没有标签时源区与标签区之间不渲染分割线', skip, async () => {
+  const h = await mountReader({
+    items: [item({ id: 'a1', feedId: 'a' })],
+    feeds: [{ id: 'a', title: '源 A' }],
+  })
+  await h.store.load('overview')
+  await h.settle()
+  assert.equal(h.win.document.querySelector('[data-rss-tag-divider]'), null,
+    '没有标签时整条分割线不存在（不是空 div）')
+})
+
+test('文件夹两个动作：名字进入、箭头只折叠；没有 ↗；Enter / Space 各走各的', skip, async () => {
+  const h = await mountReader({
+    items: [item({ id: 'a1', feedId: 'a' }), item({ id: 'b1', feedId: 'b' })],
+    feeds: [{ id: 'a', title: '源 A', folder: '技术' }, { id: 'b', title: '源 B', folder: '技术' }],
+    folders: [{ name: '技术', feedIds: ['a', 'b'] }],
+  })
+  await h.store.load('overview')
+  await h.settle()
+  const doc = h.win.document
+  const nav = doc.querySelector('[data-rss-nav]')
+  assert.equal(nav.textContent.includes('↗'), false, 'C 树形删掉了 ↗ 按钮')
+  const name = () => doc.querySelector('[data-rss-folder-open="技术"]')
+  const arrow = () => doc.querySelector('[data-rss-folder-toggle="技术"]')
+  assert.ok(name() !== null, 'data-rss-folder-open 保留在名字按钮上')
+  assert.equal(name().getAttribute('data-rss-nav-row'), 'folder:技术', '名字按钮同时是行键所在')
+  assert.ok(arrow() !== null)
+  assert.equal(arrow().getAttribute('aria-expanded'), 'true')
+
+  // 键盘：名字按钮有焦点时 Enter = 进入文件夹（不是折叠）
+  name().focus()
+  const enter = new h.win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+  name().dispatchEvent(enter)
+  await h.settle()
+  assert.equal(enter.defaultPrevented, true, 'Enter 必须由名字按钮自己接管，不留给浏览器默认点击')
+  assert.deepEqual({ ...h.store.get().navSelection }, { kind: 'folder', folder: '技术' }, 'Enter 进入文件夹')
+  assert.equal(doc.querySelector('.dsh-rss-toolbar-title strong').textContent, '技术', '右栏切到该文件夹')
+
+  // 点箭头只折叠：作用域不变，右栏不切
+  arrow().click()
+  await h.settle()
+  assert.deepEqual({ ...h.store.get().navSelection }, { kind: 'folder', folder: '技术' }, '点箭头不改作用域')
+  assert.equal(arrow().getAttribute('aria-expanded'), 'false', '箭头反映折叠态')
+  assert.equal(doc.querySelector('[data-rss-nav-row="feed:a"]'), null, '折叠后子源行消失')
+  assert.equal(doc.querySelector('.dsh-rss-toolbar-title strong').textContent, '技术', '右栏仍是该文件夹')
+
+  // 键盘：箭头有焦点时 Space = 展开，且必须 stopPropagation（否则同时触发全局翻页）
+  arrow().focus()
+  const space = new h.win.KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true })
+  arrow().dispatchEvent(space)
+  await h.settle()
+  assert.equal(space.defaultPrevented, true, 'Space 必须被箭头接管并阻止全局翻页')
+  assert.equal(arrow().getAttribute('aria-expanded'), 'true', 'Space 展开文件夹')
+  assert.ok(doc.querySelector('[data-rss-nav-row="feed:a"]') !== null, '展开后子源行回来')
 })
 
 test('文件夹浏览：空目录可见，进入后只显示成员条目，空目录有明确空状态', skip, async () => {
@@ -2990,7 +3307,7 @@ test('R8a 03：RSSHub 候选带来源徽标与「未验证」，添加走 addFee
  * A15：候选行与地址输入框都能就地试读，显示「可用 N 条 · 耗时 X ms」或失败原因；
  * Radar 候选试读后不再停留在「未验证」。试读不落库 —— addFeed 仍是「添加」才走的路。
  */
-test('R15 10：候选与地址输入框可试读；Radar 行试读后换成可用条数 / 失败原因', async () => {
+test('R15 10：候选可试读；Radar 行试读后换成可用条数 / 失败原因', async () => {
   const pageUrl = 'https://site.test/a.xml'
   const radarUrl = 'https://hub.test/github/branches/DIYgod/RSSHub'
   const report = {
@@ -3046,15 +3363,11 @@ test('R15 10：候选与地址输入框可试读；Radar 行试读后换成可�
   assert.match(radarRow.querySelector('[data-rss-candidate-probe-result="' + radarUrl + '"]').textContent,
     /目标被安全策略拒绝/)
 
-  // 地址输入框：同一套结果展示，请求带的是输入框里那个地址。
-  setControlValue(h.win, doc.querySelector('[data-rss-add-input]'), 'https://direct-probe.test/feed')
-  await h.settle()
-  doc.querySelector('[data-rss-add-probe]').click()
-  await h.settle()
-  assert.match(doc.querySelector('[data-rss-add-probe-result]').textContent, /可用 7 条 · 耗时 35 ms/)
+  // R16 08：输入框旁不再有「试读」按钮（候选行仍然各自可试读）。
+  assert.equal(doc.querySelector('[data-rss-add-probe]'), null, '订阅管理页不许再出现输入框旁的「试读」')
   assert.deepEqual(
     h.requests.filter((request) => request.endpoint === 'probeFeeds').map((request) => request.payload.urls),
-    [[pageUrl], [radarUrl], ['https://direct-probe.test/feed']],
+    [[pageUrl], [radarUrl]],
     '每次试读只发被点的那一条地址',
   )
   assert.equal(h.requests.filter((request) => request.endpoint === 'addFeed').length, 0,
@@ -3119,6 +3432,87 @@ test('行内 Enter / Space 与 o 同义：再按一次收起（GR 规范 o / ent
   assert.ok(h.win.document.querySelector('[data-rss-row="x"] .dsh-rss-summary') !== null, 'Space 再展开（与 Enter 同义）')
 })
 
+test('R16-05 点击 = o：展开时标读，折叠不改读态；点另一行收起旧行', skip, async () => {
+  const h = await mountReader({ items: [item({ id: 'a' }), item({ id: 'b' })] })
+  await h.store.load('overview')
+  await h.settle()
+  const main = (id) => h.win.document.querySelector('[data-rss-row="' + id + '"] .dsh-rss-row-main')
+  const summary = (id) => h.win.document.querySelector('[data-rss-row="' + id + '"] .dsh-rss-summary')
+  const readAt = (id) => h.store.get().items.find((entry) => entry.id === id)?.readAt
+  assert.ok(main('a') !== null && main('b') !== null, '前置：两行都渲染出来')
+
+  main('a').click()
+  await h.settle()
+  assert.notEqual(summary('a'), null, '点击展开')
+  assert.notEqual(readAt('a'), undefined, '展开即标读')
+  assert.equal(h.store.get().selectedId, 'a', '点击的行先成为选中行')
+
+  // 把 a 改回未读，再折叠：折叠不得把读态改回去（也不能顺手标读）
+  await h.store.toggleRead()
+  await h.settle()
+  assert.equal(readAt('a'), undefined, '前置：a 已改回未读')
+  main('a').click()
+  await h.settle()
+  assert.equal(summary('a'), null, '再点收起')
+  assert.equal(readAt('a'), undefined, '折叠不改读态')
+  assert.equal(h.store.get().selectedId, 'a', '折叠仍保持它是选中行')
+
+  // 展开单条：点另一行时旧行自动收起，新行展开并标读
+  main('a').click()
+  await h.settle()
+  assert.notEqual(summary('a'), null, '第三次点击重新展开')
+  main('b').click()
+  await h.settle()
+  assert.equal(summary('a'), null, '点另一行时旧的展开行自动收起')
+  assert.notEqual(summary('b'), null, '新行展开')
+  assert.notEqual(readAt('b'), undefined, '新行展开即标读')
+  assert.equal(h.store.get().selectedId, 'b', '新行成为选中行')
+})
+
+test('R16-05 行内 Enter 守卫：只有行自己有焦点才等于 o，行内按钮/链接的 Enter 不触发行激活', skip, async () => {
+  const h = await mountReader({
+    items: [item({ id: 'x', summary: '<p>' + '这是一段足够长的摘要，用来让展开区出现行内按钮与链接。'.repeat(2) + '</p>' })],
+  })
+  await h.store.load('overview')
+  await h.settle()
+  const main = h.win.document.querySelector('[data-rss-row="x"] .dsh-rss-row-main')
+  assert.ok(main !== null, '前置：条目行渲染出来')
+  const summaryOf = () => h.win.document.querySelector('[data-rss-row="x"] .dsh-rss-summary')
+  const readAt = () => h.store.get().items.find((entry) => entry.id === 'x')?.readAt
+
+  main.click()
+  await h.settle()
+  assert.notEqual(summaryOf(), null, '前置：行已展开')
+  const keep = summaryOf().querySelector('button')
+  const anchor = summaryOf().querySelector('a')
+  assert.ok(keep !== null, '前置：展开区有「保持未读」按钮')
+  assert.ok(anchor !== null, '前置：展开区有「打开原站」链接')
+  const readBefore = readAt()
+
+  // 行内按钮获得焦点时按 Enter：keydown 冒泡到行，但 target !== currentTarget，不得触发行激活
+  keep.focus()
+  keep.dispatchEvent(new h.win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  await h.settle()
+  assert.notEqual(summaryOf(), null, '行内「保持未读」的 Enter 不许冒泡成 o（否则会把展开行收起）')
+  assert.equal(readAt(), readBefore, '行内控件的 Enter 也不许改写读态')
+
+  anchor.focus()
+  anchor.dispatchEvent(new h.win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  await h.settle()
+  assert.notEqual(summaryOf(), null, '行内「打开原站」的 Enter 不许冒泡成 o')
+
+  // 不新增全局 Enter：焦点在 body 时按 Enter 不激活任何行（行仍在展开态）
+  h.win.document.body.dispatchEvent(new h.win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  await h.settle()
+  assert.notEqual(summaryOf(), null, 'Enter 不是全局键，body 上的 Enter 不许开关条目')
+
+  // 行自己持有 DOM 焦点时，Enter 仍等价于 o（当前展开 ⇒ 收起）
+  main.focus()
+  main.dispatchEvent(new h.win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  await h.settle()
+  assert.equal(summaryOf(), null, '行自己持有焦点时 Enter = o')
+})
+
 test('P0-1：条目链接是 javascript: 时，列表行与正文页都不渲染可点的原站链接（历史脏数据兜底）', skip, async () => {
   const h = await mountReader({ items: [item({ id: 'bad', link: 'javascript:alert(1)' })] })
   await h.store.load('overview')
@@ -3173,7 +3567,7 @@ test('列表行展开①：够门槛时按段落逐块渲染（不许拼成一�
   assert.ok(!summary.textContent.includes('（此源'), '有正文时不许出现任何兜底文案')
 })
 
-test('列表行展开②：段落非空但不到门槛 →「此源只提供标题与外链，正文在原站」', skip, async () => {
+test('列表行展开②：段落非空但不到门槛 →「此源只提供标题与外链，可以读正文或打开原站」', skip, async () => {
   const h = await mountReader({
     items: [item({ id: 'link-only', summary: '<p><a href="https://news.ycombinator.com/item?id=1">Comments</a></p>' })],
   })
@@ -3183,10 +3577,10 @@ test('列表行展开②：段落非空但不到门槛 →「此源只提供标�
   const summary = await openSummaryRow(h, 'link-only')
   const block = summary.querySelector('span')
   assert.ok(block !== null, '兜底文案必须是摘要区的块')
-  assert.equal(block.textContent, '（此源只提供标题与外链，正文在原站）', '文案逐字不变')
+  assert.equal(block.textContent, '（此源只提供标题与外链，可以读正文或打开原站）', '文案逐字不变')
 })
 
-test('列表行展开③：一个段落都没有 →「此源未提供正文，点下面到原站阅读」', skip, async () => {
+test('列表行展开③：一个段落都没有 →「此源未提供正文，可以读正文或打开原站」', skip, async () => {
   const h = await mountReader({ items: [item({ id: 'no-summary' })] })
   await h.store.load('overview')
   await h.settle()
@@ -3194,7 +3588,115 @@ test('列表行展开③：一个段落都没有 →「此源未提供正文，�
   const summary = await openSummaryRow(h, 'no-summary')
   const block = summary.querySelector('span')
   assert.ok(block !== null, '兜底文案必须是摘要区的块')
-  assert.equal(block.textContent, '（此源未提供正文，点下面到原站阅读）', '文案逐字不变')
+  assert.equal(block.textContent, '（此源未提供正文，可以读正文或打开原站）', '文案逐字不变')
+})
+
+/* ──────────────── R16-06：薄摘要展开区提供「读正文」（spec §4.4 / ADR-0014） ──────────────── */
+
+test('R16-06 薄摘要展开：文案指向「读正文」，展开本身不请求正文，点按钮才进正文页', skip, async () => {
+  const h = await mountReader({
+    items: [item({
+      id: 'thin',
+      link: 'https://example.com/thin',
+      summary: '<p><a href="https://news.ycombinator.com/item?id=1">Comments</a></p>',
+    })],
+  })
+  await h.store.load('overview')
+  await h.settle()
+  const articleCalls = () => h.requests.filter((entry) => entry.endpoint === 'article')
+
+  const summary = await openSummaryRow(h, 'thin')
+  assert.equal(articleCalls().length, 0, '展开只显示 feed 内容，不得请求 article 端点（ADR-0014）')
+  assert.equal(summary.querySelector('span').textContent, '（此源只提供标题与外链，可以读正文或打开原站）')
+
+  const openButton = summary.querySelector('[data-rss-open-article]')
+  assert.ok(openButton !== null, '薄摘要源的展开区必须有「读正文」按钮')
+  assert.equal(openButton.textContent, '读正文')
+  assert.deepEqual([...summary.querySelectorAll('button')].map((button) => button.textContent),
+    ['读正文', '保持未读'], '「读正文」必须排在「保持未读」之前')
+  const originalLink = [...summary.querySelectorAll('a')].find((anchor) => (anchor.textContent ?? '').includes('打开原站'))
+  assert.ok(originalLink !== undefined, '「打开原站」链接必须保留')
+  assert.equal(originalLink.getAttribute('href'), 'https://example.com/thin',
+    '原站链接必须指向条目的 link（不是摘要里的链接）')
+
+  openButton.click()
+  await h.waitFor(() => h.store.get().view === 'article', { timeout: 300, label: '点「读正文」进入正文页' })
+  await h.settle()
+  assert.equal(articleCalls().length, 1, '点「读正文」才请求正文')
+  assert.deepEqual(articleCalls()[0].payload, { itemId: 'thin' }, '请求的就是该行条目')
+})
+
+test('R16-06 展开视图（1）不逐行渲染「读正文」，V 仍可读正文', skip, async () => {
+  const h = await mountReader({ items: [item({ id: 'thin' })] })
+  await h.store.load('overview')
+  await h.settle()
+
+  h.press('1')
+  await h.settle()
+  assert.equal(h.store.get().layout, 'expanded', '前置：已切到展开视图')
+  assert.notEqual(h.win.document.querySelector('[data-rss-row="thin"] .dsh-rss-summary'), null,
+    '展开视图下该行本来就展开')
+  // 不把 jsdom 节点交给 assert.equal：断言失败时它的消息序列化会拖垮整个测试文件（docs/pitfalls.md 2.8）。
+  assert.ok(h.win.document.querySelector('[data-rss-open-article]') === null,
+    '展开视图下每行都展开，不能逐行铺「读正文」按钮')
+})
+
+test('R16-06 「读正文」按行 id 打开：展开行不是选中行时也不许开错条目', skip, async () => {
+  const h = await mountReader({ items: [item({ id: 'a' }), item({ id: 'b' })] })
+  await h.store.load('overview')
+  await h.settle()
+  const summaryOf = (id) => h.win.document.querySelector('[data-rss-row="' + id + '"] .dsh-rss-summary')
+
+  await openSummaryRow(h, 'a')
+  // n 只移动选中、不改展开态：a 仍展开，但选中行已经是 b
+  h.press('n')
+  await h.settle()
+  assert.equal(h.store.get().selectedId, 'b', '前置：选中行已移到 b')
+  assert.notEqual(summaryOf('a'), null, '前置：展开行仍是 a')
+  const openButton = summaryOf('a').querySelector('[data-rss-open-article]')
+  assert.ok(openButton !== null, '前置：a 的展开区有「读正文」按钮')
+
+  openButton.click()
+  await h.waitFor(() => h.store.get().view === 'article', { timeout: 300, label: '进入正文页' })
+  await h.settle()
+  const call = h.requests.filter((entry) => entry.endpoint === 'article').at(-1)
+  assert.deepEqual(call.payload, { itemId: 'a' }, '必须打开按钮所在的 a，而不是当前选中的 b')
+  assert.equal(h.store.get().article?.itemId, 'a', '正文页内容也必须是 a')
+})
+
+test('R16-06 完整摘要不显示「读正文」，V 仍能读正文', skip, async () => {
+  const fullText = '这是一段足够长的摘要，用来让展开区出现行内按钮与链接。'.repeat(2)
+  const h = await mountReader({ items: [item({ id: 'full', summary: '<p>' + fullText + '</p>' })] })
+  await h.store.load('overview')
+  await h.settle()
+
+  const summary = await openSummaryRow(h, 'full')
+  assert.ok(summary.querySelector('[data-rss-open-article]') === null,
+    '能读的内容不拿按钮去打扰（ADR-0014 后果）')
+
+  h.press('V', true)
+  await h.waitFor(() => h.store.get().view === 'article', { timeout: 300, label: 'V 进入正文页' })
+  await h.settle()
+  assert.equal(h.requests.filter((entry) => entry.endpoint === 'article').length, 1, 'V 仍然是读正文的入口')
+})
+
+test('R16-06 行内「读正文」按钮的 Enter 不冒泡触发行激活', skip, async () => {
+  const h = await mountReader({ items: [item({ id: 'thin' })] })
+  await h.store.load('overview')
+  await h.settle()
+  const summaryOf = () => h.win.document.querySelector('[data-rss-row="thin"] .dsh-rss-summary')
+  const readAt = () => h.store.get().items.find((entry) => entry.id === 'thin')?.readAt
+
+  const summary = await openSummaryRow(h, 'thin')
+  const readBefore = readAt()
+  const openButton = summary.querySelector('[data-rss-open-article]')
+  assert.ok(openButton !== null, '前置：展开区有「读正文」按钮')
+
+  openButton.focus()
+  openButton.dispatchEvent(new h.win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  await h.settle()
+  assert.notEqual(summaryOf(), null, '「读正文」的 Enter 不许冒泡成 o（否则会把展开行收起）')
+  assert.equal(readAt(), readBefore, '「读正文」的 Enter 也不许改写读态')
 })
 
 // ── R4：正文抓取失败时回退到订阅源内容 ─────────────────────────────────────────
@@ -3729,6 +4231,63 @@ test('R2-02 恢复的滚动位置让选中行落到视口外：跟随规则把�
 
   assert.equal(h.store.get().selectedId, 'b1', '前置：恢复选中了视口外的 b1（第 3 行，offsetTop 2000）')
   assert.equal(h.scrollTop(list), 1748, '先恢复 0，再按跟随规则把 b1 带进视口（2000 + 48 - 300）')
+})
+
+/* ──────────────── R16-01：长条目跟随滚动以行首为锚（真 React + jsdom） ──────────────── */
+
+test('R16-01 高行点击展开：行首已在视口内，列表不跳到中段/末尾', skip, async () => {
+  // 病象：点击展开一条比视口高的条目，effect 按展开后的新行高把**行尾**贴到容器底部，
+  // 读者刚点的那一行瞬间跳到中段。行首本来就在视口里，正确行为是原地不动。
+  const h = await mountReader({
+    items: [
+      item({ id: 'short' }),
+      item({ id: 'long', summary: '<p>' + '这是一段足够长的摘要，用来让展开后的行高超过视口。'.repeat(4) + '</p>' }),
+    ],
+  })
+  await h.store.load('overview')
+  await h.settle()
+  const list = h.arm(h.box('list'), { scrollHeight: 5000, clientHeight: 300 })
+  const row = list.querySelector('[data-rss-row="long"]')
+  assert.ok(row !== null, '前置：列表里有长条目这一行')
+  Object.defineProperty(row, 'offsetTop', { value: 200, configurable: true })
+  // 展开前是普通行高（48），展开后高于视口（900）—— 行高随 DOM 里的摘要区出现而变化。
+  Object.defineProperty(row, 'offsetHeight', {
+    configurable: true,
+    get() { return row.querySelector('.dsh-rss-summary') === null ? 48 : 900 },
+  })
+  assert.equal(h.store.get().selectedId, 'short', '前置：首行是当前选中项')
+
+  const main = row.querySelector('.dsh-rss-row-main')
+  assert.ok(main !== null, '前置：行内有可点击的主区')
+  main.click()
+  await h.settle()
+
+  assert.equal(h.store.get().selectedId, 'long', '前置：点击把选中项移到这一行（联动跟随 effect）')
+  assert.notEqual(row.querySelector('.dsh-rss-summary'), null, '前置：点击后该行已展开')
+  assert.equal(h.scrollTop(list), 0, '行首在视口内：展开后不许滚动（旧实现会滚到 200 + 900 - 300 = 800）')
+})
+
+test('R16-01 高行跟随选中：行首在视口外时贴顶，不是贴底', skip, async () => {
+  const h = await mountReader({
+    items: [item({ id: 'short' }), item({ id: 'long', summary: '<p>长条目</p>' })],
+  })
+  await h.store.load('overview')
+  await h.settle()
+  const list = h.arm(h.box('list'), { scrollHeight: 5000, clientHeight: 300 })
+  const shortRow = list.querySelector('[data-rss-row="short"]')
+  const longRow = list.querySelector('[data-rss-row="long"]')
+  assert.ok(shortRow !== null && longRow !== null, '前置：两行都在 DOM 里')
+  Object.defineProperty(shortRow, 'offsetTop', { value: 0, configurable: true })
+  Object.defineProperty(shortRow, 'offsetHeight', { value: 48, configurable: true })
+  Object.defineProperty(longRow, 'offsetTop', { value: 1000, configurable: true })
+  Object.defineProperty(longRow, 'offsetHeight', { value: 900, configurable: true })
+  assert.equal(h.store.get().selectedId, 'short', '前置：首行是当前选中项')
+
+  h.press('j')
+  await h.settle()
+
+  assert.equal(h.store.get().selectedId, 'long', '前置：j 把选中项移到长条目')
+  assert.equal(h.scrollTop(list), 1000, '行首在视口外：必须贴顶（旧实现会贴底到 1600）')
 })
 
 /* ──────────────── R1-03：顶栏时间范围档位（真 React + jsdom + 真 bundle） ──────────────── */
@@ -6477,4 +7036,406 @@ test('FR-02 A13（全量在飞）：state.loading 为真时失败横幅里所有
   assert.equal(h.store.get().loading, false, '放行后全量落地')
   assert.deepEqual(buttons().map((button) => button.disabled), [false, false],
     '全量落地后单源刷新按钮必须恢复可点（loading 不许卡在真）')
+})
+
+/* ==================== R16 03：返回栈（视图层） ==================== */
+
+/**
+ * 这一组只钉**视图层**的返回目标与按钮文案（ADR-0013 / spec §4.2）：
+ * 正文 → 订阅 → 设置 → 摘要卡这几层能不能逐级弹回去，而不是一律回列表。
+ * 正文 `scrollTop` 的记忆属于票据 04，不在这里断言。
+ */
+
+/** 打开一篇正文，再进订阅管理页。返回 mountReader 与正文列，供返回栈用例共用。 */
+async function openArticleThenFeeds(h) {
+  await openArticle(h)
+  assert.equal(h.press('F'), true, 'F 在正文页必须可用')
+  await h.waitFor(() => h.store.get().view === 'feeds', { label: '订阅管理页上屏' })
+  await h.settle()
+}
+
+test('R16 03 返回栈（两级）：正文 → 订阅页 → Esc = 回到正文，按钮写「返回正文」', skip, async () => {
+  const h = await mountReader({
+    items: [item({ id: 'a1', feedId: 'a' })],
+    article: { itemId: 'a1', title: 'ART', blocks: [{ kind: 'p', text: '正文段落。' }] },
+  })
+  try {
+    await openArticleThenFeeds(h)
+    const back = h.win.document.querySelector('[data-rss-feeds-back]')
+    assert.ok(back !== null, '订阅管理页必须有返回按钮')
+    assert.equal(back.textContent, '← 返回正文（Esc）', '按钮文案按弹栈目标写，不是固定「返回列表」')
+    assert.deepEqual(h.store.get().returnStack, ['article'], '来源视图（正文）已压栈')
+
+    assert.equal(h.press('Escape'), true, 'Esc 在订阅页必须被接管')
+    await h.waitFor(() => h.store.get().view === 'article', { label: 'Esc 回正文' })
+    await h.settle()
+    assert.ok(h.win.document.querySelector('article.dsh-rss-article-column') !== null, '回到的是原来的正文面')
+    assert.deepEqual(h.store.get().returnStack, [], '弹完栈为空')
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('R16 03 返回栈（三级）：正文 → 订阅 → 设置 → 返回 = 订阅 → 返回 = 正文 → Esc = 列表', skip, async () => {
+  const h = await mountReader({
+    items: [item({ id: 'a1', feedId: 'a' })],
+    article: { itemId: 'a1', title: 'ART', blocks: [{ kind: 'p', text: '正文段落。' }] },
+  })
+  try {
+    await openArticleThenFeeds(h)
+    h.win.document.querySelector('[data-rss-settings-open]').click()
+    await h.waitFor(() => h.store.get().view === 'settings', { label: '设置页上屏' })
+    await h.settle()
+    assert.deepEqual(h.store.get().returnStack, ['article', 'feeds'], '设置页的来源是订阅页，不是列表')
+    assert.equal(h.win.document.querySelector('[data-rss-settings-back]').textContent,
+      '← 返回订阅（Esc）', '设置页按钮指向栈顶的订阅页')
+
+    assert.equal(h.press('Escape'), true)
+    await h.waitFor(() => h.store.get().view === 'feeds', { label: '第一层返回 → 订阅页' })
+    await h.settle()
+    assert.equal(h.win.document.querySelector('[data-rss-feeds-back]').textContent,
+      '← 返回正文（Esc）', '回到订阅页后按钮改为指向正文')
+
+    assert.equal(h.press('Escape'), true)
+    await h.waitFor(() => h.store.get().view === 'article', { label: '第二层返回 → 正文' })
+    await h.settle()
+
+    assert.equal(h.press('Escape'), true)
+    await h.waitFor(() => h.store.get().view === 'list', { label: '正文 Esc → 列表' })
+    assert.deepEqual(h.store.get().returnStack, [], '全部弹空')
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('R16 03 返回栈（复位）：订阅页点左栏导航 = 回列表且清栈，再按 Esc 不回正文', skip, async () => {
+  const h = await mountReader({
+    items: [item({ id: 'a1', feedId: 'a' })],
+    feeds: [{ id: 'a', title: '源 A' }],
+    article: { itemId: 'a1', title: 'ART', blocks: [{ kind: 'p', text: '正文段落。' }] },
+  })
+  try {
+    await openArticleThenFeeds(h)
+    const row = h.win.document.querySelector('[data-rss-nav-row="feed:a"]')
+    assert.ok(row !== null, '前置：左栏有源行')
+    row.click()
+    await h.waitFor(() => h.store.get().view === 'list', { label: '点左栏回到列表' })
+    await h.settle()
+    assert.deepEqual(h.store.get().returnStack, [], '进入新作用域即清栈（旧正文位置不再有意义）')
+    assert.equal(h.press('Escape'), false, '列表页本来就不拦 Esc（没有返回目标时不抢浏览器的键）')
+    assert.equal(h.store.get().view, 'list', '栈已清：Esc 不许再弹回正文')
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('R16 03 返回栈（精选源）：正文 → 订阅 → 精选源 → Esc = 订阅 → Esc = 正文；精选源 → 设置 → 返回 = 精选源', skip, async () => {
+  const h = await mountReader({
+    items: [item({ id: 'a1', feedId: 'a' })],
+    article: { itemId: 'a1', title: 'ART', blocks: [{ kind: 'p', text: '正文段落。' }] },
+  })
+  try {
+    await openArticleThenFeeds(h)
+    h.win.document.querySelector('[data-rss-source-pack-open]').click()
+    await h.waitFor(() => h.store.get().view === 'sourcePack', { label: '精选源上屏' })
+    await h.settle()
+    assert.deepEqual(h.store.get().returnStack, ['article', 'feeds'])
+    assert.equal(h.win.document.querySelector('[data-rss-pack-back]').textContent,
+      '← 返回订阅（Esc）', '精选源按钮指向栈顶的订阅页')
+    // R16 08：页头与订阅管理 / 探索页同一套排布 —— 返回在最左，标题只出现一次。
+    const packHead = h.win.document.querySelector('.dsh-rss-pack-head')
+    assert.equal(packHead.firstElementChild, h.win.document.querySelector('[data-rss-pack-back]'),
+      '返回按钮排在页头最左，不再是页头末尾的一个孤零零按钮')
+    assert.equal(h.win.document.querySelectorAll('.dsh-rss-pack-title').length, 1, '页内只有一个「精选源」标题')
+    assert.doesNotMatch(h.win.document.querySelector('.dsh-rss-toolbar-title').textContent ?? '', /精选源/,
+      '顶栏不重复面板名（与订阅管理 / 设置页一样写「RSS 阅读器」）')
+
+    assert.equal(h.press('Escape'), true)
+    await h.waitFor(() => h.store.get().view === 'feeds', { label: '精选源 Esc → 订阅' })
+    await h.settle()
+    assert.equal(h.win.document.querySelector('[data-rss-feeds-back]').textContent, '← 返回正文（Esc）')
+
+    assert.equal(h.press('Escape'), true)
+    await h.waitFor(() => h.store.get().view === 'article', { label: '订阅 Esc → 正文' })
+    await h.settle()
+
+    // 另一条链：精选源 → 设置 → 返回 = 精选源（文案「返回精选源」）
+    h.press('F')
+    await h.waitFor(() => h.store.get().view === 'feeds', { label: '回订阅页' })
+    await h.settle()
+    h.win.document.querySelector('[data-rss-source-pack-open]').click()
+    await h.waitFor(() => h.store.get().view === 'sourcePack', { label: '再进精选源' })
+    await h.settle()
+    h.win.document.querySelector('[data-rss-settings-open]').click()
+    await h.waitFor(() => h.store.get().view === 'settings', { label: '精选源 → 设置' })
+    await h.settle()
+    assert.equal(h.win.document.querySelector('[data-rss-settings-back]').textContent,
+      '← 返回精选源（Esc）', '设置页按钮指向栈顶的精选源')
+    assert.equal(h.press('Escape'), true)
+    await h.waitFor(() => h.store.get().view === 'sourcePack', { label: '返回精选源' })
+  } finally {
+    h.cleanup()
+  }
+})
+
+/* ==================== R16 04：正文滚动记忆 ==================== */
+
+/**
+ * 正文滚到某处 → `F` 进订阅管理页 → `Esc` 回正文。
+ *
+ * 返回重挂后的正文容器：离开正文面时 ArticleView 被卸载，回来是**另一个节点**，
+ * 旧引用不能被后续断言复用（这正是「DOM 节点复用」与「重挂」两种形态的分界）。
+ */
+async function leaveArticleToFeedsAndBack(h, top, geometry = { scrollHeight: 3000, clientHeight: 300 }) {
+  const before = h.arm(h.box('article'), geometry)
+  h.userScroll(before, top)
+  assert.equal(h.press('F'), true, 'F 在正文页必须可用')
+  await h.waitFor(() => h.store.get().view === 'feeds', { label: '订阅页上屏' })
+  await h.settle()
+  assert.equal(h.press('Escape'), true, 'Esc 在订阅页必须被接管')
+  await h.waitFor(() => h.store.get().view === 'article', { label: 'Esc 回正文' })
+  await h.settle()
+  return { before, after: h.box('article') }
+}
+
+test('R16 04 正文滚动记忆：滚到某处 → 进订阅页 → Esc 回到原位置（±2px）', skip, async () => {
+  const h = await mountReader({
+    items: [item({ id: 'a1', feedId: 'a' })],
+    feeds: [{ id: 'a', title: '源 A' }],
+    article: { itemId: 'a1', title: 'ART', blocks: [{ kind: 'p', text: '正文段落。' }] },
+  })
+  try {
+    await openArticle(h)
+    const { before, after } = await leaveArticleToFeedsAndBack(h, 1200)
+    assert.ok(after !== null, '回到正文后必须重新挂出正文容器')
+    assert.notEqual(after, before, '前置：正文面是重挂的新节点，不是复用离开前那个')
+    const restored = h.scrollTop(after)
+    assert.ok(Math.abs(restored - 1200) <= 2, '必须回到离开前的位置 1200（±2px），实际 ' + restored)
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('R16 04 正文滚动记忆：带进度的文章返回时内存位置优先，不被旧比例覆盖', skip, async () => {
+  // 旧阅读进度（progress 0.5）是「上次读到哪儿」的持久化形态；本次会话里读者已经滚到 600，
+  // 从订阅页弹回来时必须回到 600。若记忆分支被放在 progress 之后，旧比例会把位置改回 1350。
+  const h = await mountReader({
+    items: [item({ id: 'a1', feedId: 'a' })],
+    feeds: [{ id: 'a', title: '源 A' }],
+    article: {
+      itemId: 'a1', title: 'ART', blocks: [{ kind: 'p', text: '正文段落。' }],
+      contentVersion: '3:aaaa', progress: 0.5,
+    },
+    holdArticle: true,
+  })
+  try {
+    await h.store.load('overview')
+    await h.settle()
+    h.press('V', true)
+    await h.waitFor(() => h.store.get().view === 'article', { label: '进入正文页' })
+    await h.waitFor(() => h.box('article') !== null, { label: '正文容器出现' })
+    const first = h.arm(h.box('article'), { scrollHeight: 3000, clientHeight: 300 })
+    h.release()
+    await h.settle()
+    assert.equal(h.scrollTop(first), 1350, '前置：首开按旧进度落到 0.5 × 2700 = 1350')
+
+    h.userScroll(first, 600)
+    const { after } = await leaveArticleToFeedsAndBack(h, 600)
+    assert.ok(after !== null, '回到正文后必须重新挂出正文容器')
+    assert.ok(Math.abs(h.scrollTop(after) - 600) <= 2,
+      '内存位置优先：应回到 600，而不是旧进度 1350；实际 ' + h.scrollTop(after))
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('R16 04 正文滚动记忆：返回后图片懒加载把内容撑高，位置按离开时的比例补正', skip, async () => {
+  // 正文图片 loading=lazy 且没有固有尺寸：回来那一刻的 scrollHeight 往往只是当时的。
+  // 若只写一次像素位置，图片进场后同一像素会指向下一段文字。正确行为是按离开时的比例重算。
+  const h = await mountReader({
+    items: [item({ id: 'a1', feedId: 'a' })],
+    feeds: [{ id: 'a', title: '源 A' }],
+    article: { itemId: 'a1', title: 'ART', blocks: [{ kind: 'p', text: '正文段落。' }], contentVersion: '3:aaaa' },
+  })
+  try {
+    await openArticle(h)
+    const { after } = await leaveArticleToFeedsAndBack(h, 1200)
+    assert.ok(after !== null, '回到正文后必须重新挂出正文容器')
+    assert.ok(Math.abs(h.scrollTop(after) - 1200) <= 2, '前置：回到 1200')
+
+    const growth = h.observeContent(h.arm(after, { scrollHeight: 3000, clientHeight: 300 }))
+    assert.ok(growth !== undefined, '需要一个 ResizeObserver 桩（jsdom 没有这个全局）')
+    growth.growTo(3600)
+    const expected = (1200 / 2700) * 3300
+    assert.ok(Math.abs(h.scrollTop(after) - expected) <= 2,
+      '内容长高后应补正到 ' + expected.toFixed(2) + '（按离开时的比例），实际 ' + h.scrollTop(after))
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('R16 04 正文滚动记忆：回退态正文（没有 contentVersion）也恢复位置', skip, async () => {
+  // 回退态画的是订阅源摘要（R4-B1），没有原站正文版本；它同样可能很长，读者滚过之后返回
+  // 应该回到原处。判据绝不能按 bodyState === 'content' 把关 —— 那会把回退态排除在外。
+  const summary = '<p>回退态正文也要记住滚动位置：这一段订阅源内容足够长，明确跨过四十个字符的门槛，再补一句。</p>'
+  const h = await mountReader({
+    items: [item({ id: 'a1', feedId: 'a', summary })],
+    feeds: [{ id: 'a', title: '源 A' }],
+    article: { itemId: 'a1', title: 'ART', blocks: [] },
+  })
+  try {
+    await openArticle(h)
+    assert.ok(h.win.document.querySelector('[role="note"]') !== null, '前置：当前必须是回退态')
+    assert.equal(h.store.get().article?.contentVersion, undefined, '前置：回退态没有正文版本')
+
+    const { after } = await leaveArticleToFeedsAndBack(h, 900)
+    assert.ok(after !== null, '回到正文后必须重新挂出正文容器')
+    assert.ok(Math.abs(h.scrollTop(after) - 900) <= 2,
+      '回退态也要回到离开前的 900（±2px），实际 ' + h.scrollTop(after))
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('R16 04 正文滚动记忆：退出正文到列表即丢弃，重开同一篇从顶部开始', skip, async () => {
+  // 「退出正文」是这次阅读会话的终点：旧位置留在 store 里，下一次按 V 打开同一条会从半截开始。
+  // 这里同时从 store 的内存面与界面两层断言 —— 只断言界面的话，openArticle 的另一次清理会掩盖缺口。
+  const h = await mountReader({
+    items: [item({ id: 'a1', feedId: 'a' })],
+    feeds: [{ id: 'a', title: '源 A' }],
+    article: { itemId: 'a1', title: 'ART', blocks: [{ kind: 'p', text: '正文段落。' }], contentVersion: '3:aaaa' },
+  })
+  try {
+    await openArticle(h)
+    const first = h.arm(h.box('article'), { scrollHeight: 3000, clientHeight: 300 })
+    h.userScroll(first, 1200)
+
+    assert.equal(h.press('Escape'), true)
+    await h.waitFor(() => h.store.get().view === 'list', { label: 'Esc 回列表' })
+    await h.settle()
+    assert.equal(h.store.articleScrollFor('a1', '3:aaaa'), undefined, '退出正文必须丢弃内存位置')
+
+    h.press('V', true)
+    await h.waitFor(() => h.store.get().view === 'article', { label: '重新打开正文' })
+    await h.settle()
+    const again = h.box('article')
+    assert.ok(again !== null)
+    assert.ok(Math.abs(h.scrollTop(again)) <= 2,
+      '重开同一篇必须从顶部开始（不许带出上一次的位置），实际 ' + h.scrollTop(again))
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('R16 04 正文滚动记忆：正文里 j/k 换篇丢弃上一篇的位置', skip, async () => {
+  // j/k 是「换条目」：A 的位置不能带回 A（读者切回来应从头读，与阅读进度的旧行为一致）。
+  const articleOf = (itemId) => itemId === 'a1'
+    ? { itemId: 'a1', title: 'A', blocks: [{ kind: 'p', text: 'A 正文' }], contentVersion: '3:aaaa' }
+    : { itemId: 'b1', title: 'B', blocks: [{ kind: 'p', text: 'B 正文' }], contentVersion: '3:bbbb' }
+  const h = await mountReader({ items: [item({ id: 'a1', feedId: 'a' }), item({ id: 'b1', feedId: 'a' })], article: articleOf })
+  try {
+    await openArticle(h)
+    const first = h.arm(h.box('article'), { scrollHeight: 3000, clientHeight: 300 })
+    h.userScroll(first, 1200)
+
+    assert.equal(h.press('j'), true, '正文页 j 切下一条')
+    await h.waitFor(() => h.store.get().article?.itemId === 'b1', { label: '切到 b1' })
+    await h.settle()
+    assert.equal(h.store.articleScrollFor('a1', '3:aaaa'), undefined, '换篇必须丢弃上一篇的位置')
+
+    assert.equal(h.press('k'), true, '正文页 k 切回上一条')
+    await h.waitFor(() => h.store.get().article?.itemId === 'a1', { label: '切回 a1' })
+    await h.settle()
+    const back = h.box('article')
+    assert.ok(back !== null)
+    assert.ok(Math.abs(h.scrollTop(back)) <= 2,
+      '切回 a1 必须从顶部开始，实际 ' + h.scrollTop(back))
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('R16 04 正文滚动记忆：关闭面板即丢弃（flushViewMemory），重开面板不串台', skip, async () => {
+  // 面板卸载 = 会话结束（与列表滚动记忆同一条生命周期）。这里刻意从订阅页关面板：
+  // 返回栈还指着正文，重开面板按 Esc 能回到同一个正文面 —— 若 flush 没清，位置会被恢复出来。
+  const article = { itemId: 'a1', title: 'ART', blocks: [{ kind: 'p', text: '正文段落。' }], contentVersion: '3:aaaa' }
+  const first = await mountReader({
+    items: [item({ id: 'a1', feedId: 'a' })],
+    feeds: [{ id: 'a', title: '源 A' }],
+    article,
+  })
+  let second
+  try {
+    await openArticle(first)
+    const box = first.arm(first.box('article'), { scrollHeight: 3000, clientHeight: 300 })
+    first.userScroll(box, 1200)
+    assert.equal(first.press('F'), true)
+    await first.waitFor(() => first.store.get().view === 'feeds', { label: '订阅页上屏' })
+    await first.settle()
+    assert.notEqual(first.store.articleScrollFor('a1', '3:aaaa'), undefined, '前置：进入订阅页时正文位置还在')
+
+    await first.unmount()
+    assert.equal(first.store.articleScrollFor('a1', '3:aaaa'), undefined, '关闭面板必须丢弃正文位置')
+
+    second = await mountReader({
+      items: [item({ id: 'a1', feedId: 'a' })],
+      feeds: [{ id: 'a', title: '源 A' }],
+      article,
+      store: first.store,
+    })
+    await second.waitFor(() => second.store.get().view === 'feeds', { label: '重开面板停在订阅页' })
+    await second.settle()
+    assert.equal(second.press('Escape'), true)
+    await second.waitFor(() => second.store.get().view === 'article', { label: 'Esc 回正文' })
+    await second.settle()
+    const again = second.box('article')
+    assert.ok(again !== null)
+    assert.ok(Math.abs(second.scrollTop(again)) <= 2,
+      '重开面板后的正文必须从顶部开始，实际 ' + second.scrollTop(again))
+  } finally {
+    if (second !== undefined) second.cleanup()
+    first.cleanup()
+  }
+})
+
+test('R16 04 正文滚动记忆：不同 store 实例互不串味（不是模块级单例）', skip, async () => {
+  const h = await mountReader({ items: [item({ id: 'a1' })] })
+  try {
+    h.store.rememberArticleScroll('ghost', 'v1', 999, 0.9)
+    const other = h.exports.createReaderStore()
+    assert.equal(other.articleScrollFor('ghost', 'v1'), undefined, '另一个 store 不许读到本 store 的记忆')
+    other.rememberArticleScroll('other', 'v2', 111, 0.1)
+    assert.equal(h.store.articleScrollFor('other', 'v2'), undefined, '本 store 也不许读到另一个 store 的记忆')
+    assert.equal(h.store.articleScrollFor('ghost', 'v2'), undefined, '内容版本不同不算命中')
+    assert.equal(h.store.articleScrollFor('ghost', 'v1')?.top, 999, '同 itemId + contentVersion 才是命中')
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('R16 04 正文滚动记忆：从订阅页点左栏回列表也一并丢弃（leaveTransientViews）', skip, async () => {
+  // 订阅页里点左栏 = 进入新作用域：返回栈清空，旧正文位置也不再可能被返回（spec §4.2）。
+  const h = await mountReader({
+    items: [item({ id: 'a1', feedId: 'a' })],
+    feeds: [{ id: 'a', title: '源 A' }],
+    article: { itemId: 'a1', title: 'ART', blocks: [{ kind: 'p', text: '正文段落。' }], contentVersion: '3:aaaa' },
+  })
+  try {
+    await openArticle(h)
+    const box = h.arm(h.box('article'), { scrollHeight: 3000, clientHeight: 300 })
+    h.userScroll(box, 1200)
+    assert.equal(h.press('F'), true)
+    await h.waitFor(() => h.store.get().view === 'feeds', { label: '订阅页上屏' })
+    await h.settle()
+    assert.notEqual(h.store.articleScrollFor('a1', '3:aaaa'), undefined, '前置：进订阅页时正文位置还在')
+
+    const row = h.win.document.querySelector('[data-rss-nav-row="feed:a"]')
+    assert.ok(row !== null, '前置：左栏有源行')
+    row.click()
+    await h.waitFor(() => h.store.get().view === 'list', { label: '点左栏回列表' })
+    await h.settle()
+    assert.equal(h.store.articleScrollFor('a1', '3:aaaa'), undefined, '进入新作用域必须丢弃旧正文位置')
+  } finally {
+    h.cleanup()
+  }
 })

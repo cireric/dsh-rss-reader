@@ -10,6 +10,7 @@
  */
 import type { ExploreCatalogPage, ExploreRouteView } from '../shared.js'
 import { parsePathTemplate, prefillValues } from '../explore-template.js'
+import { pushReturn } from './return-stack.js'
 // R15 06：hideNsfw 的默认值只有 rsshub-prefs.ts 一处（缺省 = 隐藏 NSFW）。
 import { effectiveHideNsfw } from '../rsshub-prefs.js'
 import type { NoticeLevel } from './notices.js'
@@ -17,8 +18,10 @@ import type { ExploreState, ReaderStoreDeps, StateSlice } from './store.js'
 
 export interface ExploreActionHost {
   // 跨域登记：view（进入 / 退出探索页），与设置页同一条呈现规则。
-  get: () => StateSlice<'explore' | 'onlyRunnable' | 'rsshubSettings' | 'view'>
-  set: (patch: Partial<StateSlice<'explore' | 'onlyRunnable' | 'view'>>) => void
+  get: () => StateSlice<'explore' | 'onlyRunnable' | 'rsshubSettings' | 'view' | 'returnStack'>
+  set: (patch: Partial<StateSlice<'explore' | 'onlyRunnable' | 'returnStack' | 'view'>>) => void
+  /** 弹一次返回栈（与调整 / 设置 / 精选源同一个入口，空栈兜底回列表）。 */
+  goBack: () => void
   rpc: ReaderStoreDeps['rpc']
   /**
    * 订阅的唯一入口（feed-actions 的 addFeed）。探索只把拼好的 URL 交给它，
@@ -89,7 +92,7 @@ function catalogPayloadOf(
 }
 
 export function createExploreActions(host: ExploreActionHost) {
-  const { get, set, rpc, addFeed, persistView, saveRsshubHideNsfw, hideNamespace, notify } = host
+  const { get, set, rpc, addFeed, persistView, saveRsshubHideNsfw, hideNamespace, notify, goBack } = host
 
   /**
    * 第一页请求的代数。换筛选会立刻发起新请求，旧请求可能更晚回来 —— 不判代数就会把
@@ -145,15 +148,22 @@ export function createExploreActions(host: ExploreActionHost) {
     }
   }
 
-  /** 打开探索：整份新状态 + 第一页。每次打开都重新请求（宿主侧 12h 缓存负责不重复出网）。 */
+  /**
+   * 打开探索：整份新状态 + 第一页。每次打开都重新请求（宿主侧 12h 缓存负责不重复出网）。
+   *
+   * R16 08 / ADR-0013：压栈的是**进入时所在的视图**，不是探索本身 —— 探索离开即丢弃（D14），
+   * 它永远不能成为返回目标（压进去只会弹回一块没有内容的主栏）。压来源视图之后，
+   * 从订阅管理进来的「返回」就落在订阅管理，而不是无条件回列表。
+   */
   const openExplore = (): void => {
-    if (get().view === 'explore') return
-    set({ view: 'explore', explore: emptyExplore() })
+    const from = get().view
+    if (from === 'explore') return
+    set({ view: 'explore', explore: emptyExplore(), returnStack: pushReturn(get().returnStack, from) })
     void fetchFirstPage()
   }
 
-  /** 关闭即整份丢弃（D14）：下一次打开回到干净状态。 */
-  const closeExplore = (): void => { set({ view: 'list', explore: undefined }) }
+  /** 关闭即整份丢弃（D14）：下一次打开回到干净状态；返回按栈顶弹（ADR-0013），空栈兜底回列表。 */
+  const closeExplore = (): void => { goBack() }
 
   /**
    * 改查询条件：q / category / namespace 任一变化 ⇒ 已加载行与游标作废，重新取第一页。
