@@ -2606,6 +2606,32 @@ test('订阅源树（C）：文件夹图标 / 名称 13px·600 / 24×24 箭头 /
   assert.equal(feedRow.style.backgroundColor, '', '源行不写内联底色，继续走全局 --rss-selected 规则')
 })
 
+test('R16 08 文件夹树：打开 = 开口图标 + 朝下箭头，收起 = 合上的图标 + 朝右箭头', skip, async () => {
+  const h = await mountReader({
+    items: [item({ id: 'a1', feedId: 'a' })],
+    feeds: [{ id: 'a', title: '源 A', folder: '技术' }],
+    folders: [{ name: '技术', feedIds: ['a'] }],
+  })
+  await h.store.load('overview')
+  await h.settle()
+  const doc = h.win.document
+  const icon = () => doc.querySelector('[data-rss-folder-icon]')
+  const chevron = () => doc.querySelector('[data-rss-folder-toggle="技术"] svg')
+  const openIconMarkup = icon().innerHTML
+
+  assert.equal(icon().getAttribute('data-rss-folder-icon'), 'open', '展开态用开口文件夹')
+  assert.equal(chevron().style.transform, '', '展开态箭头朝下（不旋转）')
+  assert.ok(doc.querySelector('[data-rss-folder-children="技术"]') !== null, '前置：展开时有子源容器')
+
+  doc.querySelector('[data-rss-folder-toggle="技术"]').click()
+  await h.settle()
+  assert.equal(icon().getAttribute('data-rss-folder-icon'), 'closed', '收起态换回合上的文件夹')
+  assert.notEqual(icon().innerHTML, openIconMarkup, '两种折叠态必须是两份不同的图标几何')
+  assert.equal(chevron().style.transform, 'rotate(-90deg)', '收起态箭头转成朝右')
+  assert.equal(doc.querySelector('[data-rss-folder-children="技术"]'), null, '收起后子源不渲染')
+  assert.equal(doc.querySelector('[data-rss-folder-toggle="技术"]').getAttribute('aria-expanded'), 'false')
+})
+
 test('订阅源与标签之间的分割线：有标签才渲染，且位置在最后一个源行之后', skip, async () => {
   const h = await mountReader({
     items: [
@@ -3281,7 +3307,7 @@ test('R8a 03：RSSHub 候选带来源徽标与「未验证」，添加走 addFee
  * A15：候选行与地址输入框都能就地试读，显示「可用 N 条 · 耗时 X ms」或失败原因；
  * Radar 候选试读后不再停留在「未验证」。试读不落库 —— addFeed 仍是「添加」才走的路。
  */
-test('R15 10：候选与地址输入框可试读；Radar 行试读后换成可用条数 / 失败原因', async () => {
+test('R15 10：候选可试读；Radar 行试读后换成可用条数 / 失败原因', async () => {
   const pageUrl = 'https://site.test/a.xml'
   const radarUrl = 'https://hub.test/github/branches/DIYgod/RSSHub'
   const report = {
@@ -3337,15 +3363,11 @@ test('R15 10：候选与地址输入框可试读；Radar 行试读后换成可�
   assert.match(radarRow.querySelector('[data-rss-candidate-probe-result="' + radarUrl + '"]').textContent,
     /目标被安全策略拒绝/)
 
-  // 地址输入框：同一套结果展示，请求带的是输入框里那个地址。
-  setControlValue(h.win, doc.querySelector('[data-rss-add-input]'), 'https://direct-probe.test/feed')
-  await h.settle()
-  doc.querySelector('[data-rss-add-probe]').click()
-  await h.settle()
-  assert.match(doc.querySelector('[data-rss-add-probe-result]').textContent, /可用 7 条 · 耗时 35 ms/)
+  // R16 08：输入框旁不再有「试读」按钮（候选行仍然各自可试读）。
+  assert.equal(doc.querySelector('[data-rss-add-probe]'), null, '订阅管理页不许再出现输入框旁的「试读」')
   assert.deepEqual(
     h.requests.filter((request) => request.endpoint === 'probeFeeds').map((request) => request.payload.urls),
-    [[pageUrl], [radarUrl], ['https://direct-probe.test/feed']],
+    [[pageUrl], [radarUrl]],
     '每次试读只发被点的那一条地址',
   )
   assert.equal(h.requests.filter((request) => request.endpoint === 'addFeed').length, 0,
@@ -7120,6 +7142,13 @@ test('R16 03 返回栈（精选源）：正文 → 订阅 → 精选源 → Esc 
     assert.deepEqual(h.store.get().returnStack, ['article', 'feeds'])
     assert.equal(h.win.document.querySelector('[data-rss-pack-back]').textContent,
       '← 返回订阅（Esc）', '精选源按钮指向栈顶的订阅页')
+    // R16 08：页头与订阅管理 / 探索页同一套排布 —— 返回在最左，标题只出现一次。
+    const packHead = h.win.document.querySelector('.dsh-rss-pack-head')
+    assert.equal(packHead.firstElementChild, h.win.document.querySelector('[data-rss-pack-back]'),
+      '返回按钮排在页头最左，不再是页头末尾的一个孤零零按钮')
+    assert.equal(h.win.document.querySelectorAll('.dsh-rss-pack-title').length, 1, '页内只有一个「精选源」标题')
+    assert.doesNotMatch(h.win.document.querySelector('.dsh-rss-toolbar-title').textContent ?? '', /精选源/,
+      '顶栏不重复面板名（与订阅管理 / 设置页一样写「RSS 阅读器」）')
 
     assert.equal(h.press('Escape'), true)
     await h.waitFor(() => h.store.get().view === 'feeds', { label: '精选源 Esc → 订阅' })

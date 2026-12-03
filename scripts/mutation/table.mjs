@@ -4007,16 +4007,26 @@ export const MUTATIONS = [
     judgeTests: ['return-stack：最多 5 层，超出丢最早的一层'],
     from: 'return next.length > 5 ? next.slice(next.length - 5) : next;',
     to: 'return next;' },
-  // 探索永不入栈（D14）：把 explore 分支改回无条件 push，从探索进订阅页再按 Esc 会弹回
+  // 探索只作来源、不作目标（D14）：把 explore 分支改回无条件 push，从探索进订阅页再按 Esc 会弹回
   // 一块已经丢弃内容的探索主栏（验收 #12 的空白主屏）。store 用例与探索 DOM 用例同时守。
   { id: 'return-stack-探索入栈', file: 'lib/client.js',
     judges: ['return-stack.test.mjs', 'explore-view-dom.test.mjs'],
     judgeTests: [
-      'return-stack 接线：探索进出都清栈，且探索永不入栈',
-      'R8b 04 键盘：探索视图里 j/k 不被接管；Esc 回列表且焦点有归处',
+      'return-stack 接线：探索压的是来源视图，探索自身永不入栈',
+      'R8b 04 键盘：探索视图里 j/k 不被接管；Esc 回到进入探索前的页面且焦点有归处',
     ],
-    from: '\t\t\t\tif (state.view === "explore") set({\n\t\t\t\t\tview: target,\n\t\t\t\t\treturnStack: state.returnStack\n\t\t\t\t});\n\t\t\t\telse set({\n\t\t\t\t\tview: target,\n\t\t\t\t\treturnStack: pushReturn(state.returnStack, state.view)\n\t\t\t\t});',
+    from: '\t\t\t\tif (state.view === "explore") set({\n\t\t\t\t\tview: target,\n\t\t\t\t\treturnStack: state.returnStack[state.returnStack.length - 1] === target ? state.returnStack.slice(0, -1) : state.returnStack\n\t\t\t\t});\n\t\t\t\telse set({\n\t\t\t\t\tview: target,\n\t\t\t\t\treturnStack: pushReturn(state.returnStack, state.view)\n\t\t\t\t});',
     to: '\t\t\t\tset({\n\t\t\t\t\tview: target,\n\t\t\t\t\treturnStack: pushReturn(state.returnStack, state.view)\n\t\t\t\t});' },
+  // 探索的返回必须是弹栈（R16 08）：写死回列表之后「订阅管理 → RSSHub源 → 返回」会掉到列表，
+  // 读者以为自己按错了；回来处的信息就是从 openExplore 压栈的那一刻起才存在的。
+  { id: 'return-stack-探索返回固定回列表', file: 'lib/client.js',
+    judges: ['return-stack.test.mjs', 'explore-view-dom.test.mjs'],
+    judgeTests: [
+      'return-stack 接线：探索压的是来源视图，探索自身永不入栈',
+      'R8b 04 键盘：探索视图里 j/k 不被接管；Esc 回到进入探索前的页面且焦点有归处',
+    ],
+    from: 'const closeExplore = () => {\n\t\t\t\tgoBack();\n\t\t\t};',
+    to: 'const closeExplore = () => {\n\t\t\t\tset({ view: "list", returnStack: [] });\n\t\t\t};' },
   // 空栈兜底目标改成别的视图：返回栈空了以后 Esc / 返回按钮会落到一个没有来源的页面，
   // 「列表 → 订阅 → 返回 → 返回」的终点就不再是列表。纯函数用例直接断言 popReturn([]) 的形状。
   { id: 'return-stack-空栈兜底不回列表', file: 'lib/client.js',

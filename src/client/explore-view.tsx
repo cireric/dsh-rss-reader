@@ -68,6 +68,8 @@ export interface ExploreViewProps {
   readonly onBuild: () => void
   readonly onAdd: () => void
   readonly onBack: () => void
+  /** 返回按钮文案（与订阅 / 设置 / 精选源同一份来源）：由入口按返回栈栈顶算好。 */
+  readonly backLabel: string
 }
 
 /** 参数段按模板顺序去重：同一参数名在模板里出现两次时只画一个输入框（值本来就只有一个）。 */
@@ -154,7 +156,7 @@ function RouteForm(props: {
 export function ExploreView(props: ExploreViewProps): ReactNode {
   const {
     state, onQuery, hideNsfw, onlyRunnable, onToggleHideNsfw, onHideNamespace,
-    onLoadMore, onSelectRoute, onDraftValue, onBuild, onAdd, onBack,
+    onLoadMore, onSelectRoute, onDraftValue, onBuild, onAdd, onBack, backLabel,
   } = props
   /**
    * 搜索框的文字是**组件局部草稿**：进 store 的 q 只在提交时更新。
@@ -178,7 +180,7 @@ export function ExploreView(props: ExploreViewProps): ReactNode {
     <div className="dsh-rss-explore-page" data-rss-explore-view="">
       <div className="dsh-rss-explore-head">
         <button type="button" className="dsh-rss-btn" data-rss-explore-back="" onClick={onBack}>
-          ← 返回列表（Esc）
+          {backLabel}
         </button>
         <strong className="dsh-rss-explore-title">RSSHub源</strong>
         {state.siteTotal !== undefined && state.routeTotal !== undefined && (

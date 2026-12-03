@@ -268,6 +268,8 @@ const STYLE = `
 .dsh-rss-explore-page { flex:1; min-height:0; overflow-y:auto; padding:12px clamp(12px, 2vw, 28px) 24px; }
 .dsh-rss-explore-head { display:flex; align-items:center; flex-wrap:wrap; gap:8px 12px; }
 .dsh-rss-explore-title { font-size:16px; line-height:1.35; }
+/* R16 08：两个开关与上方页头之间留出呼吸；原先没有规则，label 直接贴着头顶。 */
+.dsh-rss-explore-toggles { display:flex; flex-wrap:wrap; align-items:center; gap:6px 16px; margin-top:10px; }
 .dsh-rss-explore-search { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:12px; }
 .dsh-rss-explore-input { font:inherit; font-size:13px; padding:3px 8px; border-radius:4px;
   color:inherit; background:var(--rss-bg); border:1px solid var(--rss-line); min-width:0; flex:1 1 220px; }
@@ -1130,7 +1132,7 @@ export function createReader(store: ReaderStore): () => ReactNode {
           <div className="dsh-rss-toolbar-title">
             <strong>{state.view === 'list'
               ? selectedFeed?.title ?? selectedFolder?.name ?? selectedTag?.name ?? filters.find((filter) => filter.key === state.filter)?.label
-              : state.view === 'sourcePack' ? '精选源' : 'RSS 阅读器'}</strong>
+              : 'RSS 阅读器'}</strong>
             {state.view === 'list' && (
               <div className="dsh-rss-meta dsh-rss-counts">
                 {/* 时间范围档位（R1-03，spec 决策 22）：只在列表视图、与「已加载 X 条」同一行。
@@ -1411,6 +1413,7 @@ export function createReader(store: ReaderStore): () => ReactNode {
             onBuild={() => { void store.buildExploreAddress() }}
             onAdd={() => { void store.addExploreSubscription() }}
             onBack={() => store.closeExplore()}
+            backLabel={backLabel}
           />
         )}
 

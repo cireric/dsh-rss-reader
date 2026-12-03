@@ -207,8 +207,8 @@ export interface ReaderState {
   /** 当前视图：列表 / 正文 / 订阅管理 / 设置 / 探索 / 精选源（后四者同样在主栏内切换） */
   view: 'list' | 'article' | 'feeds' | 'settings' | 'explore' | 'sourcePack'
   /**
-   * 有界返回栈（R16 03 / ADR-0013）：进入订阅 / 设置 / 精选源时把**来源视图**压进来，
-   * 返回时弹栈。探索永不入栈（D14）—— 离开即丢弃，作为目标只剩一块空白主栏。
+   * 有界返回栈（R16 03 / ADR-0013）：进入订阅 / 设置 / 精选源 / 探索时把**来源视图**压进来，
+   * 返回时弹栈。探索只作来源、永不入栈（D14）—— 离开即丢弃，作为目标只剩一块空白主栏。
    *
    * 为什么不只记一层 prevView：`article → feeds → settings` 会少回一页，而实现省不了几行。
    * 边界（最多 5 层）与空栈兜底是纯函数 `return-stack.ts` 的唯一实现，这里只存数据。
@@ -551,7 +551,7 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
 
   const get = (): ReaderState => state
 
-  /** 管理页的三种视图：只有它们会压栈（列表 / 正文是「来源」，探索永不入栈）。 */
+  /** 管理页的三种目标视图：进入它们时压来源视图；探索同样压来源、但自身永不入栈（D14）。 */
   type ManagementView = Extract<ReturnView, 'feeds' | 'settings' | 'sourcePack'>
 
   /**
@@ -568,16 +568,22 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
   /**
    * 进入管理页的统一入口（spec §4.2）：三个 push 入口都走它，别各写一份 set({ view })。
    *
-   * 两条规则在这里收口：
+   * 三条规则在这里收口：
    *  ① 已在该视图时再按同一入口 = 弹栈（旧的 toggle 语义，现在与返回共用一条路径）；
-   *  ② 从探索进入不压栈 —— 探索离开即丢弃（D14），压进去的返回目标只会是空白主栏。
+   *  ② 从探索进入不压栈 —— 探索离开即丢弃（D14），压进去的返回目标只会是空白主栏；
+   *  ③ 从探索进入时，若栈顶恰好就是这个目标（探索的来处），弹掉它：留下就是自指的一层，
+   *     返回会原地不动（`feeds → 探索 → F` 这条真实出口）。
    *
    * @returns 是否真的进入了目标视图（false = 刚才那一下是弹栈，调用方不要再触发取数）
    */
   const enterManagementView = (target: ManagementView): boolean => {
     if (state.view === target) { goBack(); return false }
-    if (state.view === 'explore') set({ view: target, returnStack: state.returnStack })
-    else set({ view: target, returnStack: pushReturn(state.returnStack, state.view) })
+    if (state.view === 'explore') {
+      const stack = state.returnStack[state.returnStack.length - 1] === target
+        ? state.returnStack.slice(0, -1)
+        : state.returnStack
+      set({ view: target, returnStack: stack })
+    } else set({ view: target, returnStack: pushReturn(state.returnStack, state.view) })
     return true
   }
 
@@ -1195,7 +1201,7 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
 
   const exploreActions = createExploreActions({
     get, set, rpc: deps.rpc, addFeed: feedActions.addFeed,
-    persistView, notify,
+    persistView, notify, goBack,
     saveRsshubHideNsfw: settingsActions.saveRsshubHideNsfw,
     // 探索行也必须走**根上的组合动作**：只有它把写盘失败发成错误通知（`settingsActions.
     // hideRsshubNamespace` 自己只记一行日志）。这里曾经传的是裸动作，于是探索页隐藏站点失败时

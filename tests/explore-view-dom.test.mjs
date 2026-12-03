@@ -271,7 +271,9 @@ async function openSettings(h) {
 }
 
 async function openFeeds(h) {
-  h.press('F')
+  // F 是 toggle：已经在订阅管理页时再按一次会弹栈回列表。R16 08 起「探索的返回」落在订阅管理，
+  // 于是同一用例里会连续经过这里两次，先判一下当前视图。
+  if (h.store.get().view !== 'feeds') h.press('F')
   await h.waitFor(() => h.store.get().view === 'feeds', { label: '订阅管理页上屏' })
   await h.settle()
 }
@@ -284,6 +286,9 @@ async function openExploreFromFeeds(h) {
   await h.waitFor(() => h.store.get().view === 'explore', { label: '探索视图上屏' })
   await h.waitFor(() => h.$('[data-rss-explore-view]') !== null, { label: '探索视图渲染' })
   await h.settle()
+  // R16 08：返回按钮文案按弹栈目标写 —— 从订阅管理进来就写「返回订阅」，不再固定写「返回列表」。
+  assert.equal(h.$('[data-rss-explore-back]').textContent, '← 返回订阅（Esc）',
+    '探索的返回按钮指向进入它的订阅管理页')
 }
 
 afterEach(() => {
@@ -842,7 +847,7 @@ test('R8b 04 加载更多：带游标续页并追加（不是重取第一页）'
   }
 })
 
-test('R8b 04 键盘：探索视图里 j/k 不被接管；Esc 回列表且焦点有归处', skip, async () => {
+test('R8b 04 键盘：探索视图里 j/k 不被接管；Esc 回到进入探索前的页面且焦点有归处', skip, async () => {
   const h = await mount()
   try {
     await openFeeds(h)
@@ -857,8 +862,9 @@ test('R8b 04 键盘：探索视图里 j/k 不被接管；Esc 回列表且焦点�
     assert.equal(h.press('k'), false, '探索视图里 k 不许被 preventDefault')
     assert.equal(h.store.get().view, 'explore', 'j/k 不许把视图带走')
 
+    // R16 08：探索的返回目标是**进入它时所在的视图**（这里是订阅管理），不是无条件回列表。
     assert.equal(h.press('Escape'), true, 'Esc 在探索视图必须被接管')
-    await h.waitFor(() => h.store.get().view === 'list', { label: 'Esc 回列表' })
+    await h.waitFor(() => h.store.get().view === 'feeds', { label: 'Esc 回订阅管理' })
     await h.settle()
     const active = h.win.document.activeElement
     assert.ok(active !== null, '退出探索后焦点必须在面板内（不许落到 body）')
@@ -867,7 +873,7 @@ test('R8b 04 键盘：探索视图里 j/k 不被接管；Esc 回列表且焦点�
     // spec §4.1 的另一半：b 也能退出探索（它不是全局绑定，只在本视图生效）
     await openExploreFromFeeds(h)
     assert.equal(h.press('b'), true, 'b 在探索视图必须被接管')
-    await h.waitFor(() => h.store.get().view === 'list', { label: 'b 回列表' })
+    await h.waitFor(() => h.store.get().view === 'feeds', { label: 'b 回订阅管理' })
 
     // 任何离开路径都必须整份丢弃探索状态（D14）；F（订阅管理）是 Esc 之外的另一条真实出口。
     await openExploreFromFeeds(h)
@@ -875,9 +881,9 @@ test('R8b 04 键盘：探索视图里 j/k 不被接管；Esc 回列表且焦点�
     assert.equal(h.press('F'), true, 'F 在探索视图仍可用（非阅读视图豁免）')
     await h.waitFor(() => h.store.get().view === 'feeds', { label: 'F 进订阅管理' })
     assert.equal(h.store.get().explore, undefined, '离开探索即整份清掉（D14）')
-    // R16 03 / spec §6：探索不进返回栈 —— 从探索进订阅页后按 Esc 必须回列表，
-    // 不许弹回一块已经丢弃内容的探索主栏（验收 #12）。
-    assert.deepEqual(h.store.get().returnStack, [], '探索从不入栈')
+    // R16 03 / spec §6：探索**自身**不进返回栈 —— 不许弹回一块已经丢弃内容的探索主栏（验收 #12）；
+    // 栈里留着的是「进入探索前的订阅页」（R16 08：探索压来源视图），所以这一下 Esc 才回列表。
+    assert.deepEqual(h.store.get().returnStack, ['list'], '探索从不入栈，栈内是来处与更早的列表')
     assert.equal(h.press('Escape'), true, '订阅页 Esc 必须被接管')
     await h.waitFor(() => h.store.get().view === 'list', { label: 'Esc 回列表（不是探索）' })
     assert.equal(h.win.document.querySelector('[data-rss-explore-view]'), null, '离开探索后不许再出现探索主栏')

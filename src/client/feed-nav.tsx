@@ -195,7 +195,8 @@ export function FeedNav({ feeds, folders, tags, perFeedUnread, filter, navSelect
                 {...(folderSelected ? { 'data-rss-nav-selected': '' } : {})}
                 {...(cursorFolder === row.folder ? { 'data-rss-nav-cursor': '' } : {})}
                 style={folderSelected ? { ...FOLDER_ROW_STYLE, background: '#eef2ff' } : FOLDER_ROW_STYLE}>
-                <span aria-hidden="true" {...{ 'data-rss-folder-icon': '' }} style={FOLDER_ICON_STYLE}>{FOLDER_ICON}</span>
+                {/* 图标跟着折叠态走（R16 08）：打开 = 开口文件夹，收起 = 合上的文件夹。 */}
+                <span aria-hidden="true" {...{ 'data-rss-folder-icon': expanded ? 'open' : 'closed' }} style={FOLDER_ICON_STYLE}>{expanded ? FOLDER_OPEN_ICON : FOLDER_ICON}</span>
                 <button type="button"
                   data-rss-nav-row={navCursorKey(row)}
                   data-rss-folder-open={row.folder}
@@ -224,7 +225,7 @@ export function FeedNav({ feeds, folders, tags, perFeedUnread, filter, navSelect
                     if (event.key === ' ') { event.preventDefault(); event.stopPropagation(); onToggleFolder(row.folder) }
                   }}
                   style={FOLDER_TOGGLE_STYLE}>
-                  {CHEVRON_ICON}
+                  {chevronIcon(expanded)}
                 </button>
               </div>
               {children.length > 0 && (
@@ -317,8 +318,21 @@ const FOLDER_ICON = (
   </svg>
 )
 
-const CHEVRON_ICON = (
-  <svg viewBox="0 0 12 12" width={14} height={14} fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+/** 打开态：后板 + 向前倾的开口前板，与合上的图标同一套笔画参数。 */
+const FOLDER_OPEN_ICON = (
+  <svg viewBox="0 0 16 16" width={16} height={16} fill="none" stroke="currentColor" strokeWidth={1.4} aria-hidden="true">
+    <path d="M1.8 11.4V4.2c0-.7.6-1.2 1.2-1.2h3l1.2 1.4h5.8c.7 0 1.2.6 1.2 1.2v1.1" />
+    <path d="M2.4 11.9 3.8 7.6c.2-.5.6-.8 1.1-.8h9.1c.7 0 1.2.7 1 1.3l-1.2 3.4c-.2.5-.6.8-1.1.8H3.5c-.7 0-1.2-.7-1.1-1.4Z" />
+  </svg>
+)
+
+/**
+ * 折叠箭头：展开 = 朝下（˅），收起 = 朝右（›）。
+ * 用同一个路径旋转 -90°，而不是换一份图标 —— 两种状态共用一份几何，动画也能直接过渡。
+ */
+const chevronIcon = (expanded: boolean) => (
+  <svg viewBox="0 0 12 12" width={14} height={14} fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"
+    style={{ transform: expanded ? undefined : 'rotate(-90deg)', transition: 'transform 120ms ease' }}>
     <path d="M2.5 4.5 6 8l3.5-3.5" />
   </svg>
 )

@@ -198,25 +198,44 @@ test('return-stack 接线：列表 → 订阅 → 设置 → 返回 = 订阅 →
   assert.deepEqual(store.get().returnStack, [])
 })
 
-test('return-stack 接线：探索进出都清栈，且探索永不入栈', { skip }, () => {
+test('return-stack 接线：探索压的是来源视图，探索自身永不入栈', { skip }, () => {
   const store = newStore()
   store.toggleFeeds()
   assert.deepEqual(store.get().returnStack, ['list'], '前置：栈里有列表')
   store.openExplore()
   assert.equal(store.get().view, 'explore')
-  assert.deepEqual(store.get().returnStack, [], '进入探索即清栈（探索状态离开即丢弃）')
+  assert.deepEqual(store.get().returnStack, ['list', 'feeds'], '进入探索压来源视图（探索自身不入栈）')
 
+  // R16 08：RSSHub 源的返回落在订阅管理，而不是无条件回列表。
+  store.closeExplore()
+  assert.equal(store.get().view, 'feeds', 'RSSHub 源的返回目标是进入它的订阅管理页')
+  assert.deepEqual(store.get().returnStack, ['list'])
+
+  // 从探索进设置：explore 不入栈；设置返回落在探索的来处，不是一块空白主栏。
+  store.openExplore()
   store.toggleSettings()
   assert.equal(store.get().view, 'settings')
-  assert.deepEqual(store.get().returnStack, [], '从探索进设置不把 explore 压栈')
+  assert.deepEqual(store.get().returnStack, ['list', 'feeds'], '从探索进设置不把 explore 压栈')
   store.closeSettings()
-  assert.equal(store.get().view, 'list', '返回落在列表而不是一块空白主栏')
-  assert.deepEqual(store.get().returnStack, [])
+  assert.equal(store.get().view, 'feeds', '返回落在探索的来处')
+  assert.deepEqual(store.get().returnStack, ['list'])
 
+  // 从探索直接回到同一个来源页（探索页按 F）：自指的一层必须被弹掉，否则返回原地不动。
   store.openExplore()
+  store.toggleFeeds()
+  assert.equal(store.get().view, 'feeds', '探索页按 F 回订阅管理')
+  assert.deepEqual(store.get().returnStack, ['list'], '栈顶与目标相同的那一层被弹掉')
+
+  store.closeSettings()
+  assert.equal(store.get().view, 'list')
+  assert.deepEqual(store.get().returnStack, [], '弹空之后不留残余')
+
+  // 列表 → 探索 → 返回 = 列表（空栈兜底那条路径照旧）。
+  store.openExplore()
+  assert.deepEqual(store.get().returnStack, ['list'], '从列表进探索：来源是列表')
   store.closeExplore()
   assert.equal(store.get().view, 'list')
-  assert.deepEqual(store.get().returnStack, [], '离开探索同样清栈')
+  assert.deepEqual(store.get().returnStack, [])
 })
 
 test('return-stack 接线：精选源也走弹栈（closeSourcePack 不再固定回列表）', { skip }, () => {
