@@ -48,11 +48,13 @@ export const MUTATIONS = [
     from: "htmlToText(inner.replace(/\\u0000B\\d+\\u0000/g, ' '))",
     to: 'htmlToText(inner)' },
   // 旧修订号的缓存被当命中：读者永远看到升级前的块（spec 验收 13）。
-  { id: 'endpoint-旧修订号缓存当命中', file: 'lib/endpoints.js',
+  // 2026-12-09 预重构重锚：取数判据从 endpoints.ts 搬到 article-load.ts，版本字面量改成
+  // 调用方传入的 `deps.revision`（端点仍传 APP 级唯一常量 ARTICLE_REVISION）。
+  { id: 'endpoint-旧修订号缓存当命中', file: 'lib/article-load.js',
     judges: ['reading-progress.test.mjs'],
     judgeTests: ['article 端点：旧修订号的缓存被判过期 —— 回 cached:false 并重抓（不许静默给旧块）'],
-    from: 'existing.article.revision === ARTICLE_REVISION',
-    to: 'existing.article.revision !== ARTICLE_REVISION' },
+    from: 'existing.article.revision === deps.revision',
+    to: 'existing.article.revision !== deps.revision' },
   // 列表项链接没进模型正文：段落能带地址、列表只剩文字（审查实测抓到的缺口）。
   { id: 'tools-列表项链接丢失', file: 'lib/tools.js',
     judges: ['tools.test.mjs'],
@@ -1128,11 +1130,13 @@ export const MUTATIONS = [
   // ⚠️ 2026-10-15 端点注册表重构后重锚：handler 内的闭包变量 `target` 改成了 ctx 入参 `ctx.store`
   // （switch case → ENDPOINTS.article.to），旧 from 串里的 `target.updateItem` 已不在产物中 ⇒
   // 原锚会变「未应用」（比幸存更隐蔽）。语义不变：仍是「用抓取前的快照整体写回覆盖并发写入」。
-  { id: 'article-用旧快照整体写回覆盖并发写入', file: 'lib/endpoints.js',
+  // 2026-12-09 预重构再次重锚：判据搬到 article-load.ts，写入原语从 `ctx.store` 换成
+  // `deps.store`；`existing` 仍是抓取前快照，变异语义与原条目一字不差。
+  { id: 'article-用旧快照整体写回覆盖并发写入', file: 'lib/article-load.js',
     judges: ['article-markread-race.test.mjs'],
     judgeTests: ['正文写入期间并发 markRead：readAt 不得被陈旧快照覆盖'],
-    from: 'await ctx.store.updateItem(itemId, (current) => ({ ...current, articleFailure: fetched.reason }));',
-    to: 'await ctx.store.saveItem(itemId, { ...existing, articleFailure: fetched.reason });' },
+    from: 'await deps.store.updateItem(itemId, (current) => ({ ...current, articleFailure: fetched.reason }));',
+    to: 'await deps.store.saveItem(itemId, { ...existing, articleFailure: fetched.reason });' },
   // 刷新期间的写同样必须合并进当前记录（2026-10-10 与 article 端点同类）：
   // 抓取/淘汰是长任务，期间用户完全可能标已读、加星；用快照整体写回会静默抹掉这些用户数据。
   // 判据：tests/refresh.test.mjs 的两条「并发标已读」用例（各自注入一次窗口内并发写）。

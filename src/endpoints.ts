@@ -50,7 +50,8 @@ import type { Config } from './config.js'
 import type { SettingsControl } from './settings-control.js'
 import type { RsshubSettingsControl } from './rsshub-settings.js'
 import type { SourcePackControl } from './source-pack.js'
-import { EXTRACTOR_REVISION, contentVersionOf, fetchArticle, blocksToText } from './article.js'
+import { EXTRACTOR_REVISION, contentVersionOf, fetchArticle } from './article.js'
+import { loadArticle } from './article-load.js'
 import { DEFAULT_HIDE_NSFW } from './rsshub-prefs.js'
 import { BackfillError, backfillHistory } from './backfill.js'
 import { rebuildItem } from './domain.js'
@@ -564,71 +565,49 @@ const ENDPOINTS_IMPL = {
     payload: itemIdPayload,
     invalidMessage: 'article 需要 itemId',
     to: async (input, ctx) => {
-      // 按需正文（V 键）：先看缓存，再冷却，最后才抓原站。三步都留日志——这是唯一会
-      // 出网的用户手势，出问题时必须能从日志里还原过程。
+      // 取数判据（缓存 / 冷却 / 抓取 / 写回）收在 article-load.ts：导出要复用同一份判据，
+      // 这里只负责把它的判别式结果映射成既有信封，回包形状与文案一个字都不变。
       const itemId = input.itemId
-      const existing = ctx.store.item(itemId)
-      if (existing === undefined) return fail('not-found', '条目不存在：' + itemId)
-      // 命中缓存的前提：**缓存的内容版本等于当前版本**。
-      // 老缓存（升级前抓的，只有纯文本 paragraphs）没有版本号 ⇒ 判为过期、自动重抓一次。
-      // 否则模型升级后老缓存会永远挡住新逻辑——实测：9 条老缓存导致「图片怎么都不显示」。
-      if (existing.article !== undefined && existing.article.revision === ARTICLE_REVISION) {
-        // 内容标识与进度都从**这一份**缓存算（M5 02）：客户端拿到的版本号与它即将显示的
-        // 块列表严格同源，才谈得上「同一份正文的进度」。进度读的是本地库，不出网。
-        const contentVersion = contentVersionOf(ARTICLE_REVISION, existing.article.blocks)
-        return ok({
-          itemId, cached: true, title: existing.article.title,
-          blocks: existing.article.blocks, paragraphs: existing.article.paragraphs,
-          frameable: existing.article.frameable,
-          contentVersion,
-          progress: ctx.store.readingProgress(itemId, contentVersion)?.ratio,
-        })
-      }
-      if (existing.link === '') return fail('bad-request', '该条目没有可抓取的链接')
-
-      const lastAt = ctx.articleAttempts.get(itemId)
-      if (lastAt !== undefined && Date.now() - lastAt < ctx.config.articleCooldownMs) {
-        const wait = Math.ceil((ctx.config.articleCooldownMs - (Date.now() - lastAt)) / 1000)
-        return fail('cooldown', '刚刚取过这篇正文，请 ' + wait + ' 秒后再试')
-      }
-      ctx.articleAttempts.set(itemId, Date.now())
-
-      ctx.log('取正文：' + existing.link)
-      const fetched = await fetchArticle(existing.link, {
-        timeoutMs: ctx.config.timeoutMs,
-        maxBytes: ctx.config.articleMaxBytes,
-      })
-      if (fetched.kind === 'failed') {
-        // 失败原因存进条目：用户重开时能看到，且不必再等一次网络往返。
-        // ⚠️ 必须**合并进当前记录**（updateItem），不能用抓取前那份 existing 快照整体写回 ——
-        // 抓取窗口里客户端并发发出的 markRead 已经把 readAt 写进去了，用旧快照写回会把它抹掉。
-        // 2026-10-10 用户实测：详情页逐篇读，已读状态丢失（缓存命中的条目因早退不写盘而幸免）。
-        await ctx.store.updateItem(itemId, (current) => ({ ...current, articleFailure: fetched.reason }))
-        ctx.log('取正文失败：' + existing.link + ' → ' + fetched.reason)
-        return ok({ itemId, cached: false, failure: fetched.reason })
-      }
-      const article = {
-        fetchedAt: new Date().toISOString(),
+      const loaded = await loadArticle(itemId, {
         revision: ARTICLE_REVISION,
-        title: fetched.title,
-        blocks: fetched.blocks,
-        frameable: fetched.frameable,
-      }
-      // 成功要清掉旧的失败原因：交给 rebuildItem（它按 schema 字段表搬运，不会漏字段）。
-      // 基准必须是**当前**记录、不是抓取前的 existing —— 否则会抹掉窗口期内的并发写
-      // （readAt），与上面失败路径同一个丢失更新（用户实测的那个 bug）。
-      await ctx.store.updateItem(itemId, (current) =>
-        rebuildItem(current, { omit: ['articleFailure'], set: { article } }))
-      ctx.log('取正文成功：' + existing.link + '（' + fetched.blocks.length + ' 块 ' +
-        blocksToText(fetched.blocks).length + ' 字符）')
-      // 同一份内容版本号在两条分支上必须一致（否则「缓存命中」与「刚抓」会各记一个进度）
-      const contentVersion = contentVersionOf(article.revision, article.blocks)
-      return ok({
-        itemId, cached: false, title: article.title, blocks: article.blocks, frameable: article.frameable,
-        contentVersion,
-        // 内容与旧缓存逐字节相同时版本号相等 ⇒ 旧进度照常恢复；不同则读不到（版本不匹配）
-        progress: ctx.store.readingProgress(itemId, contentVersion)?.ratio,
+        store: ctx.store,
+        articleAttempts: ctx.articleAttempts,
+        config: ctx.config,
+        log: ctx.log,
       })
+      switch (loaded.kind) {
+        case 'not-found':
+          return fail('not-found', '条目不存在：' + itemId)
+        case 'no-link':
+          return fail('bad-request', '该条目没有可抓取的链接')
+        case 'cooldown':
+          return fail('cooldown', loaded.message)
+        case 'failed':
+          return ok({ itemId, cached: false, failure: loaded.reason })
+        case 'cached': {
+          // 内容标识与进度都从**这一份**缓存算（M5 02）：客户端拿到的版本号与它即将显示的
+          // 块列表严格同源，才谈得上「同一份正文的进度」。进度读的是本地库，不出网。
+          const contentVersion = contentVersionOf(ARTICLE_REVISION, loaded.article.blocks)
+          return ok({
+            itemId, cached: true, title: loaded.article.title,
+            blocks: loaded.article.blocks, paragraphs: loaded.article.paragraphs,
+            frameable: loaded.article.frameable,
+            contentVersion,
+            progress: ctx.store.readingProgress(itemId, contentVersion)?.ratio,
+          })
+        }
+        case 'fetched': {
+          // 同一份内容版本号在两条分支上必须一致（否则「缓存命中」与「刚抓」会各记一个进度）
+          const contentVersion = contentVersionOf(ARTICLE_REVISION, loaded.article.blocks)
+          return ok({
+            itemId, cached: false, title: loaded.article.title,
+            blocks: loaded.article.blocks, frameable: loaded.article.frameable,
+            contentVersion,
+            // 内容与旧缓存逐字节相同时版本号相等 ⇒ 旧进度照常恢复；不同则读不到（版本不匹配）
+            progress: ctx.store.readingProgress(itemId, contentVersion)?.ratio,
+          })
+        }
+      }
     },
   }),
 
