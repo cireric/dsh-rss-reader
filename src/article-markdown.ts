@@ -6,9 +6,9 @@
  * 入参刻意用 `Record<string, unknown>` 而不是 `ArticleBlock` —— 依赖方向只能单向：
  * `article.ts` → 本模块，反过来会把宿主依赖拖进任何想复用渲染器的纯模块。
  *
- * 本票只实现段落、标题、代码围栏与可映射的 run（text / strong / link）；em / code、
- * 列表 / 引用 / 图片 / 表格由票 05 补。其余块暂时按 `text` 回落到纯文本 —— 宁可少标记，
- * 也不在这里编造块里没有的字段（例如 `pre` 没有语言字段，围栏就不写语言）。
+ * 票 02 实现段落、标题、代码围栏与 text / strong / link；票 05 补上列表、引用、图片、表格、
+ * 斜体与行内代码。未知块仍按 `text` 回落到纯文本 —— 宁可少标记，也不在这里编造块里没有的
+ * 字段（例如 `pre` 没有语言字段，围栏就不写语言）。
  */
 type Block = Record<string, unknown>
 
@@ -20,7 +20,7 @@ function textOf(block: Block): string {
 /**
  * 一个 run → Markdown。
  *
- * 只映射本票承诺的三种；`em` / `code` 与未知 run 保留文字（不加标记），票 05 再补。
+ * 映射块模型里的五种 run；未知 run 保留文字（不加标记），不丢内容。
  * 链接沿用抽取器已过白名单的 `href`，这里不再做 URL 校验（不复制第二套判据）。
  */
 function runToMarkdown(run: unknown): string {
@@ -30,6 +30,10 @@ function runToMarkdown(run: unknown): string {
   switch (record['kind']) {
     case 'strong':
       return '**' + text + '**'
+    case 'em':
+      return '*' + text + '*'
+    case 'code':
+      return '`' + text + '`'
     case 'link': {
       const href = typeof record['href'] === 'string' ? record['href'] : ''
       return '[' + text + '](' + href + ')'
@@ -39,11 +43,31 @@ function runToMarkdown(run: unknown): string {
   }
 }
 
+/** runs 数组 → Markdown；不是数组时返回 undefined，由调用方决定回落文本。 */
+function runsToMarkdown(value: unknown): string | undefined {
+  if (!Array.isArray(value)) return undefined
+  return value.map(runToMarkdown).join('')
+}
+
 /** 块的内联文本：有 `runs` 就逐 run 映射，没有就用已派生的 `text`（同一份投影规则）。 */
 function inlineOf(block: Block): string {
-  const runs = block['runs']
-  if (Array.isArray(runs)) return runs.map(runToMarkdown).join('')
-  return textOf(block)
+  return runsToMarkdown(block['runs']) ?? textOf(block)
+}
+
+/**
+ * 列表每个条目的正文：`itemRuns` 只有在「是数组、长度与 `items` 相同、每项也是 runs 数组」时
+ * 才能按下标取用；任何一项认不出就整份回落 `items` 纯文本。
+ *
+ * 判据与 `src/tools.ts` 的 `markdownItemRunsOf` 相同：同一列表里若混出「有的行带地址、有的不带」，
+ * 读的人无从知道为什么，所以宁可信 `items` 这一份自洽的纯文本投影。
+ */
+function listItemBodies(
+  items: readonly string[],
+  itemRuns: unknown,
+): readonly string[] | undefined {
+  if (!Array.isArray(itemRuns) || itemRuns.length !== items.length) return undefined
+  if (!itemRuns.every((entry) => Array.isArray(entry))) return undefined
+  return itemRuns.map((entry) => (entry as readonly unknown[]).map(runToMarkdown).join(''))
 }
 
 /** 标题：`#` × level。GFM 最多 6 级；非法 level 按 1 级处理，不丢标题文字。 */
@@ -66,6 +90,97 @@ function fencedCodeOf(block: Block): string {
   return '```\n' + text + (text.endsWith('\n') ? '' : '\n') + '```'
 }
 
+/**
+ * 列表：每项一行；有序用 `1. `、无序用 `- `。
+ *
+ * `items` 是纯文本投影，条目里的链接只存在于 `itemRuns`；能按下标取用时优先 `itemRuns`
+ * （长度判据见 listItemBodies），否则整份退回 `items` 这一份自洽的纯文本。
+ */
+function listOf(block: Block): string {
+  const items = Array.isArray(block['items'])
+    ? block['items'].map((item) => String(item ?? ''))
+    : []
+  const bodies = listItemBodies(items, block['itemRuns'])
+  return items
+    .map((item, index) => {
+      const body = bodies?.[index] ?? item
+      return (block['ordered'] === true ? String(index + 1) + '. ' : '- ') + body
+    })
+    .join('\n')
+}
+
+/**
+ * 引用：逐行前缀 `> `，空行只写 `>`（GFM 里裸 `>` 就是空引用行，`> ` 会留尾随空格）。
+ *
+ * 多行 quote 的每一行都必须加前缀，否则只有第一行进引用，其余行会掉回正文。
+ */
+function quoteOf(block: Block): string {
+  return inlineOf(block)
+    .split('\n')
+    .map((line) => (line === '' ? '>' : '> ' + line))
+    .join('\n')
+}
+
+/**
+ * 图片：`![alt](src)`。
+ *
+ * alt 缺席就留空方括号 —— 图片说明只能是 alt，不拿 src / caption 顶替（那会让读的人以为图上
+ * 真有那句话）。`caption` 丢弃：GFM 没有图注位，spec 已把它列为已知损失。
+ * `src` 不是非空字符串时整块跳过：没有地址的图片在 Markdown 里没有合法写法，也不许编一个。
+ */
+function imageOf(block: Block): string {
+  const src = block['src']
+  if (typeof src !== 'string' || src === '') return ''
+  const alt = typeof block['alt'] === 'string' ? block['alt'] : ''
+  return '![' + alt + '](' + src + ')'
+}
+
+/**
+ * 表格：GFM 表格（表头行 + 分隔行 + 数据行）。
+ *
+ * ① `|` 在单元格里转义成 `\|`：不转会凭空多切一列，整行错位比丢格更难发现。
+ * ② 对齐只能**整列**（GFM 没有逐格对齐）：`align` 逐列取 left/center/right/undefined，
+ *    分隔行相应写 `:---` / `:---:` / `---:` / `---`。列数按最宽的一行补齐，每行列数一致
+ *    才是合法表格。
+ * ③ 没有 `header` 时输出一行**等长空表头**，不把首行数据提成表头：GFM 必须有表头行，而提上去
+ *    会把一条数据变成表头（语义被改，也与阅读器里看到的行不同）。
+ */
+function tableOf(block: Block): string {
+  const cellsOf = (value: unknown): string[] | undefined => {
+    if (!Array.isArray(value)) return undefined
+    return value.map((cell) => String(cell ?? '').replace(/\|/g, '\\|'))
+  }
+  const header = cellsOf(block['header'])
+  const rows = Array.isArray(block['rows'])
+    ? block['rows'].map(cellsOf).filter((row): row is string[] => row !== undefined)
+    : []
+  const width = Math.max(header?.length ?? 0, ...rows.map((row) => row.length))
+  if (width === 0) return ''
+  const lineOf = (cells: readonly string[]): string => {
+    const padded = [...cells]
+    while (padded.length < width) padded.push('')
+    return '| ' + padded.join(' | ') + ' |'
+  }
+  const align = Array.isArray(block['align']) ? block['align'] : []
+  const separator = Array.from({ length: width }, (_, index) => {
+    switch (align[index]) {
+      case 'left':
+        return ':---'
+      case 'center':
+        return ':---:'
+      case 'right':
+        return '---:'
+      default:
+        return '---'
+    }
+  })
+  return [
+    lineOf(header ?? []),
+    '| ' + separator.join(' | ') + ' |',
+    ...rows.map(lineOf),
+  ].join('\n')
+}
+
 function blockToMarkdown(block: Block): string {
   switch (block['kind']) {
     case 'h':
@@ -74,8 +189,16 @@ function blockToMarkdown(block: Block): string {
       return fencedCodeOf(block)
     case 'p':
       return inlineOf(block)
+    case 'list':
+      return listOf(block)
+    case 'quote':
+      return quoteOf(block)
+    case 'img':
+      return imageOf(block)
+    case 'table':
+      return tableOf(block)
     default:
-      // 票 05 之前的回落：不认识的块按纯文本输出，不产生空段也不堆标记。
+      // 未知块回落：按纯文本输出，不产生空段也不堆标记。
       return textOf(block)
   }
 }
@@ -86,5 +209,6 @@ function blockToMarkdown(block: Block): string {
  * 纯函数、无状态：输入端到输出端只由块内容决定，同一次导出重复调用结果逐字相同。
  */
 export function renderArticleMarkdown(blocks: readonly Record<string, unknown>[]): string {
-  return blocks.map(blockToMarkdown).join('\n\n')
+  // 跳过整块（例如缺 src 的图片）时不留下空段：空串块会被 join 折成连续空行。
+  return blocks.map(blockToMarkdown).filter((markdown) => markdown !== '').join('\n\n')
 }

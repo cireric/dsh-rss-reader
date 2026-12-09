@@ -1,9 +1,9 @@
 /**
- * 导出渲染的第一层（票 02）：段落 / 标题 / 代码围栏 / 链接 / 粗体。
+ * 导出渲染：票 02 的段落 / 标题 / 代码围栏 / 链接 / 粗体，票 05 补列表 / 引用 / 图片 /
+ * 表格 / 斜体 / 行内代码。
  *
  * 这个模块是纯函数，测试直接 import 产出的 `lib/article-markdown.js`，不经过 store 或宿主。
- * 票 05 会把列表 / 引用 / 图片 / 表格 / 斜体 / 行内代码补到这里；本文件的用例只钉本票承诺的
- * 那部分，避免提前锁死后续票的实现形状。
+ * 每条用例只钉外部行为：输入块字面量 → 输出 Markdown 逐字相等。
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -52,5 +52,194 @@ test('多个块之间用空行分隔，末尾不追加多余空行', () => {
       { kind: 'pre', text: 'code' },
     ]),
     '# 标题\n\n正文\n\n```\ncode\n```',
+  )
+})
+
+test('行内斜体：em run 映射成 *text*', () => {
+  assert.equal(
+    renderArticleMarkdown([{
+      kind: 'p',
+      runs: [
+        { kind: 'text', text: '这里有' },
+        { kind: 'em', text: '重点' },
+        { kind: 'text', text: '。' },
+      ],
+    }]),
+    '这里有*重点*。',
+  )
+})
+
+test('行内代码：code run 映射成反引号包裹', () => {
+  assert.equal(
+    renderArticleMarkdown([{
+      kind: 'p',
+      runs: [
+        { kind: 'text', text: '运行 ' },
+        { kind: 'code', text: 'npm test' },
+        { kind: 'text', text: ' 即可。' },
+      ],
+    }]),
+    '运行 `npm test` 即可。',
+  )
+})
+
+test('有序列表：每项单独一行，前缀从 1. 递增', () => {
+  assert.equal(
+    renderArticleMarkdown([{ kind: 'list', ordered: true, items: ['第一步', '第二步'] }]),
+    '1. 第一步\n2. 第二步',
+  )
+})
+
+test('无序列表：itemRuns 里的链接进入列表项', () => {
+  assert.equal(
+    renderArticleMarkdown([{
+      kind: 'list',
+      ordered: false,
+      items: ['官方文档', '更新日志'],
+      itemRuns: [
+        [{ kind: 'link', text: '官方文档', href: 'https://ex.test/doc' }],
+        [{ kind: 'text', text: '更新日志' }],
+      ],
+    }]),
+    '- [官方文档](https://ex.test/doc)\n- 更新日志',
+  )
+})
+
+test('列表：itemRuns 长度与 items 不一致时整份回落 items 纯文本', () => {
+  assert.equal(
+    renderArticleMarkdown([{
+      kind: 'list',
+      ordered: false,
+      items: ['甲', '乙'],
+      itemRuns: [[{ kind: 'link', text: '甲', href: 'https://ex.test/a' }]],
+    }]),
+    '- 甲\n- 乙',
+  )
+})
+
+test('引用：多行每行加 > 前缀，空行输出 >', () => {
+  assert.equal(
+    renderArticleMarkdown([{ kind: 'quote', text: '第一行\n\n第三行' }]),
+    '> 第一行\n>\n> 第三行',
+  )
+})
+
+test('图片：有 alt 原样输出，缺 alt 留空方括号，缺 src 或非字符串跳过该块', () => {
+  assert.equal(
+    renderArticleMarkdown([{ kind: 'img', src: 'https://ex.test/a.png', alt: '示意图', caption: '图 1' }]),
+    '![示意图](https://ex.test/a.png)',
+  )
+  assert.equal(
+    renderArticleMarkdown([{ kind: 'img', src: 'https://ex.test/a.png' }]),
+    '![](https://ex.test/a.png)',
+  )
+  assert.equal(
+    renderArticleMarkdown([
+      { kind: 'p', text: '前' },
+      { kind: 'img', alt: '没有地址' },
+      { kind: 'img', src: 42, alt: '地址不是字符串' },
+      { kind: 'p', text: '后' },
+    ]),
+    '前\n\n后',
+  )
+})
+
+test('表格：三列按 align 整列对齐，单元格里的 | 被转义', () => {
+  assert.equal(
+    renderArticleMarkdown([{
+      kind: 'table',
+      header: ['名称', '数量', '价格'],
+      rows: [
+        ['A|B', '1', '2'],
+        ['C', '3', '4'],
+      ],
+      align: ['left', 'center', 'right'],
+    }]),
+    '| 名称 | 数量 | 价格 |\n| :--- | :---: | ---: |\n| A\\|B | 1 | 2 |\n| C | 3 | 4 |',
+  )
+})
+
+test('表格：header 缺席时补等长空表头行，行数据原样保留', () => {
+  assert.equal(
+    renderArticleMarkdown([{
+      kind: 'table',
+      rows: [['甲', '乙'], ['丙', '丁']],
+      align: [undefined, 'center'],
+    }]),
+    '|  |  |\n| --- | :---: |\n| 甲 | 乙 |\n| 丙 | 丁 |',
+  )
+})
+
+test('结构复杂的一篇：块与 run 组合后逐字符合预期', () => {
+  assert.equal(
+    renderArticleMarkdown([
+      { kind: 'h', level: 2, text: '环境准备' },
+      {
+        kind: 'p',
+        runs: [
+          { kind: 'text', text: '安装 ' },
+          { kind: 'strong', text: 'Node 22' },
+          { kind: 'text', text: ' 后运行 ' },
+          { kind: 'code', text: 'npm ci' },
+          { kind: 'text', text: '，详见 ' },
+          { kind: 'link', text: '文档', href: 'https://ex.test/doc' },
+          { kind: 'text', text: ' 与 ' },
+          { kind: 'em', text: '注意事项' },
+          { kind: 'text', text: '。' },
+        ],
+      },
+      {
+        kind: 'list',
+        ordered: true,
+        items: ['安装依赖', '启动服务'],
+        itemRuns: [
+          [{ kind: 'text', text: '安装依赖' }],
+          [{ kind: 'link', text: '启动服务', href: 'https://ex.test/start' }],
+        ],
+      },
+      { kind: 'list', ordered: false, items: ['甲', '乙'] },
+      { kind: 'quote', text: '第一行\n第二行' },
+      { kind: 'img', src: 'https://ex.test/pic.png', alt: '架构图', caption: '图 1' },
+      { kind: 'table', header: ['项', '值'], rows: [['超时', '30s']], align: ['left', undefined] },
+      { kind: 'pre', text: 'npm test' },
+    ]),
+    [
+      '## 环境准备',
+      '',
+      '安装 **Node 22** 后运行 `npm ci`，详见 [文档](https://ex.test/doc) 与 *注意事项*。',
+      '',
+      '1. 安装依赖',
+      '2. [启动服务](https://ex.test/start)',
+      '',
+      '- 甲',
+      '- 乙',
+      '',
+      '> 第一行',
+      '> 第二行',
+      '',
+      '![架构图](https://ex.test/pic.png)',
+      '',
+      '| 项 | 值 |',
+      '| :--- | --- |',
+      '| 超时 | 30s |',
+      '',
+      '```',
+      'npm test',
+      '```',
+    ].join('\n'),
+  )
+})
+
+test('未知 run：保留文字，不丢内容也不加标记', () => {
+  assert.equal(
+    renderArticleMarkdown([{
+      kind: 'p',
+      runs: [
+        { kind: 'text', text: '前' },
+        { kind: 'mark', text: '中' },
+        { kind: 'text', text: '后' },
+      ],
+    }]),
+    '前中后',
   )
 })
