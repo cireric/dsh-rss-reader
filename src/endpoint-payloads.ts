@@ -85,6 +85,25 @@ const withWindow = <T extends z.ZodRawShape>(shape: T) =>
 export const itemIdPayload = z.object({ itemId: z.string().min(1) })
 
 /**
+ * 导出端点的 `day`：只认读者本地日的 `YYYY-MM-DD`。
+ *
+ * 日期由客户端按本地日算好传入（宿主不重算时区）；只收日期形态、绝不接受完整时刻或偏移——
+ * 那会把「今天」的解释权偷偷搬回宿主。形状对但日期不存在的串（如 2026-02-30）同样拒绝。
+ */
+const exportDay = z.string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/)
+  .refine((value) => {
+    const time = Date.parse(value + 'T00:00:00.000Z')
+    return !Number.isNaN(time) && new Date(time).toISOString().slice(0, 10) === value
+  })
+
+/** `exportArticle`：导出哪一篇（`day` 决定文件名前缀，不决定正文）。 */
+export const exportArticlePayload = z.object({
+  itemId: z.string().min(1),
+  day: exportDay,
+})
+
+/**
  * `toggleStar` / `toggleKeepUnread`：单条目 + 账目窗口。
  *
  * 这两个端点不改读态、但回包的账目仍必须按当前窗口算 —— 否则星标一次就把左栏角标打回全量。

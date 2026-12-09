@@ -36,6 +36,8 @@ export interface EndpointReplies {
   toggleStar: { itemId: string; starred: boolean }
   toggleKeepUnread: { itemId: string; keptUnread: boolean }
   article: ArticlePayload
+  /** 导出产物：完整绝对路径与文件字节数（票 02 起；front matter 在文件内容里）。 */
+  exportArticle: { path: string; bytes: number }
   /** 不带 `unread`：账目由 dispatch 追加（见文件头）。 */
   cleanup: Omit<CleanupResult, 'unread'>
   opmlExport: OpmlExportResult

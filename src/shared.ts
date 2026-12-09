@@ -43,7 +43,9 @@ export const FEED_REFRESH_COOLDOWN_MS = 30_000
  * 于是「加端点要改几处」这个问题只剩一处答案。
  */
 export const ENDPOINT_NAMES = [
-  'overview', 'refresh', 'markRead', 'unmarkRead', 'toggleStar', 'toggleKeepUnread', 'article', 'cleanup',
+  'overview', 'refresh', 'markRead', 'unmarkRead', 'toggleStar', 'toggleKeepUnread', 'article',
+  // R16 导出：把正文写成 Markdown 文件（服务与端点见 article-export.ts / endpoints.ts）。
+  'exportArticle', 'cleanup',
   'opmlExport', 'opmlImport', 'addFeed', 'removeFeed', 'discoverFeeds',
   // R15 10：候选 / 地址的试读（只读探测，不写库、不改订阅）。
   'probeFeeds',

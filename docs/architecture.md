@@ -17,7 +17,7 @@
 ┌───────────────────────────────────────────┐      ┌────────────────────────────────────────────────┐
 │ sidebar.panellist(id=面板 key)             │      │ src/index.ts apply（同步）：Config → 3 控制面    │
 │ main(PANEL_ID) / sidebar.toggle.badge(-1)  │      │  ├ lifecycle：开库→守卫→种子→身份修复→启动刷新   │
-│ React 视图 ← useReaderStore                │      │  ├ dispatch：42 端点 → handler → 合并未读账      │
+│ React 视图 ← useReaderStore                │      │  ├ dispatch：43 端点 → handler → 合并未读账      │
 │ createReaderStore：1 份 ReaderState         │      │  ├ search：worker_threads + 只读连接            │
 │ + 11 个动作工厂（写入权限按 4 域登记）        │      │  ├ tools：4 个模型工具（写工具逐次 ask）         │
 └──────────────────┬────────────────────────┘      │  └ settings/pack：先落盘再改内存                │
@@ -247,7 +247,7 @@
 | 改键盘映射 | `src/keys.ts:resolveReaderKey` → `src/keys.ts:READER_KEY_HELP`（帮助浮窗逐行读它）→ `src/client/keyboard-routing.ts`（view 守卫）→ 动作 | 漏第三层 ⇒ 键在别的视图里误触发；`tests/keys.test.mjs` + `tests/keyboard-routing.test.mjs` |
 | 改可调参数 | `src/config.ts` 默认值 → `src/settings-schema.ts` 范围 → `src/storage/settings-file.ts` 白名单 → 设置页 | 三处任一漏改 ⇒ 保存了但读不到；`tests/settings-endpoints.test.mjs` |
 
-可自动校验的结论（本轮已跑，见验证记录）：内部链接可达、`file:symbol` 全部存在、`ENDPOINT_NAMES` 42 = `defineEndpoint` 42、`src/**` 116 个模块 100% 有归属。
+可自动校验的结论（本轮已跑，见验证记录）：内部链接可达、`file:symbol` 全部存在、`ENDPOINT_NAMES` 43 = `defineEndpoint` 43、`src/**` 116 个模块 100% 有归属。
 
 验证命令链（一轮收尾按顺序；测试跑的是 `lib/` 产物）：`npm run build` → `npm run build:client`（动过 `src/client` 才跑）→ `npm run typecheck`（两个工程）→ `npm test` → `npm run mutation -- --workers 2`（本机内存 < 6 GB 时降 `--workers 1`）。变异门槛**必须在 `/tmp` 隔离副本里跑**（它会改坏 `lib/`）；`--mode fast` 退出码恒非 0，fast 通过 ≠ gate 通过。发布前真机三步：`dev_reload_package` 前后都 `[active]` → 当天 `reader-<UTC 日期>.log` 无「装载失败」→ 未认证 `POST` 回 401。
 
@@ -259,7 +259,7 @@
 | §1/§3 契约 | `shared` `domain` `store` `endpoint-spec` `endpoint-payloads` `endpoint-replies` `config` `item-view` |
 | §4 端点 | `endpoints` `endpoints-rsshub` `endpoints-source-pack` |
 | §5 存储 | `store-sqlite` `memory-store` `storage/db` `storage/config-file` `storage/settings-file` `storage/log-file` `storage/paths` |
-| §4 采集与正文 | `refresh` `subscribe` `backfill` `history` `article-date` `article` `article-text` `html-text` `xml-node` `duplicates` `identity-repair` `feed-intent` `feed/fetch` `feed/parse` `feed/discover` `feed/item-id` `feed/date` `feed/candidate-check` `rsshub` `rsshub-failover` `rsshub-prefs` `rsshub-settings` `rsshub-source` `explore-catalog` `explore-catalog-fetch` `explore-template` `curated-seed` `source-pack` `opml` `probe` `radar` |
+| §4 采集与正文 | `refresh` `subscribe` `backfill` `history` `article-date` `article` `article-load` `article-markdown` `article-export` `article-text` `html-text` `xml-node` `duplicates` `identity-repair` `feed-intent` `feed/fetch` `feed/parse` `feed/discover` `feed/item-id` `feed/date` `feed/candidate-check` `rsshub` `rsshub-failover` `rsshub-prefs` `rsshub-settings` `rsshub-source` `explore-catalog` `explore-catalog-fetch` `explore-template` `curated-seed` `source-pack` `opml` `probe` `radar` |
 | §3/§4 编排 | `lifecycle` `concurrency` `settings-control` `search` `search-worker` `translate` `translate-blocks` `translate-copy` `translate-usage` `tools` `agent-help` |
 | §3 判据 | `unread` `cursor` `cursor-fence` `item-page` `display-window` `retention` `folders` `tags` `feed-order` `preferences` `settings-schema` `author` `image-fold` `today-divider` `list-scroll` `keys` `weekly-tests` |
 | §4 客户端 | `client/**`（38 个：入口/视图/动作域/纯函数） |
@@ -276,7 +276,7 @@
 |---|---|---|---|
 | `src/index.ts` 头注释 | 「也不注册模型工具：模型可见即已记录」 | `registerAgentTools` 注册 4 个工具（`rss_search` / `rss_list_feeds` / `rss_read_article` / `rss_update_item`），`src/index.ts:apply` 调用 | 读注释会以为工具面不存在；改注释属源码改动，本轮不动 |
 | `src/config.ts:Config` 字段注释 | 「仅用于首次把订阅落进存储域」「订阅源的真相在存储域里」 | 存储域已退役；订阅真相在 `config.json`（`src/store.ts:deleteSubscription` 注释亦如此说） | 误导新读者去找不存在的表；同上 |
-| `src/store.ts` 窄接口注释 | 「收窄它是 33 个端点的活」 | `src/**` 共 42 个端点；按 `defineEndpoint` 块粗切实测，29 个 handler 引用 `ctx.store` | 数字已过期，不影响行为 |
+| `src/store.ts` 窄接口注释 | 「收窄它是 33 个端点的活」 | `src/**` 共 43 个端点；按 `defineEndpoint` 块粗切实测，29 个 handler 引用 `ctx.store` | 数字已过期，不影响行为 |
 | `src/refresh.ts` `maxContentChars` 注释 | 「而存储域是『打开时全量载入内存』的 KV」 | 现在写的是 SQLite；理由（限制单条正文体积）仍成立，论据过期 | 顺着注释会以为还有内存全量载入 |
 | `src/preferences.ts` 的 `Preferences` 注释 / `src/client/store.ts` 视图记忆注释 | 「存储域 global 槽」「从宿主存储域读回来」 | 视图偏好读写的是 `config.json.viewPreferences`（`src/store-sqlite.ts:saveViewPreferences` → `updateConfigFile`） | 会去找不存在的域槽；同上 |
 | 原 `docs/architecture.md` §1 | 「`src/` 根下的模块…只能是纯函数 / 纯常量：不 import `node:*`」 | 18 个根模块 import `node:*`；只有 client 图可达的 20 个必须纯 | 已在本文 §2 改为可达性判据 |
@@ -294,7 +294,7 @@
 | `node <import 图脚本>`（116 文件） | 509 条边；值导入环 0；type-only SCC 2；client 图 20 个根模块违规 0 |
 | `grep -c "^  { id: '" scripts/mutation/table.mjs` | 462 条变异 |
 | `curl -s -o /dev/null -w "%{http_code}" -X POST …/rss-reader-api` | 401 |
-| `node scripts/check-architecture-doc.mjs` | 内部链接 6/6；`file:symbol` 锚点 42/42；`ENDPOINT_NAMES` 42 = `defineEndpoint` 42；模块归属 116/116；测试引用 26/26；变异条目 23/23 |
+| `node scripts/check-architecture-doc.mjs` | 内部链接 6/6；`file:symbol` 锚点 42/42；`ENDPOINT_NAMES` 43 = `defineEndpoint` 43；模块归属 116/116；测试引用 26/26；变异条目 23/23 |
 | `wc -l docs/architecture.md` | 308 行（上限 405，目标 300–360） |
 | 新鲜读者测试（无上下文子代理，6 问） | 6/6 答对（见下） |
 

@@ -4,6 +4,7 @@
  * 接口与 schema 必须挨着放：值、默认值、注释三者分开就会漂。
  */
 import z from 'schemastery'
+import { DEFAULT_EXPORT_DIR } from './article-export.js'
 
 export interface Config {
   /**
@@ -95,6 +96,13 @@ export interface Config {
   articleMaxBytes: number
   /** 同一篇文章两次抓取之间的最小间隔（缓存未命中时），防连按造成的请求风暴 */
   articleCooldownMs: number
+  /**
+   * 导出目录（R16 导出）：默认 `~/.rss-reader`。
+   *
+   * 这里只声明默认值与类型：配置里原样存 `~`，运行时由 `article-export.ts:resolveExportDir`
+   * 唯一展开；展开后是否绝对路径由导出端点在写盘前再判一次。票 06 只加设置键，不再改本文件。
+   */
+  exportDir: string
   /** 装载时刷新一次 */
   refreshOnStart: boolean
   /** 打开面板时的最小刷新间隔（毫秒）：节流不打网络，但不引入常驻定时器 */
@@ -148,6 +156,7 @@ export const Config: z<Config> = z.object({
   refreshFeedsPerRound: z.number().default(20),
   articleMaxBytes: z.number().default(2 * 1024 * 1024),
   articleCooldownMs: z.number().default(30000),
+  exportDir: z.string().default(DEFAULT_EXPORT_DIR),
   refreshOnStart: z.boolean().default(true),
   minRefreshIntervalMs: z.number().default(10 * 60 * 1000),
   maxItemsShown: z.number().default(300),

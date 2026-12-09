@@ -32,10 +32,10 @@ test('端点名字表非空、无重复、全为非空字符串', () => {
   // exploreBuildUrl：33 → 35；R7 01 新增 translateBatch：35 → 36；R7 02 新增可用性探测
   // translateInfo：36 → 37；R15 01 新增实例池读写 rsshubSettings / saveRsshubSettings：37 → 39；
   // R15 08 新增精选源包读写 sourcePack / saveSourcePack：39 → 41；
-  // R15 10 新增试读 probeFeeds：41 → 42。
+  // R15 10 新增试读 probeFeeds：41 → 42；R16 新增导出端点 exportArticle：42 → 43。
   // 这个数字是「端点表变更必须显形」的判据本身。
-  assert.equal(ENDPOINT_NAMES.length, 42)
-  assert.equal(new Set(ENDPOINT_NAMES).size, 42)
+  assert.equal(ENDPOINT_NAMES.length, 43)
+  assert.equal(new Set(ENDPOINT_NAMES).size, 43)
   for (const name of ENDPOINT_NAMES) assert.equal(typeof name, 'string')
 })
 

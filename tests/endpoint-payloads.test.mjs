@@ -158,6 +158,16 @@ const CONTRACTS = {
     valid: { itemId: 'a' },
     invalid: [{}, { itemId: 5 }, { itemId: '' }],
   },
+  // R16 导出：`day` 只收 YYYY-MM-DD 的读者本地日；完整时刻、偏移与不存在的日期都在声明层拒绝。
+  exportArticle: {
+    valid: { itemId: 'a', day: '2026-12-09' },
+    invalid: [
+      {},
+      { itemId: '', day: '2026-12-09' },
+      { itemId: 'a', day: '2026/12/09' },
+      { itemId: 'a', day: '2026-02-30' },
+    ],
+  },
   // R9 02：回溯的入参。limit 缺省 20；0 / 51 / 非整数 / 非数字都在声明层拒绝，
   // 归档页只收 http(s)（用户填错协议重试也不会变，属于坏入参）。
   backfillHistory: {
@@ -469,7 +479,8 @@ test('入参声明：每条坏样本都被拒，并给出字段路径', () => {
   // 184 = 177 + R15 10 的 probeFeeds 7 条（缺 urls / 空批 / 超 5 条 / 非字符串项 / ftp / 非 URL / urls 非数组）。
   // 186 = 184 + R15 06 的 exploreCatalog 2 条（hideNsfw / onlyRunnable 非布尔）。
   // 188 = 186 + FR-02 的 refreshFeedId 2 条（空串 / 非字符串）。
-  assert.equal(checked, 188, '坏样本条数变了（当前 ' + checked + '）—— 检查契约表是否漏了必填字段')
+  // 192 = 188 + R16 的 exportArticle 4 条负例（缺字段 / 空 itemId / 非法日期分隔 / 不存在的日期）。
+  assert.equal(checked, 192, '坏样本条数变了（当前 ' + checked + '）—— 检查契约表是否漏了必填字段')
 })
 
 test('坏入参：每个接 payload 的端点，第一条坏样本都经 dispatch 回 bad-request', async () => {
@@ -494,7 +505,8 @@ test('坏入参：每个接 payload 的端点，第一条坏样本都经 dispatc
   // R7 02 加了 translateInfo（零参端点，坏样本经 dispatch 验过）：31 → 32。
   // R15 01 加了 saveRsshubSettings（有负例且经 dispatch 验过）：32 → 33。
   // R15 08 加了 saveSourcePack、R15 10 加了 probeFeeds（都有负例且经 dispatch 验过）：33 → 35。
-  assert.equal(covered.length, 35, '接 payload 的端点应当是 35 个，实际 ' + covered.length)
+  // R16 加了 exportArticle（有负例且经 dispatch 验过）：35 → 36。
+  assert.equal(covered.length, 36, '接 payload 的端点应当是 36 个，实际 ' + covered.length)
 })
 
 test('坏入参：统一 bad-request 信封、details.issues 指出字段，且不触达 store', async () => {
