@@ -4113,4 +4113,11 @@ export const MUTATIONS = [
     judgeTests: ['exportDir：只做字符串层面判据 —— trim、空串合法、~ / ~/ 与 / 开头、长度 ≤ 4096'],
     from: "if (trimmed === '~' || trimmed.startsWith('~/') || trimmed.startsWith('/'))\n        return trimmed;",
     to: "if (trimmed === '~' || trimmed.startsWith('~/'))\n        return trimmed;" },
+  // 空正文守卫去掉：块数组非空但渲染结果全是空白时仍会写盘，产出「只有 front matter」的文件，
+  // 而「保存成功」会变成谎话（spec「连只有 front matter 的文件也不写」）。判据是票 04 的空白块用例。
+  { id: 'export-空白正文也写文件', file: 'lib/article-export.js',
+    judges: ['article-export.test.mjs'],
+    judgeTests: ['导出：块数组非空但渲染为空白 ⇒ no-article 且写盘 0 次（不许只有 front matter）'],
+    from: "if (body.trim() === '') {",
+    to: 'if (body.length < 0) {' },
 ]
