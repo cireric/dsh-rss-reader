@@ -1,6 +1,6 @@
 # 备份与恢复（本地数据）
 
-> 适用范围：`$DSH_HOME/storages/rss-reader/` 下的**自持存储**。
+> 适用范围：`$DSH_HOME/storages/rss-reader/` 下的**自持存储**。导出目录（默认 `~/.rss-reader`，或用户配置的 `exportDir`）不在此范围。
 > 校验器：`scripts/verify-backup.mjs`（只读，退出码 0 = 可恢复 / 2 = 拒绝）。
 > 本文只写「怎么做、凭什么判断做对了」，不记录某台机器的路径与容量。
 
@@ -12,6 +12,7 @@
 | `config.json` | 订阅（含 etag/lastModified 等条件请求字段）、文件夹目录、视图偏好 | **订阅清单本身**（条目还在，但没有源去更新它们） |
 
 **不在备份里**：`reader-YYYY-MM-DD.log`（刷新日志，可再生）。
+**导出目录也不在备份里**：默认 `~/.rss-reader`（或用户配置的 `exportDir`）里的 Markdown 是用户自己的文档；插件永不删除其中的文件，但也不会备份它。
 **OPML 不是备份**：见 §7。
 
 ## 2. 为什么不能直接 `cp` 一个正在写的库

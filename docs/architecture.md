@@ -28,8 +28,8 @@
 
 | 视角 | 事实（本轮证据） |
 |---|---|
-| as-written | 116 个 `src/**/*.ts(x)`、32,202 行；`src/` 根 78 个模块 + `src/client/**` 38 个（`find` + `wc` 实测） |
-| as-built | `tsc`（host，无 DOM）与 `tsdown`（client，单文件 CJS）产出 `lib/`；`lib/client.js` 621,888 B、gzip -9 后 180,237 B；`lib/` 被 `.gitignore` 忽略，**仓库里没有 as-built**（实测） |
+| as-written | 120 个 `src/**/*.ts(x)`、33,485 行；非 client 81 个模块 + `src/client/**` 39 个（`find` + `wc` 实测） |
+| as-built | `tsc`（host，无 DOM）与 `tsdown`（client，单文件 CJS）产出 `lib/`；`lib/client.js` 650,142 B、gzip -9 后 189,768 B；`lib/` 被 `.gitignore` 忽略，**仓库里没有 as-built**（实测） |
 | as-run | 注入器显示 `[active] … [injected]`；真实库 `user_version=5`、7 源 / 681 条目；未认证 `POST` 回 **401**（实测） |
 
 - 三种执行体：宿主主线程（同步 `node:sqlite`）、搜索 worker（只读连接 + `SharedArrayBuffer` 取消标志，`src/search-worker.ts`）、浏览器渲染线程。
@@ -63,11 +63,11 @@
 
 | 事实 | 实测 | 性质 |
 |---|---|---|
-| 116 文件 / 509 条 import；值导入环 **0** | 独立解析脚本（见验证记录） | 健康 |
+| 120 文件 / 528 条 import；值导入环 **0** | 独立解析脚本（见验证记录） | 健康 |
 | SCC①：`src/client/store.ts` ↔ 11 个 `*-actions.ts` | actions 只 `import type` store，store 在运行时 import 工厂 | type-only 回边，允许 |
 | SCC②：`src/folders.ts` ↔ `src/storage/config-file.ts` | `folders` 只 `import type ReaderConfigFile`；`config-file` 运行时 import `mergeFolderDirectory` | **债**：领域不该知道适配器类型；重命名/搬迁 `ReaderConfigFile` 会牵动领域 |
 | client 图可达的 20 个根模块零 `node:*` / React | 传递闭包扫描，违规 0 | 承重不变量（见下） |
-| 18 个根模块 import `node:*`（30 条边） | `article.ts` / `item-page.ts` / `lifecycle.ts` / `store-sqlite.ts` … | **不是**给 client 的 |
+| 20 个根模块 import `node:*`（35 条边） | `article.ts` / `item-page.ts` / `lifecycle.ts` / `store-sqlite.ts` … | **不是**给 client 的 |
 
 「`src/` 根模块都是纯函数」是错的：`tsc` 编译全部，`tsdown` 只从 `src/client/index.tsx` 入口打可达图。真正的判据是**可达性**——被 client 图引用到的 20 个模块必须零 `node:*`（`src/article-text.ts` 因此从 `article.ts` 拆出）。执法在 `tests/client-bundle.test.mjs` 的 deny-all `require` 桩：除 `react` / `react/jsx-runtime` 外一律抛 `未预期的外部依赖`，`grep -o 'require("node:[^"]*")' lib/client.js` 无输出（实测）。
 
@@ -189,6 +189,7 @@
 - 备份 = 停插件后整目录拷贝；`rss.db` 要与 `-wal` / `-shm` 一起（只拷主库可能丢掉最近事务），`config.json` 是订阅唯一可备份副本（丢它等于退订全部）。
 - 恢复前跑 `node scripts/verify-backup.mjs <目录>`：只读校验四类（缺文件 / `PRAGMA integrity_check` / 版本区间 / 有库无订阅），退出码 2 = 拒绝恢复。
 - 迁移只前向：v1–v4 → v5 共四条路径，升级后**旧版插件打不开**这个库（版本闸只认自己那版）。没有 down migration，回滚 = 从备份恢复。
+- 默认导出目录 `~/.rss-reader` **不在备份范围**：导出物是用户自己的文档，插件不删除也不备份它。
 - `config.json` 的 `version` 是**硬相等**（`src/storage/config-file.ts:CURRENT_CONFIG_VERSION`）：读到未来版本宁可打不开，也不按当前格式硬解释。
 
 ## 6 历史因果：七次事故，同一类病
@@ -247,11 +248,11 @@
 | 改键盘映射 | `src/keys.ts:resolveReaderKey` → `src/keys.ts:READER_KEY_HELP`（帮助浮窗逐行读它）→ `src/client/keyboard-routing.ts`（view 守卫）→ 动作 | 漏第三层 ⇒ 键在别的视图里误触发；`tests/keys.test.mjs` + `tests/keyboard-routing.test.mjs` |
 | 改可调参数 | `src/config.ts` 默认值 → `src/settings-schema.ts` 范围 → `src/storage/settings-file.ts` 白名单 → 设置页 | 三处任一漏改 ⇒ 保存了但读不到；`tests/settings-endpoints.test.mjs` |
 
-可自动校验的结论（本轮已跑，见验证记录）：内部链接可达、`file:symbol` 全部存在、`ENDPOINT_NAMES` 43 = `defineEndpoint` 43、`src/**` 116 个模块 100% 有归属。
+可自动校验的结论（本轮已跑，见验证记录）：内部链接可达、`file:symbol` 全部存在、`ENDPOINT_NAMES` 43 = `defineEndpoint` 43、`src/**` 120 个模块 100% 有归属。
 
 验证命令链（一轮收尾按顺序；测试跑的是 `lib/` 产物）：`npm run build` → `npm run build:client`（动过 `src/client` 才跑）→ `npm run typecheck`（两个工程）→ `npm test` → `npm run mutation -- --workers 2`（本机内存 < 6 GB 时降 `--workers 1`）。变异门槛**必须在 `/tmp` 隔离副本里跑**（它会改坏 `lib/`）；`--mode fast` 退出码恒非 0，fast 通过 ≠ gate 通过。发布前真机三步：`dev_reload_package` 前后都 `[active]` → 当天 `reader-<UTC 日期>.log` 无「装载失败」→ 未认证 `POST` 回 401。
 
-覆盖矩阵（`src/**` 116 个模块，机器校验见验证记录；`src/client/**` 38 个统一归 §4，不再逐个列）：
+覆盖矩阵（`src/**` 120 个模块，机器校验见验证记录；`src/client/**` 39 个统一归 §4，不再逐个列）：
 
 | 归属 | 模块 |
 |---|---|
@@ -262,7 +263,7 @@
 | §4 采集与正文 | `refresh` `subscribe` `backfill` `history` `article-date` `article` `article-load` `article-markdown` `article-export` `article-text` `html-text` `xml-node` `duplicates` `identity-repair` `feed-intent` `feed/fetch` `feed/parse` `feed/discover` `feed/item-id` `feed/date` `feed/candidate-check` `rsshub` `rsshub-failover` `rsshub-prefs` `rsshub-settings` `rsshub-source` `explore-catalog` `explore-catalog-fetch` `explore-template` `curated-seed` `source-pack` `opml` `probe` `radar` |
 | §3/§4 编排 | `lifecycle` `concurrency` `settings-control` `search` `search-worker` `translate` `translate-blocks` `translate-copy` `translate-usage` `tools` `agent-help` |
 | §3 判据 | `unread` `cursor` `cursor-fence` `item-page` `display-window` `retention` `folders` `tags` `feed-order` `preferences` `settings-schema` `author` `image-fold` `today-divider` `list-scroll` `keys` `weekly-tests` |
-| §4 客户端 | `client/**`（38 个：入口/视图/动作域/纯函数） |
+| §4 客户端 | `client/**`（39 个：入口/视图/动作域/纯函数） |
 
 文档失效条件：`ENDPOINT_NAMES` 条数变化、`SCHEMA_VERSION` 变化、`ReaderStore` 方法数变化、`src/client` 新增写入域、`lib/client.js` 依赖白名单变化——任一条发生时本表的计数与版本矩阵需要重跑验证记录里的命令。
 
@@ -279,7 +280,7 @@
 | `src/store.ts` 窄接口注释 | 「收窄它是 33 个端点的活」 | `src/**` 共 43 个端点；按 `defineEndpoint` 块粗切实测，29 个 handler 引用 `ctx.store` | 数字已过期，不影响行为 |
 | `src/refresh.ts` `maxContentChars` 注释 | 「而存储域是『打开时全量载入内存』的 KV」 | 现在写的是 SQLite；理由（限制单条正文体积）仍成立，论据过期 | 顺着注释会以为还有内存全量载入 |
 | `src/preferences.ts` 的 `Preferences` 注释 / `src/client/store.ts` 视图记忆注释 | 「存储域 global 槽」「从宿主存储域读回来」 | 视图偏好读写的是 `config.json.viewPreferences`（`src/store-sqlite.ts:saveViewPreferences` → `updateConfigFile`） | 会去找不存在的域槽；同上 |
-| 原 `docs/architecture.md` §1 | 「`src/` 根下的模块…只能是纯函数 / 纯常量：不 import `node:*`」 | 18 个根模块 import `node:*`；只有 client 图可达的 20 个必须纯 | 已在本文 §2 改为可达性判据 |
+| 原 `docs/architecture.md` §1 | 「`src/` 根下的模块…只能是纯函数 / 纯常量：不 import `node:*`」 | 20 个根模块 import `node:*`；只有 client 图可达的 20 个必须纯 | 已在本文 §2 改为可达性判据 |
 
 ## 验证记录
 
@@ -287,15 +288,15 @@
 
 | 命令 | 结果 |
 |---|---|
-| `npm test` | 1590 pass / 0 fail / 0 skipped，13.5 s（exit 0） |
+| `npm test` | 1699 pass / 0 fail / 0 skipped，13.3 s（exit 0） |
 | `sqlite3 "file:$DSH_HOME/storages/rss-reader/rss.db?mode=ro" "PRAGMA user_version; …"` | 5；表行数 681 / 103 / 7 / 4 / 1 / 74 |
 | `EXPLAIN QUERY PLAN` ×7（首页/续页/窗口/每源未读×2/三联/清理） | 见 §5.3，计划与索引假设一致（带窗未读例外） |
-| `wc -c lib/client.js` + `gzip -9 -c … \| wc -c` | 621,888 B / 180,237 B |
-| `node <import 图脚本>`（116 文件） | 509 条边；值导入环 0；type-only SCC 2；client 图 20 个根模块违规 0 |
-| `grep -c "^  { id: '" scripts/mutation/table.mjs` | 462 条变异 |
+| `wc -c lib/client.js` + `gzip -9 -c … \| wc -c` | 650,142 B / 189,768 B |
+| `node <import 图脚本>`（120 文件） | 528 条边；值导入环 0；type-only SCC 2；client 图 20 个根模块违规 0 |
+| `grep -c "^  { id: '" scripts/mutation/table.mjs` | 480 条变异 |
 | `curl -s -o /dev/null -w "%{http_code}" -X POST …/rss-reader-api` | 401 |
-| `node scripts/check-architecture-doc.mjs` | 内部链接 6/6；`file:symbol` 锚点 42/42；`ENDPOINT_NAMES` 43 = `defineEndpoint` 43；模块归属 116/116；测试引用 26/26；变异条目 23/23 |
-| `wc -l docs/architecture.md` | 308 行（上限 405，目标 300–360） |
+| `node scripts/check-architecture-doc.mjs` | 内部链接 6/6；`file:symbol` 锚点 42/42；`ENDPOINT_NAMES` 43 = `defineEndpoint` 43；模块归属 120/120；测试引用 26/26；变异条目 23/23 |
+| `wc -l docs/architecture.md` | 315 行（上限 405，目标 300–360） |
 | 新鲜读者测试（无上下文子代理，6 问） | 6/6 答对（见下） |
 
 新鲜读者 6 问：①加条目字段要动哪些层 ②未读账为什么不会漂 ③退订最坏留下什么 ④改显示窗会破坏哪些测试 ⑤一次故障的根因与防线 ⑥哪条不变量没有变异条目保护。判分锚点依次为 §8 / §3+§4.5 / §4.4 / §3+§5.4 / §6 / §3；结果 **6/6 命中**。读者仍指出的不清楚处已修入正文：加字段症状与回填通则、守恒式定义、孤儿去向、显示窗影响面、答案键；余下 1 条（热重载缺口的改动边界）记入「未解问题」。
