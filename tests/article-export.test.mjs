@@ -116,6 +116,11 @@ test('文件名清洗：结尾点去掉、全非法字符与空标题回落 arti
   assert.equal(exportFileName('', DAY, ITEM_ID), '2026-12-09-article-abcdef01.md')
 })
 
+test('文件名清洗：只去首尾空白与结尾点，首尾连字符按原文保留', () => {
+  assert.equal(exportFileName('  标题  ', DAY, ITEM_ID), '2026-12-09-标题-abcdef01.md')
+  assert.equal(exportFileName('-标题-', DAY, ITEM_ID), '2026-12-09--标题--abcdef01.md')
+})
+
 test('resolveExportDir：空白回默认、~ 展开、其余原样返回（不判绝对性）', () => {
   assert.equal(resolveExportDir(''), join(homedir(), '.rss-reader'))
   assert.equal(resolveExportDir('   '), join(homedir(), '.rss-reader'))

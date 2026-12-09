@@ -4,7 +4,15 @@
  * 接口与 schema 必须挨着放：值、默认值、注释三者分开就会漂。
  */
 import z from 'schemastery'
-import { DEFAULT_EXPORT_DIR } from './article-export.js'
+
+/**
+ * 默认导出目录：原样存 `~`，运行时由 `article-export.ts:resolveExportDir` 唯一展开。
+ *
+ * 声明在配置面而不是导出服务里：默认值属于配置，且 `article-export.ts` 是 host-only
+ * （import 了 `node:fs` / `node:os`）；反过来让 `config.ts` import 它会把依赖方向倒置，
+ * 客户端将来一旦引用配置面就会被拖进 host 模块。现方向是 `article-export.ts` → `config.ts`。
+ */
+export const DEFAULT_EXPORT_DIR = '~/.rss-reader'
 
 export interface Config {
   /**

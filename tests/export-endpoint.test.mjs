@@ -113,6 +113,16 @@ test('exportArticle：相对导出目录在写盘前被 bad-request 拒绝', asy
   assert.match(result.error.message, /导出目录必须是绝对路径：relative\/notes/)
 })
 
+test('exportArticle：裸相对目录 notes 在写盘前被 bad-request 拒绝', async () => {
+  const store = createMemoryStore()
+  seedItem(store)
+  const dispatch = makeDispatch(store, Config({ exportDir: 'notes' }))
+  const result = await dispatch('exportArticle', { itemId: ITEM_ID, day: DAY })
+  assert.equal(result.ok, false)
+  assert.equal(result.error.code, 'bad-request')
+  assert.match(result.error.message, /导出目录必须是绝对路径：notes/)
+})
+
 test('exportArticle：day 只接受 YYYY-MM-DD', async () => {
   const store = createMemoryStore()
   seedItem(store)

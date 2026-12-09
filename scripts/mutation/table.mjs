@@ -4098,13 +4098,14 @@ export const MUTATIONS = [
     judgeTests: ['文件名：两个不同 id 的同标题得到两个不同路径'],
     from: 'return `${day}-${cleanTitleForFileName(title)}-${itemId.slice(0, 8)}.md`;',
     to: 'return `${day}-${cleanTitleForFileName(title)}.md`;' },
-  // 空块列表不再被守卫拦住：导出会写出一个只有换行的空文件，读者以为存成功了。
+  // 空块列表 / 全是空白块：都渲染成空串，靠「渲染后有没有正文」这一条守卫拦住。
+  // 把条件改恒假后，导出会写出只有 front matter 的文件，读者以为存成功了。
   // 判据是「空块列表 ⇒ no-article 且一次写盘都不调用」。
   { id: 'export-空块列表也写文件', file: 'lib/article-export.js',
     judges: ['article-export.test.mjs'],
     judgeTests: ['导出：无正文的三种原因都回 no-article，且一次写盘都不调用'],
-    from: 'if (blocks === undefined || blocks.length === 0) {',
-    to: 'if (blocks === undefined) {' },
+    from: "if (body.trim() === '') {",
+    to: 'if (body.length < 0) {' },
   // ── R16 02 导出（票 06）：导出目录校验 ────────────────────────────────
   // 去掉「/ 开头」判据：绝对路径全部被拒，用户只能填 ~ 前缀，普通路径如 /Volumes/notes 存不进去。
   // 判据是 parseExportDir 的合法用例（/abs/path 必须原样返回）——客户端预检与宿主写盘前共用这一份。
@@ -4113,11 +4114,26 @@ export const MUTATIONS = [
     judgeTests: ['exportDir：只做字符串层面判据 —— trim、空串合法、~ / ~/ 与 / 开头、长度 ≤ 4096'],
     from: "if (trimmed === '~' || trimmed.startsWith('~/') || trimmed.startsWith('/'))\n        return trimmed;",
     to: "if (trimmed === '~' || trimmed.startsWith('~/'))\n        return trimmed;" },
-  // 空正文守卫去掉：块数组非空但渲染结果全是空白时仍会写盘，产出「只有 front matter」的文件，
-  // 而「保存成功」会变成谎话（spec「连只有 front matter 的文件也不写」）。判据是票 04 的空白块用例。
-  { id: 'export-空白正文也写文件', file: 'lib/article-export.js',
-    judges: ['article-export.test.mjs'],
-    judgeTests: ['导出：块数组非空但渲染为空白 ⇒ no-article 且写盘 0 次（不许只有 front matter）'],
-    from: "if (body.trim() === '') {",
-    to: 'if (body.length < 0) {' },
+  // ── R16 02 导出（评审修复轮）：关键判定 ────────────────────────────────
+  // 本地日改用 UTC 日：东八区凌晨 00:30 存的文章会落到前一天（spec 用户故事 25）。
+  // 判据是 display-window 的 localDayOf 用例（子进程固定 TZ=Asia/Shanghai，本地 00:30 = UTC 前一天）。
+  { id: 'export-本地日改用 UTC', file: 'lib/display-window.js',
+    judges: ['display-window.test.mjs'],
+    judgeTests: ['localDayOf：本地 00:30 必须按本地日命名（UTC 仍是前一天）'],
+    from: "return year + '-' + month + '-' + day;",
+    to: "return date.toISOString().slice(0, 10);" },
+  // 不展开 ~：~/notes 会变成相对路径 notes，文件悄悄落到宿主进程的当前目录（spec 用户故事 15/16）。
+  // 判据是 export-dir 的真实写盘路径必须是 $HOME 下展开后的绝对路径。
+  { id: 'exportDir-不展开 ~', file: 'lib/article-export.js',
+    judges: ['export-dir.test.mjs'],
+    judgeTests: ['exportDir：saveSettings 原样存 ~/notes，exportArticle 展开到 $HOME 下写盘，配置仍是 ~/notes'],
+    from: 'return join(homedir(), value.slice(2));',
+    to: 'return value.slice(2);' },
+  // 相对目录不拒绝：用户填 notes 时文件会写进宿主进程的 CWD（spec 用户故事 16）。
+  // 判据是端点对裸相对目录回 bad-request；`if (false)` 让写盘前那道判据失效。
+  { id: 'export-相对目录不拒绝', file: 'lib/endpoints.js',
+    judges: ['export-endpoint.test.mjs'],
+    judgeTests: ['exportArticle：裸相对目录 notes 在写盘前被 bad-request 拒绝'],
+    from: 'if (!isAbsolute(dir)) {',
+    to: 'if (false) {' },
 ]

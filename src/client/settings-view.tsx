@@ -359,8 +359,8 @@ function NumberSettingRow(props: NumberSettingRowProps): ReactNode {
   )
 }
 
-/** 导出目录的客户端预检文案（与 `parseExportDir` 的判据一一对应：`~` / `~/` 或 `/` 开头）。 */
-const EXPORT_DIR_ERROR = '请输入以 / 或 ~ 开头的绝对路径'
+/** 导出目录的客户端预检文案（与 `parseExportDir` 的判据一一对应：前缀 + 4096 字符长度上限）。 */
+const EXPORT_DIR_ERROR = '请输入以 / 或 ~ 开头的绝对路径（不超过 4096 字符）'
 
 interface ExportDirRowProps {
   /** 当前生效值；undefined = 快照还没到（此时禁用输入）。 */
