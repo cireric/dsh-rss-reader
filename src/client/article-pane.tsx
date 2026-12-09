@@ -605,7 +605,7 @@ function Lightbox({ src, onClose }: {
   )
 }
 
-export function ArticleView({ article, item, onBack, onRetry, scrollAttr, canPrev, canNext, onPrev, onNext, reading, onReading, onSaveProgress, rememberScroll, scrollMemoryOf, transient, translation, translationPending, translationMode, onTranslationMode, translateAvailable, translateTarget, onTranslateTarget, onTranslate, onContinueTranslate, onRetranslate, translateConfirm, onConfirmTranslate, onCancelTranslate, onStopTranslate, onRetryBatch }: {
+export function ArticleView({ article, item, onBack, onRetry, scrollAttr, canPrev, canNext, onPrev, onNext, onExport, reading, onReading, onSaveProgress, rememberScroll, scrollMemoryOf, transient, translation, translationPending, translationMode, onTranslationMode, translateAvailable, translateTarget, onTranslateTarget, onTranslate, onContinueTranslate, onRetranslate, translateConfirm, onConfirmTranslate, onCancelTranslate, onStopTranslate, onRetryBatch }: {
   article: ArticleState | undefined
   item: ItemView | undefined
   onBack: () => void
@@ -694,7 +694,37 @@ export function ArticleView({ article, item, onBack, onRetry, scrollAttr, canPre
   canNext: boolean
   onPrev: () => void
   onNext: () => void
+  /**
+   * 把当前正文导出为 Markdown（R16 03）。动作层按 `article.itemId` 取目标，组件不传 id ——
+   * 列表选中项可能已被别的入口换走，传 selectedId 会导出错篇。返回 Promise：组件用它在
+   * 保存期间禁用按钮，并挡住同一宏任务里的连点。
+   */
+  onExport: () => Promise<void>
 }): ReactNode {
+  /**
+   * 导出按钮的忙碌态（R16 03）。
+   *
+   * 为什么住在组件而不是 store：它只影响这一个按钮的 disabled，没有键盘路由要读它
+   * （与折叠态不同，那种必须进 routeKey）；放进 store 只是多一份要清理的瞬时状态。
+   * `ref` 不可省：同一宏任务里的两次 click 之间 React 来不及重渲染，只靠 state 会让
+   * 第二次也读到 false，连点就会发两个写盘请求。state 只负责把 disabled 画出来。
+   */
+  const [exporting, setExporting] = useState(false)
+  const exportInFlightRef = useRef(false)
+  const handleExport = useCallback((): void => {
+    if (exportInFlightRef.current) return
+    exportInFlightRef.current = true
+    setExporting(true)
+    // 动作层已经把可预期失败转成通知；这里只保证按钮一定恢复。真出现未预期异常时
+    // 记一条日志（不许空 catch 吞掉），通知已由动作层负责，不再重复打扰用户。
+    void onExport()
+      .catch((failure: unknown) => { console.error('[rss-reader] 导出动作异常', failure) })
+      .finally(() => {
+        exportInFlightRef.current = false
+        setExporting(false)
+      })
+  }, [onExport])
+
   // 新缓存是结构化块；老缓存只有纯文本段落——把后者包成 p 块，走同一条渲染路径。
   // 这份 blocks **只用于估算阅读时长**，回退段落绝不进来（R4-B5）。
   const readingBlocks: Array<Record<string, unknown>> = article?.blocks !== undefined
@@ -1052,6 +1082,9 @@ export function ArticleView({ article, item, onBack, onRetry, scrollAttr, canPre
               title="上一条（k）" onClick={onPrev}>↑ 上一条</button>
             <button type="button" className="dsh-rss-btn" disabled={!canNext}
               title="下一条（j）" onClick={onNext}>↓ 下一条</button>
+            {/* 导出只作用于当前打开的条目（动作层按 article.itemId 取），不占快捷键；保存期间禁用防连点。 */}
+            <button type="button" className="dsh-rss-btn" disabled={exporting || item === undefined}
+              title="把当前正文存为 Markdown 文件" onClick={handleExport}>存为 Markdown</button>
             {link !== undefined && link !== '' && (
               <a className="dsh-rss-btn dsh-rss-btn--ghost" href={link} target="_blank" rel="noreferrer" title="在新标签页打开原站">原站 ↗</a>
             )}

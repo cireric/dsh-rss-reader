@@ -1396,6 +1396,8 @@ export function createReader(store: ReaderStore): () => ReactNode {
             canNext={store.canStepArticle(1)}
             onPrev={() => { store.stepArticle(-1) }}
             onNext={() => { store.stepArticle(1) }}
+            // 导出当前正文（R16 03）：动作层按 article.itemId 取条目并算本地日，组件不传 id。
+            onExport={store.exportArticle}
           />
         )}
 
