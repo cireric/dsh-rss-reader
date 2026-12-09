@@ -234,6 +234,7 @@ function snapshotOf(config: ConfigShape): TunableSettings {
     translateProvider: config.translateProvider,
     translateModel: config.translateModel,
     translateEffort: config.translateEffort,
+    exportDir: config.exportDir,
     translateNoticeAck: config.translateNoticeAck,
   }
 }

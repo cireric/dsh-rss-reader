@@ -4105,4 +4105,12 @@ export const MUTATIONS = [
     judgeTests: ['导出：无正文的三种原因都回 no-article，且一次写盘都不调用'],
     from: 'if (blocks === undefined || blocks.length === 0) {',
     to: 'if (blocks === undefined) {' },
+  // ── R16 02 导出（票 06）：导出目录校验 ────────────────────────────────
+  // 去掉「/ 开头」判据：绝对路径全部被拒，用户只能填 ~ 前缀，普通路径如 /Volumes/notes 存不进去。
+  // 判据是 parseExportDir 的合法用例（/abs/path 必须原样返回）——客户端预检与宿主写盘前共用这一份。
+  { id: 'exportDir-绝对路径被拒', file: 'lib/settings-schema.js',
+    judges: ['settings-schema.test.mjs'],
+    judgeTests: ['exportDir：只做字符串层面判据 —— trim、空串合法、~ / ~/ 与 / 开头、长度 ≤ 4096'],
+    from: "if (trimmed === '~' || trimmed.startsWith('~/') || trimmed.startsWith('/'))\n        return trimmed;",
+    to: "if (trimmed === '~' || trimmed.startsWith('~/'))\n        return trimmed;" },
 ]

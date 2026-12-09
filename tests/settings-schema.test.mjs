@@ -7,7 +7,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { BOOLEAN_TUNABLE_KEYS, parseTunableValue, TUNABLE_KEYS } from '../lib/settings-schema.js'
+import { BOOLEAN_TUNABLE_KEYS, parseExportDir, parseTunableValue, TUNABLE_KEYS } from '../lib/settings-schema.js'
 
 test('键表：数字键 + 字符串键 + 布尔键，顺序稳定', () => {
   assert.deepEqual(TUNABLE_KEYS, [
@@ -19,6 +19,7 @@ test('键表：数字键 + 字符串键 + 布尔键，顺序稳定', () => {
     'translateProvider',
     'translateModel',
     'translateEffort',
+    'exportDir',
     'translateNoticeAck',
   ])
   assert.deepEqual(BOOLEAN_TUNABLE_KEYS, ['translateNoticeAck'], '布尔键单独成组，不混进字符串键')
@@ -78,6 +79,27 @@ test('R7 02 翻译三键：只做 trim + 长度 ≤ 200 的形状校验，不做
     // 「不做语义校验」：不存在的 provider / model 名字照样存得下，合法路由由模型目录在运行期裁决。
     assert.equal(parseTunableValue(key, 'not-a-real-route'), 'not-a-real-route')
   }
+})
+
+test('exportDir：只做字符串层面判据 —— trim、空串合法、~ / ~/ 与 / 开头、长度 ≤ 4096', () => {
+  assert.equal(parseExportDir('~/notes'), '~/notes', '~ 前缀合法且原样保留（展开只在宿主）')
+  assert.equal(parseExportDir('/abs/path'), '/abs/path', '/ 开头的绝对路径合法')
+  assert.equal(parseExportDir(''), '', '空串合法 = 回落默认')
+  assert.equal(parseExportDir('   '), '', '纯空白 trim 成空串')
+  assert.equal(parseExportDir('  ~/notes  '), '~/notes', '存 trim 后的值')
+  assert.equal(parseExportDir('~'), '~', '单独的 ~ 合法（= home）')
+
+  assert.equal(parseExportDir('~/'), '~/', '~/ 前缀后为空也合法（展开后是 home）')
+  for (const bad of ['notes', './notes', '../notes', '~foo', 'C:\\notes', 5, null, undefined, {}, []]) {
+    assert.equal(parseExportDir(bad), undefined,
+      '相对路径 / 非 ~ 前缀 / 非字符串一律拒绝：' + JSON.stringify(bad))
+  }
+  assert.equal(parseExportDir('~foo'), undefined, '~foo 不是合法前缀')
+
+  const max = '/' + 'x'.repeat(4095)
+  assert.equal(max.length, 4096)
+  assert.equal(parseExportDir(max), max, '4096 字符是边界内')
+  assert.equal(parseExportDir(max + 'x'), undefined, '4097 字符拒绝')
 })
 
 test('R7 02 translateNoticeAck：只认布尔，其它一律拒绝（不做真值转换）', () => {

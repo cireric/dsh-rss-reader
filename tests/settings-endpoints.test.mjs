@@ -19,7 +19,7 @@ import { selectStalestFeeds } from '../lib/refresh.js'
 
 const TUNABLE = [
   'refreshFeedsPerRound', 'refreshConcurrency', 'minRefreshIntervalMs', 'cleanupAfterDays', 'rsshubBase',
-  'translateProvider', 'translateModel', 'translateEffort', 'translateNoticeAck',
+  'translateProvider', 'translateModel', 'translateEffort', 'exportDir', 'translateNoticeAck',
 ]
 
 /**
@@ -322,6 +322,7 @@ const TUNABLE_DEFAULTS = {
   translateProvider: '',
   translateModel: '',
   translateEffort: '',
+  exportDir: '~/.rss-reader',
   translateNoticeAck: false,
 }
 
@@ -329,7 +330,7 @@ const TUNABLE_DEFAULTS = {
 function nonTunableConfig(config) {
   const {
     refreshFeedsPerRound, refreshConcurrency, minRefreshIntervalMs, cleanupAfterDays, rsshubBase,
-    translateProvider, translateModel, translateEffort, translateNoticeAck, ...rest
+    translateProvider, translateModel, translateEffort, exportDir, translateNoticeAck, ...rest
   } = config
   return rest
 }
@@ -363,6 +364,7 @@ test('saveSettings 恢复默认：继承值等于默认的键删覆盖，不等�
       translateProvider: h.config.translateProvider,
       translateModel: h.config.translateModel,
       translateEffort: h.config.translateEffort,
+      exportDir: h.config.exportDir,
       translateNoticeAck: h.config.translateNoticeAck,
     }, TUNABLE_DEFAULTS)
     assert.deepEqual(h.settings.snapshot().effective, TUNABLE_DEFAULTS, '端点快照与内存一致')
@@ -529,6 +531,56 @@ test('saveSettings rsshubBase 清空：空串落盘为显式空覆盖，页面�
       '页面级恢复默认只覆盖四个数值参数，不清 RSSHub 地址')
     assert.deepEqual(JSON.parse(fileText(h)), { version: 1, overrides: { rsshubBase: 'https://rsshub.example' } },
       '数值覆盖被删，实例地址保留')
+  } finally {
+    h.cleanup()
+  }
+})
+
+// ── 票 06：导出目录（spec「配置键 / 配置校验分两层 / 存储形态」，验收 13–17）──────────
+//
+// 存储形态的核心承诺：配置里原样存 `~`，展开只在宿主写盘前一处；settings.json 仍只存改过的键。
+
+test('saveSettings exportDir：`~/notes` 原样落盘（不展开），稀疏覆盖层里只有这一个键', async () => {
+  const h = harness({ patch: { refreshConcurrency: 6 } })
+  try {
+    const result = await h.dispatch('saveSettings', { patch: { exportDir: '~/notes' } })
+    assert.equal(result.ok, true, '~ 前缀是合法值')
+    assert.equal(result.value.settings.effective.exportDir, '~/notes',
+      '快照里必须是原样存的值 —— 展开只发生在写盘路径，配置不落绝对路径')
+    assert.equal(h.config.exportDir, '~/notes', '写盘成功后同一个 config 对象立即生效')
+
+    const raw = fileText(h)
+    assert.match(raw ?? '', /"exportDir"\s*:\s*"~\/notes"/, 'settings.json 里必须原样保留 ~（读文件断言）')
+    assert.deepEqual(JSON.parse(raw), { version: 1, overrides: { exportDir: '~/notes' } },
+      '稀疏覆盖：没改过的键（含 patch 基线的 refreshConcurrency）不许写进覆盖层')
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('saveSettings exportDir：相对路径 / ~foo / 超长都回 bad-request，文件与内存不变', async () => {
+  const h = harness({ patch: { exportDir: '/old/notes' } })
+  try {
+    for (const bad of ['notes', './notes', '~foo', '/' + 'x'.repeat(4096)]) {
+      const result = await h.dispatch('saveSettings', { patch: { exportDir: bad } })
+      assert.equal(result.ok, false, '非法目录必须被端点拒绝：' + bad.slice(0, 20))
+      assert.equal(result.error.code, 'bad-request', '非法目录走统一坏入参信封')
+      assert.equal(fileText(h), undefined, '被拒的保存不创建设置文件')
+      assert.equal(h.config.exportDir, '/old/notes', '被拒的保存不改内存')
+    }
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('saveSettings exportDir 清空：显式空串覆盖落盘，宿主读到空串即回落默认', async () => {
+  const h = harness()
+  try {
+    const cleared = await h.dispatch('saveSettings', { patch: { exportDir: '' } })
+    assert.equal(cleared.ok, true, '空串合法（= 回落默认）')
+    assert.equal(cleared.value.settings.effective.exportDir, '')
+    assert.deepEqual(JSON.parse(fileText(h)), { version: 1, overrides: { exportDir: '' } },
+      '没有删除入口，清空就是显式空串覆盖')
   } finally {
     h.cleanup()
   }
