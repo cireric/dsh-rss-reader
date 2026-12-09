@@ -1,5 +1,5 @@
 /**
- * 浏览器半的读写通道：42 个端点的**注册表**（2026-10-07 从 index.ts 拆出；2026-10-15 深化）。
+ * 浏览器半的读写通道：43 个端点的**注册表**（2026-10-07 从 index.ts 拆出；2026-10-15 深化）。
  *
  * 原先这里是一个 switch：每臂各自手写 payload 解析、各自记得把未读账并进回包 ——
  * interface 的复杂度 ≈ implementation 的复杂度。现在「一个端点」是一个 module：
@@ -12,12 +12,14 @@
  * 2026-11-30：声明层（构造器与类型）抽到 endpoint-spec.ts；R15 组与精选源包组各自成模块，
  * 这里只保留表项与展开（endpoints-split D2 / D4）。
  */
+import { isAbsolute } from 'node:path'
 import {
   addFeedPayload,
   backfillHistoryPayload,
   cleanupPayload,
   discoverFeedsPayload,
   duplicateHintsPayload,
+  exportArticlePayload,
   idPayload,
   itemIdPayload,
   itemIdWindowPayload,
@@ -52,6 +54,7 @@ import type { RsshubSettingsControl } from './rsshub-settings.js'
 import type { SourcePackControl } from './source-pack.js'
 import { EXTRACTOR_REVISION, contentVersionOf, fetchArticle } from './article.js'
 import { loadArticle } from './article-load.js'
+import { exportArticle, resolveExportDir, writeExportFile } from './article-export.js'
 import { DEFAULT_HIDE_NSFW } from './rsshub-prefs.js'
 import { BackfillError, backfillHistory } from './backfill.js'
 import { rebuildItem } from './domain.js'
@@ -400,7 +403,7 @@ const buildOverview = (
 }
 
 /**
- * 端点表：42 个端点一处声明（每项的 `payload` 是入参形状的唯一声明）。
+ * 端点表：43 个端点一处声明（每项的 `payload` 是入参形状的唯一声明）。
  *
  * 穷尽性由 `EndpointTable`（= 每个名字的回包类型映射）保证 —— 名字表（shared.ts 的 ENDPOINT_NAMES）
  * 加了新端点而这里没跟上，编译就不过。这是本文件里唯一需要「加端点时改的地方」。
@@ -574,6 +577,8 @@ const ENDPOINTS_IMPL = {
         articleAttempts: ctx.articleAttempts,
         config: ctx.config,
         log: ctx.log,
+        // dispatch 已填好默认值（真实 fetchArticle）；显式传下去只是打开测试缝，生产行为不变。
+        fetchArticleImpl: ctx.fetchArticleImpl,
       })
       switch (loaded.kind) {
         case 'not-found':
@@ -608,6 +613,41 @@ const ENDPOINTS_IMPL = {
           })
         }
       }
+    },
+  }),
+
+  exportArticle: defineEndpoint({
+    payload: exportArticlePayload,
+    invalidMessage: 'exportArticle 需要 itemId 与 YYYY-MM-DD 的 day',
+    to: async (input, ctx) => {
+      // 配置里原样存 `~`；展开只在 resolveExportDir 一处发生。展开后仍须是绝对路径：
+      // 相对路径会让文件悄悄落到宿主进程的当前目录，正是 spec 要拒绝的形态。
+      const rawDir = ctx.config.exportDir
+      const dir = resolveExportDir(rawDir)
+      if (!isAbsolute(dir)) {
+        return fail('bad-request', '导出目录必须是绝对路径：' + rawDir)
+      }
+      // 取正文复用阅读的同一条 loadArticle 判据（缓存 / 冷却 / 抓取 / 写回全部保留），
+      // 导出侧只把「没有正文」类结果映射成 no-article。
+      const result = await exportArticle(
+        {
+          store: ctx.store,
+          load: (itemId) => loadArticle(itemId, {
+            revision: ARTICLE_REVISION,
+            store: ctx.store,
+            articleAttempts: ctx.articleAttempts,
+            config: ctx.config,
+            log: ctx.log,
+            fetchArticleImpl: ctx.fetchArticleImpl,
+          }),
+          writeFile: writeExportFile,
+          dir,
+          savedAt: new Date().toISOString(),
+        },
+        input,
+      )
+      if (!result.ok) return fail(result.code, result.message)
+      return ok({ path: result.path, bytes: result.bytes })
     },
   }),
 

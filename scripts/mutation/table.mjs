@@ -4089,4 +4089,20 @@ export const MUTATIONS = [
     judgeTests: ['R16-06 「读正文」按行 id 打开：展开行不是选中行时也不许开错条目'],
     from: 'const targetId = itemId ?? get().selectedId;',
     to: 'const targetId = get().selectedId;' },
+
+  // ── R16 02 导出（票 02）────────────────────────────────────────────────
+  // 去掉文件名里的 id 后缀：同标题的两篇不同条目会落到同一个文件，后存的一篇静默覆盖前一篇。
+  // 判据是「两个不同 id 的同标题得到两个不同路径」——只断言路径不等，不锁清洗细节。
+  { id: 'export-文件名去掉 id 后缀', file: 'lib/article-export.js',
+    judges: ['article-export.test.mjs'],
+    judgeTests: ['文件名：两个不同 id 的同标题得到两个不同路径'],
+    from: 'return `${day}-${cleanTitleForFileName(title)}-${itemId.slice(0, 8)}.md`;',
+    to: 'return `${day}-${cleanTitleForFileName(title)}.md`;' },
+  // 空块列表不再被守卫拦住：导出会写出一个只有换行的空文件，读者以为存成功了。
+  // 判据是「空块列表 ⇒ no-article 且一次写盘都不调用」。
+  { id: 'export-空块列表也写文件', file: 'lib/article-export.js',
+    judges: ['article-export.test.mjs'],
+    judgeTests: ['导出：无正文的三种原因都回 no-article，且一次写盘都不调用'],
+    from: 'if (blocks === undefined || blocks.length === 0) {',
+    to: 'if (blocks === undefined) {' },
 ]
