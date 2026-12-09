@@ -8,7 +8,7 @@
  *  - 编排层把「取正文」与「写文件」作为注入依赖：取数走 `article-load.ts` 的同一条判据，
  *    测试用真实内存 store 观察用户状态，不注入假 store。
  *
- * ⚠️ 不写 front matter：那是票 04 的职责。本模块只产出 `renderArticleMarkdown(blocks) + '\n'`。
+ * 文件内容 = front matter（本文件 `frontMatterOf` + `frontMatterBlockOf`）+ 正文。
  */
 import { randomUUID } from 'node:crypto'
 import {
@@ -17,6 +17,7 @@ import {
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { ArticleLoadResult } from './article-load.js'
+import type { ItemRecord } from './domain.js'
 import type { ReaderStore } from './store.js'
 import { renderArticleMarkdown } from './article-markdown.js'
 
@@ -80,6 +81,58 @@ export function resolveExportDir(raw: string): string {
   if (value === '~') return homedir()
   if (value.startsWith('~/')) return join(homedir(), value.slice(2))
   return value
+}
+
+/**
+ * front matter 的键集合：**允许出现的六个键，不是恒有六个**。
+ *
+ * 顺序即输出顺序（`title` / `link` / `author` / `publishedAt` / `feed` / `savedAt`）；
+ * `author` / `publishedAt` / `feed` 没有值时整条键不出现，不写空串 —— 空值与缺省不可混用。
+ */
+export interface FrontMatterFields {
+  readonly title: string
+  readonly link: string
+  readonly author?: string
+  readonly publishedAt?: string
+  readonly feed?: string
+  readonly savedAt: string
+}
+
+/**
+ * 条目的可追溯元数据 → front matter 键值（纯函数，键序固定）。
+ *
+ * `title` / `link` 是条目身份的必填字段，空串也照写；`author` / `publishedAt` 是可选字段，
+ * 缺省（或空串）即省略该键。`feed` 由调用方查 `store.listFeeds()` 得到**订阅标题**后传入：
+ * 找不到该源传 `undefined`，这里省略该键，绝不拿 feed id 顶替。
+ */
+export function frontMatterOf(
+  item: Pick<ItemRecord, 'title' | 'link' | 'author' | 'publishedAt'>,
+  feedTitle: string | undefined,
+  savedAt: string,
+): FrontMatterFields {
+  // 空串与缺省同义：可选键不写一个没有内容的值；标题 / 链接不走这条，空串也照写。
+  const author = item.author === '' ? undefined : item.author
+  const publishedAt = item.publishedAt === '' ? undefined : item.publishedAt
+  const feed = feedTitle === '' ? undefined : feedTitle
+  return {
+    title: item.title,
+    link: item.link,
+    ...(author === undefined ? {} : { author }),
+    ...(publishedAt === undefined ? {} : { publishedAt }),
+    ...(feed === undefined ? {} : { feed }),
+    savedAt,
+  }
+}
+
+/**
+ * front matter → 文本块 `---\n…---\n\n`（结尾空行让正文与头部恰好隔一行）。
+ *
+ * 值一律 `JSON.stringify`：YAML 1.2 是 JSON 超集，所以 `title: "含 \" 引号"` 之类
+ * 由序列化器保证合法，不手写第二套转义规则。
+ */
+export function frontMatterBlockOf(fields: FrontMatterFields): string {
+  const lines = Object.entries(fields).map(([key, value]) => key + ': ' + JSON.stringify(value))
+  return '---\n' + lines.join('\n') + '\n---\n\n'
 }
 
 /**
@@ -174,9 +227,16 @@ export async function exportArticle(
       if (item === undefined) {
         return { ok: false, code: 'not-found', message: '条目不存在：' + input.itemId }
       }
+      // 块数组非空不等于有正文：全是空白时渲染结果也是空串。此时必须拒绝写盘，
+      // 否则会产出一个「只有 front matter、没有正文」的文件，而「保存成功」会变成谎话。
+      const body = renderArticleMarkdown(blocks)
+      if (body.trim() === '') {
+        return noArticle('这篇条目没有可导出的正文（正文为空）')
+      }
       const path = join(deps.dir, exportFileName(item.title, input.day, input.itemId))
-      // 票 02 只渲染正文；front matter 由票 04 在渲染结果前补，不在这里预留空头。
-      const content = renderArticleMarkdown(blocks) + '\n'
+      // feed 取订阅配置里的标题（`record.title`），不是 feed id；找不到该源时省略该键。
+      const feedTitle = deps.store.listFeeds().find(([feedId]) => feedId === item.feedId)?.[1].title
+      const content = frontMatterBlockOf(frontMatterOf(item, feedTitle, deps.savedAt)) + body + '\n'
       try {
         deps.writeFile(path, content)
       } catch (error) {

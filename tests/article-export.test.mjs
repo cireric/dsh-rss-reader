@@ -14,7 +14,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createMemoryStore } from '../lib/memory-store.js'
 import {
-  exportArticle, exportFileName, resolveExportDir, writeExportFile,
+  exportArticle, exportFileName, frontMatterOf, resolveExportDir, writeExportFile,
 } from '../lib/article-export.js'
 
 const DAY = '2026-12-09'
@@ -41,6 +41,40 @@ const cachedArticle = (blocks) => ({
 const serviceDeps = (store, load, writeFile, dir = '/tmp/never-used') => ({
   store, load, writeFile, dir, savedAt: SAVED_AT,
 })
+
+/** 从导出内容里取 front matter：同时钉住开头 `---` 与结尾 `---` + 恰好一个空行。 */
+function parseFrontMatter(content) {
+  assert.ok(content.startsWith('---\n'), '文件必须从 --- 开始')
+  const end = content.indexOf('\n---\n\n')
+  assert.ok(end > 4, 'front matter 必须有 --- 结束行且后接一个空行')
+  const entries = {}
+  for (const line of content.slice(4, end).split('\n')) {
+    const match = /^([A-Za-z][A-Za-z0-9]*): (.*)$/.exec(line)
+    assert.ok(match, 'front matter 行必须是 key: <JSON>：' + line)
+    entries[match[1]] = JSON.parse(match[2])
+  }
+  return entries
+}
+
+/** 写一次临时目录里的导出，返回文件全文；目录用完即删。 */
+async function exportedContent({ itemOverrides = {}, feedTitle, blocks = [{ kind: 'p', text: '正文' }] } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'rss-export-fm-'))
+  try {
+    const store = createMemoryStore()
+    store.items.set(ITEM_ID, itemRecord(itemOverrides))
+    if (feedTitle !== undefined) {
+      store.feeds.set('feed-1', { url: 'https://ex.test/feed.xml', title: feedTitle })
+    }
+    const result = await exportArticle(
+      serviceDeps(store, async () => ({ kind: 'cached', article: cachedArticle(blocks) }), writeExportFile, dir),
+      { itemId: ITEM_ID, day: DAY },
+    )
+    assert.equal(result.ok, true)
+    return readFileSync(result.path, 'utf8')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
 
 test('文件名：同一输入两次同结果，且日期/标题/短 id 的顺序固定', () => {
   const first = exportFileName('导出标题', DAY, ITEM_ID)
@@ -91,6 +125,102 @@ test('resolveExportDir：空白回默认、~ 展开、其余原样返回（不�
   assert.equal(resolveExportDir('relative/dir'), 'relative/dir')
 })
 
+test('front matter：六键齐全时逐键取值，feed 取订阅标题而不是 feed id', () => {
+  const item = itemRecord({
+    author: '张三',
+    publishedAt: '2026-12-08T03:04:05.000Z',
+  })
+  const fm = frontMatterOf(item, '示例订阅', SAVED_AT)
+  assert.deepEqual(Object.keys(fm), ['title', 'link', 'author', 'publishedAt', 'feed', 'savedAt'])
+  assert.equal(fm.title, '导出标题')
+  assert.equal(fm.link, 'https://ex.test/a')
+  assert.equal(fm.author, '张三')
+  assert.equal(fm.publishedAt, '2026-12-08T03:04:05.000Z')
+  assert.equal(fm.feed, '示例订阅')
+  assert.notEqual(fm.feed, item.feedId)
+  assert.equal(fm.savedAt, SAVED_AT)
+})
+
+test('front matter：缺 author / publishedAt 时省略该键，键集合可辨', () => {
+  const neither = frontMatterOf(itemRecord(), '示例订阅', SAVED_AT)
+  assert.deepEqual(Object.keys(neither), ['title', 'link', 'feed', 'savedAt'])
+  assert.equal('author' in neither, false)
+  assert.equal('publishedAt' in neither, false)
+
+  const onlyAuthor = frontMatterOf(itemRecord({ author: '张三' }), '示例订阅', SAVED_AT)
+  assert.deepEqual(Object.keys(onlyAuthor), ['title', 'link', 'author', 'feed', 'savedAt'])
+
+  const onlyPublished = frontMatterOf(
+    itemRecord({ publishedAt: '2026-12-08T03:04:05.000Z' }),
+    '示例订阅',
+    SAVED_AT,
+  )
+  assert.deepEqual(Object.keys(onlyPublished), ['title', 'link', 'publishedAt', 'feed', 'savedAt'])
+})
+
+test('front matter：标题与链接的空串照写，可选键的空串不写', () => {
+  const fm = frontMatterOf(
+    itemRecord({ title: '', link: '', author: '', publishedAt: '' }),
+    '',
+    SAVED_AT,
+  )
+  assert.deepEqual(Object.keys(fm), ['title', 'link', 'savedAt'])
+  assert.equal(fm.title, '')
+  assert.equal(fm.link, '')
+})
+
+test('front matter：找不到所属订阅时省略 feed 键，不拿 feed id 顶替', () => {
+  const fm = frontMatterOf(itemRecord(), undefined, SAVED_AT)
+  assert.deepEqual(Object.keys(fm), ['title', 'link', 'savedAt'])
+  assert.equal('feed' in fm, false)
+})
+
+test('front matter：标题与订阅名含冒号、双引号、中文时每个值都能 JSON.parse 回原文', async () => {
+  const title = '标题：带 "引号" 的中文'
+  const link = 'https://ex.test/a?x=1&y="2"'
+  const author = '作者：李四 "四哥"'
+  const publishedAt = '2026-12-08T03:04:05.000Z'
+  const feedTitle = '订阅: "科技" 日报'
+  const content = await exportedContent({
+    itemOverrides: { title, link, author, publishedAt },
+    feedTitle,
+  })
+  assert.deepEqual(parseFrontMatter(content), {
+    title,
+    link,
+    author,
+    publishedAt,
+    feed: feedTitle,
+    savedAt: SAVED_AT,
+  })
+})
+
+test('front matter：文件以 --- 开头，front matter 与正文之间恰好一个空行', async () => {
+  const content = await exportedContent({ feedTitle: '订阅' })
+  const boundary = content.indexOf('\n---\n\n')
+  assert.ok(boundary > 4)
+  assert.equal(content.slice(boundary + '\n---\n\n'.length), '正文\n')
+  assert.ok(!content.includes('\n---\n\n\n'), 'front matter 后只能有一个空行')
+})
+
+test('导出：块数组非空但渲染为空白 ⇒ no-article 且写盘 0 次（不许只有 front matter）', async () => {
+  const store = createMemoryStore()
+  store.items.set(ITEM_ID, itemRecord())
+  const writes = []
+  const result = await exportArticle(
+    serviceDeps(
+      store,
+      async () => ({ kind: 'cached', article: cachedArticle([{ kind: 'p', text: '  ' }]) }),
+      (path, content) => writes.push({ path, content }),
+    ),
+    { itemId: ITEM_ID, day: DAY },
+  )
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'no-article')
+  assert.match(result.message, /没有可导出的正文/)
+  assert.equal(writes.length, 0)
+})
+
 test('导出：无正文的三种原因都回 no-article，且一次写盘都不调用', async () => {
   const cases = [
     ['抓取失败', { kind: 'failed', reason: '连接超时' }, /连接超时/],
@@ -132,7 +262,7 @@ test('导出：条目不存在回 not-found；冷却原样带既有文案', asyn
   assert.equal(cooldown.message, '刚刚取过这篇正文，请 12 秒后再试')
 })
 
-test('导出成功：文件内容无 front matter、正文按块渲染，用户状态不变、陌生文件仍在', async () => {
+test('导出成功：front matter + 正文按块渲染，用户状态不变、陌生文件仍在', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'rss-export-ok-'))
   try {
     const store = createMemoryStore()
@@ -168,9 +298,9 @@ test('导出成功：文件内容无 front matter、正文按块渲染，用户�
     const content = readFileSync(expectedPath, 'utf8')
     assert.equal(
       content,
-      '## 小节\n\n第一段。\n\n```\nconst a = 1\n```\n\n**重点**[链接](https://ex.test/x)\n',
+      '---\ntitle: "我的 标题"\nlink: "https://ex.test/a"\nsavedAt: "2026-12-09T12:00:00.000Z"\n---\n\n'
+        + '## 小节\n\n第一段。\n\n```\nconst a = 1\n```\n\n**重点**[链接](https://ex.test/x)\n',
     )
-    assert.ok(!content.startsWith('---'), '票 02 不写 front matter')
 
     assert.deepEqual({
       readAt: store.item(ITEM_ID).readAt,
