@@ -13,7 +13,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { displayWindowBoundsOf, startOfLocalDay } from '../lib/display-window.js'
+import { displayWindowBoundsOf, localDayOf, startOfLocalDay } from '../lib/display-window.js'
 
 const HOUR = 3600 * 1000
 
@@ -73,6 +73,20 @@ test('跨月 / 跨年：日期构造器自己借位，不许手写「日 − 2�
   const newYear = boundsOf('7d', new Date(2027, 0, 1, 9, 0, 0))
   assert.deepEqual(localOf(newYear.from), [2026, 12, 26, 0, 0, 0, 0], '跨年：1 月 1 日往前六个自然日是去年 12 月 26 日')
   assert.deepEqual(localOf(newYear.to), [2027, 1, 2, 0, 0, 0, 0])
+})
+
+test('localDayOf：按读者本地日取 YYYY-MM-DD，跨零点不漂（不许用 toISOString 的 UTC 日）', () => {
+  // 用本地构造器造样本、再交给 localDayOf 的串：本地 23:30 与 00:30 在**任何时区**都属于
+  // 同一天；若实现读 UTC 日，二者中至少一个会在非零时区露馅。
+  assert.equal(localDayOf(new Date(2026, 11, 9, 23, 30).toISOString()), '2026-12-09', '本地 23:30 仍是 12 月 9 日')
+  assert.equal(localDayOf(new Date(2026, 11, 9, 0, 30).toISOString()), '2026-12-09', '本地 00:30 仍是 12 月 9 日')
+  assert.equal(localDayOf(new Date(2027, 0, 1, 0, 5).toISOString()), '2027-01-01', '跨年：月 / 日必须补零')
+  assert.equal(localDayOf(new Date(2026, 8, 9, 12, 0).toISOString()), '2026-09-09', '一位数月 / 日必须补零')
+})
+
+test('localDayOf：解析不了的瞬间回 undefined，不编造日期', () => {
+  assert.equal(localDayOf(''), undefined)
+  assert.equal(localDayOf('不是日期'), undefined)
 })
 
 test('startOfLocalDay：给「此刻」回本地今天的 00:00:00.000（今天起点只此一处）', () => {

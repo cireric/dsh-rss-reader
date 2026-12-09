@@ -23,7 +23,7 @@
 import { FEED_REFRESH_COOLDOWN_MS, httpUrlOrEmpty, type ArticlePayload, type CleanupResult, type ItemView, type Overview } from '../shared.js'
 import type { UnreadAccount } from '../unread.js'
 import { recencyOf } from '../cursor.js'
-import type { DisplayWindowRange } from '../display-window.js'
+import { localDayOf, type DisplayWindowRange } from '../display-window.js'
 import { createAccountMirror } from './account-mirror.js'
 import { RpcError } from './rpc-error.js'
 import { selectionExists } from './nav-model.js'
@@ -1047,6 +1047,46 @@ export function createListActions(host: ListActionHost) {
   }
 
   /**
+   * 把当前正文导出为 Markdown（R16 03）。
+   *
+   * 目标只认 `article.itemId` —— 与 retryArticle 同一条理由：正文页的唯一真相不是 selectedId，
+   * 列表选中项可能已被别的入口换走。组件只交回点击意图、不传 id，导出就不会落到另一篇。
+   *
+   * `day` 取条目 `publishedAt ?? fetchedAt` 的**读者本地日**（ADR-0005 的裁决者是
+   * display-window；宿主不重算）。这里不用 `toISOString().slice(0, 10)`：那是 UTC 日，
+   * 跨零点会让「今晚存的文章」落到昨天 / 明天的文件名下。
+   *
+   * 成功 / 失败都走统一通知（ADR-0012：动作失败是事件）。失败原样展示 `RpcError.rawMessage`：
+   * 宿主回包的 no-article / cooldown / bad-request / write-failed 文案已经带具体原因
+   * （write-failed 含 errno 原文），客户端不再拼 `code:` 前缀、也不自造分类。
+   *
+   * 不写任何用户状态：读态 / 星标 / 标签全由宿主保证不动（spec「不改变用户状态」），
+   * 客户端顺手写一次就会把「导出」变成第二种「标记」。
+   */
+  const exportArticle = async (): Promise<void> => {
+    const itemId = get().article?.itemId
+    if (itemId === undefined) return
+    // 条目不在本地镜像里 = 正文页指向的这篇已经不可见：不做「猜一条」的兜底。
+    const item = get().items.find((entry) => entry.id === itemId)
+    if (item === undefined) return
+    const day = localDayOf(item.publishedAt ?? item.fetchedAt)
+    if (day === undefined) {
+      // 坏数据不编造日期（src/feed/date.ts 的同一条纪律），否则文件会悄悄落到错误的一天。
+      notify('error', '无法确定导出日期：条目没有可用的发布时间或抓取时间')
+      return
+    }
+    try {
+      const reply = await rpc('exportArticle', { itemId, day })
+      // 完整绝对路径，不缩写 `~`：缩写会让人误判文件真实位置（spec 成功提示）。
+      notify('success', '已存为 ' + reply.path)
+    } catch (failure) {
+      notify('error', failure instanceof RpcError
+        ? failure.rawMessage
+        : failure instanceof Error ? failure.message : String(failure))
+    }
+  }
+
+  /**
    * 重试抓取当前正文页的那一篇（R4-B4）。
    *
    * 取 `article.itemId` 而不是 `selectedId`：正文页的唯一真相是 article.itemId —— 列表选中项
@@ -1211,7 +1251,7 @@ export function createListActions(host: ListActionHost) {
     actions: {
       visible, setFilter, setWindow, setLayout, setMarkAllRange, setShowUnread, select, selectRelative,
       markRead, activate, openSelected, toggleStar, toggleKeepUnread, toggleRead, markAllPlan, countMarkAllCandidates, markAllRead, undoMarkAll,
-      load, refreshFeed, loadMore, cleanup, cleanupPreview, openArticle, retryArticle, closeArticle, stepArticle, canStepArticle, saveArticleProgress,
+      load, refreshFeed, loadMore, cleanup, cleanupPreview, openArticle, retryArticle, exportArticle, closeArticle, stepArticle, canStepArticle, saveArticleProgress,
     },
     /** 跨域入口：选中重落。nav-actions 与视图恢复共用，刻意不上 ReaderStore 的公开面。 */
     relocateSelection,

@@ -1,10 +1,11 @@
 /**
  * 显示窗：**读者本地日 → 半开区间**的唯一裁决者（ADR-0005 决定 2）。
  *
- * 这个模块只做三件事，也只该做这三件：
+ * 这个模块只做四件事，也只该做这四件：
  *   1. 档位 + 现在 → `{ from, to }`（半开区间 `[from, to)`，ISO 瞬间；「全部」是 undefined）；
  *   2. 现在 → 今天的起点（未读三联拆分只用得着这一个阈值，见 spec 第三节第 16 条）；
- *   3. 一行是否落在窗内（`publishedAt` 非空 + 半开区间）。
+ *   3. 一行是否落在窗内（`publishedAt` 非空 + 半开区间）；
+ *   4. 一个瞬间 → 读者本地日 `YYYY-MM-DD`（导出文件名前缀，R16 03）。
  * 它不读 store、不碰 DOM、不发查询 —— 宿主与浏览器半共用同一份算术，谁都不许再写第二份。
  *
  * **为什么「落在窗内」也在这里**（R1 02）：列表取数（SQL / JS 适配器）与未读账目（unread.ts）
@@ -46,6 +47,26 @@ export function startOfLocalDay(now: Date): Date {
   // 用三个本地分量重新构造，而不是 setHours(0,0,0,0)：两者对 DST 都正确，但构造器是「按日历
   // 造这一天的午夜」的直白写法，读的人不必再想一遍 setHours 在调时日的行为。
   return new Date(now.getFullYear(), now.getMonth(), now.getDate())
+}
+
+/**
+ * 一个瞬间 → **读者本地日**的 `YYYY-MM-DD`（导出文件名前缀用，R16 03）。
+ *
+ * 为什么不用 `toISOString().slice(0, 10)`：那是 UTC 日。读者在东八区凌晨 00:30 时 UTC
+ * 还是前一天 16:30，按 UTC 日会把「今天凌晨存的」写到昨天；西半球深夜 23:30 时 UTC 已是
+ * 次日，又会被写到明天。跨零点必然漂一天。这里与 `startOfLocalDay` 用同一组本地分量，
+ * 日界只有一个来源。
+ *
+ * 解析不了的瞬间回 `undefined`：调用方不能拿一个编造的日期去命名文件（条目数据坏掉时，
+ * 导出应如实失败，而不是悄悄落到「1970-01-01」）。
+ */
+export function localDayOf(instant: string): string | undefined {
+  const date = new Date(instant)
+  if (Number.isNaN(date.getTime())) return undefined
+  const year = String(date.getFullYear()).padStart(4, '0')
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  return year + '-' + month + '-' + day
 }
 
 /**

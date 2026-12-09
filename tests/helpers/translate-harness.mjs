@@ -128,10 +128,12 @@ async function waitFor(predicate, { timeout = 2000, interval = 5, label = '条�
  * @param items       条目表
  * @param articles    itemId → article 回包（或函数）
  * @param translateBatch 自定义翻译回包：接收 payload，返回 value 或 { error }
+ * @param exportArticle 自定义导出回包：固定回包对象、函数（收 payload 返回回包），或 { error }
  */
 export async function mount({
   items = [itemOf('a')], articles = {}, translateBatch,
   translateInfo = AVAILABLE_TRANSLATE_INFO, preferences = undefined,
+  exportArticle = undefined,
   // R7 06：设置快照里的「首次外发已确认」标记。默认 true 表示「这个用户以前确认过」：
   // 01–05 的用例关注的是分批 / 失败 / 三态，不该被 06 的首次确认框统一改变前置条件；
   // 06 自己的确认用例显式传 false。
@@ -218,6 +220,16 @@ export async function mount({
       return article
     }
     if (endpoint === 'duplicateHints') return { hints: [] }
+    if (endpoint === 'exportArticle') {
+      const configured = typeof exportArticle === 'function' ? await exportArticle(payload) : exportArticle
+      if (configured?.error !== undefined) {
+        // 与 translateBatch 同一条失败注入形状：让动作层真的抛 bundle 里的 RpcError。
+        throw new RpcErrorClass(configured.error.code, configured.error.message, configured.error.details ?? {})
+      }
+      if (configured !== undefined) return configured
+      // 默认回一个固定绝对路径：票 06 会把 exportDir 接进设置页，本夹具刻意不预先加它。
+      return { path: '/home/reader/.rss-reader/2026-11-20-条目 a-0123abcd.md', bytes: 2048 }
+    }
     // 正文面卸载时会记一次阅读进度；本组用例不判它，但要给一个守约的回包免日志噪音。
     if (endpoint === 'saveReadingProgress') return { saved: true }
     if (endpoint === 'translateBatch') {
