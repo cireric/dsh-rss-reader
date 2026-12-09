@@ -53,7 +53,7 @@ import type { SettingsControl } from './settings-control.js'
 import type { RsshubSettingsControl } from './rsshub-settings.js'
 import type { SourcePackControl } from './source-pack.js'
 import { EXTRACTOR_REVISION, contentVersionOf, fetchArticle } from './article.js'
-import { loadArticle } from './article-load.js'
+import { loadArticle, type ArticleLoadResult } from './article-load.js'
 import { exportArticle, resolveExportDir, writeExportFile } from './article-export.js'
 import { DEFAULT_HIDE_NSFW } from './rsshub-prefs.js'
 import { BackfillError, backfillHistory } from './backfill.js'
@@ -131,6 +131,23 @@ function configOnlyRsshubSettings(config: Config): RsshubSettingsControl {
  * 已缓存的文章继续显示站点头像与二维码）。**不要再在这里写死数字**——那正是它上次漂移的方式。
  */
 const ARTICLE_REVISION = EXTRACTOR_REVISION
+
+/**
+ * 两个正文 handler（`article` 与 `exportArticle`）的共用装配：`loadArticle` 的依赖只写一次。
+ *
+ * 为什么抽局部 helper 而不是让每个 handler 各写一份 7 字段对象：两处走的是同一条取数判据，
+ * 依赖表一旦分家，新增的抓取上限 / 超时只改一处，阅读与导出就会看到两份不同的正文。
+ * 回包映射仍留在各自 handler —— `bad-request` / `no-article` 的语义本来就不同。
+ */
+const loadArticleOf = (ctx: EndpointCtx) => (itemId: string): Promise<ArticleLoadResult> =>
+  loadArticle(itemId, {
+    revision: ARTICLE_REVISION,
+    store: ctx.store,
+    articleAttempts: ctx.articleAttempts,
+    config: ctx.config,
+    log: ctx.log,
+    fetchArticleImpl: ctx.fetchArticleImpl,
+  })
 
 /** 账目的总数：与 buildOverview 一样由每源账目**求和派生**，绝不另数一遍（两处口径必然漂移）。 */
 const sumOf = (perFeedUnread: Record<string, number>): number =>
@@ -571,15 +588,7 @@ const ENDPOINTS_IMPL = {
       // 取数判据（缓存 / 冷却 / 抓取 / 写回）收在 article-load.ts：导出要复用同一份判据，
       // 这里只负责把它的判别式结果映射成既有信封，回包形状与文案一个字都不变。
       const itemId = input.itemId
-      const loaded = await loadArticle(itemId, {
-        revision: ARTICLE_REVISION,
-        store: ctx.store,
-        articleAttempts: ctx.articleAttempts,
-        config: ctx.config,
-        log: ctx.log,
-        // dispatch 已填好默认值（真实 fetchArticle）；显式传下去只是打开测试缝，生产行为不变。
-        fetchArticleImpl: ctx.fetchArticleImpl,
-      })
+      const loaded = await loadArticleOf(ctx)(itemId)
       switch (loaded.kind) {
         case 'not-found':
           return fail('not-found', '条目不存在：' + itemId)
@@ -632,14 +641,7 @@ const ENDPOINTS_IMPL = {
       const result = await exportArticle(
         {
           store: ctx.store,
-          load: (itemId) => loadArticle(itemId, {
-            revision: ARTICLE_REVISION,
-            store: ctx.store,
-            articleAttempts: ctx.articleAttempts,
-            config: ctx.config,
-            log: ctx.log,
-            fetchArticleImpl: ctx.fetchArticleImpl,
-          }),
+          load: loadArticleOf(ctx),
           writeFile: writeExportFile,
           dir,
           savedAt: new Date().toISOString(),

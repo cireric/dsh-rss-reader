@@ -13,6 +13,11 @@ test('段落：纯文本原样输出', () => {
   assert.equal(renderArticleMarkdown([{ kind: 'p', text: '第一段。' }]), '第一段。')
 })
 
+test('段落：text 不是字符串时按空串处理，不写成 [object Object] 或数字文本', () => {
+  assert.equal(renderArticleMarkdown([{ kind: 'p', text: { a: 1 } }]), '')
+  assert.equal(renderArticleMarkdown([{ kind: 'p', text: 42 }]), '')
+})
+
 test('标题：按 level 输出 # 前缀', () => {
   assert.equal(renderArticleMarkdown([{ kind: 'h', level: 2, text: '小节' }]), '## 小节')
 })
@@ -21,6 +26,35 @@ test('代码围栏：不带语言标签（块里没有语言字段，不许编�
   assert.equal(
     renderArticleMarkdown([{ kind: 'pre', text: 'const a = 1\nconsole.log(a)' }]),
     '```\nconst a = 1\nconsole.log(a)\n```',
+  )
+})
+
+test('代码围栏：正文含三反引号时围栏加长到最长连续反引号 + 1，避免提前闭栏', () => {
+  assert.equal(
+    renderArticleMarkdown([{ kind: 'pre', text: '```\ninner\n```' }]),
+    '````\n```\ninner\n```\n````',
+  )
+})
+
+test('段落：行首块级标记被转义，保持段落语义', () => {
+  const cases = [
+    ['# 不是标题', '\\# 不是标题'],
+    ['### 三级也不是标题', '\\### 三级也不是标题'],
+    ['> 不是引用', '\\> 不是引用'],
+    ['- 不是列表', '\\- 不是列表'],
+    ['+ 不是列表', '\\+ 不是列表'],
+    ['* 不是列表', '\\* 不是列表'],
+    ['1. 不是有序列表', '1\\. 不是有序列表'],
+  ]
+  for (const [text, expected] of cases) {
+    assert.equal(renderArticleMarkdown([{ kind: 'p', text }]), expected, text)
+  }
+})
+
+test('段落：行内 * / _ 按原文保留（已知边界，不做整篇 Markdown 转义）', () => {
+  assert.equal(
+    renderArticleMarkdown([{ kind: 'p', text: '字面 *星号* 与 _下划线_ 原样保留' }]),
+    '字面 *星号* 与 _下划线_ 原样保留',
   )
 })
 
@@ -117,6 +151,13 @@ test('列表：itemRuns 长度与 items 不一致时整份回落 items 纯文本
   )
 })
 
+test('列表：非字符串条目留空项，不编造 [object Object] / 数字文本', () => {
+  assert.equal(
+    renderArticleMarkdown([{ kind: 'list', ordered: false, items: [1, { b: 2 }] }]),
+    '- \n- ',
+  )
+})
+
 test('引用：多行每行加 > 前缀，空行输出 >', () => {
   assert.equal(
     renderArticleMarkdown([{ kind: 'quote', text: '第一行\n\n第三行' }]),
@@ -167,6 +208,17 @@ test('表格：header 缺席时补等长空表头行，行数据原样保留', (
       align: [undefined, 'center'],
     }]),
     '|  |  |\n| --- | :---: |\n| 甲 | 乙 |\n| 丙 | 丁 |',
+  )
+})
+
+test('表格：非字符串单元格留空，列数不变', () => {
+  assert.equal(
+    renderArticleMarkdown([{
+      kind: 'table',
+      header: ['名称', 1],
+      rows: [[2, '乙']],
+    }]),
+    '| 名称 |  |\n| --- | --- |\n|  | 乙 |',
   )
 })
 

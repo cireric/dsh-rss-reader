@@ -17,17 +17,10 @@ import {
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { ArticleLoadResult } from './article-load.js'
+import { DEFAULT_EXPORT_DIR } from './config.js'
 import type { ItemRecord } from './domain.js'
 import type { ReaderStore } from './store.js'
 import { renderArticleMarkdown } from './article-markdown.js'
-
-/**
- * 默认导出目录：原样存 `~`，运行时展开。
- *
- * 这个字面量只在这里出现一次；`config.ts` 的 `z.string().default(...)` 直接引用本常量，
- * 避免默认值在宿主配置里再抄一份（票 06 不再改 `config.ts`）。
- */
-export const DEFAULT_EXPORT_DIR = '~/.rss-reader'
 
 /** 跨平台文件名非法字符：Windows 的保留集 + POSIX 路径分隔符。 */
 const INVALID_FILE_NAME_CHARS = /[/\\:*?"<>|]/g
@@ -49,14 +42,13 @@ function cleanTitleForFileName(title: string): string {
   cleaned = cleaned.replace(/\.+$/, '')
   cleaned = cleaned.replace(/\s+/g, '-')
   cleaned = cleaned.replace(/-+/g, '-')
-  cleaned = cleaned.replace(/^-+|-+$/g, '')
 
   const codePoints = [...cleaned]
   if (codePoints.length > TITLE_MAX_CODE_POINTS) {
     cleaned = codePoints.slice(0, TITLE_MAX_CODE_POINTS).join('')
   }
-  // 截断可能把一个尾随的 `.` / `-` 留在末尾：文件名不以分隔符或点结尾，统一收一次。
-  cleaned = cleaned.replace(/\.+$/, '').replace(/-+$/, '')
+  // 截断可能把一个尾随的 `.` 留在末尾：只去结尾的点（spec 不要求去 `-`，首尾连字符是原文）。
+  cleaned = cleaned.replace(/\.+$/, '')
   return cleaned === '' ? 'article' : cleaned
 }
 
@@ -220,15 +212,17 @@ export async function exportArticle(
     case 'cached':
     case 'fetched': {
       const blocks = loaded.article.blocks
-      if (blocks === undefined || blocks.length === 0) {
-        return noArticle('这篇条目没有可导出的正文（正文块为空）')
+      // 只判「块数组缺失」这一种结构缺失；空数组不在这里单独判 —— 它和全空白块一样，
+      // 都由下面「渲染后有没有正文」拦住。两条守卫拆开判会让前者永远被后者遮蔽（等价变异）。
+      if (blocks === undefined) {
+        return noArticle('这篇条目没有可导出的正文（正文块缺失）')
       }
       const item = deps.store.item(input.itemId)
       if (item === undefined) {
         return { ok: false, code: 'not-found', message: '条目不存在：' + input.itemId }
       }
-      // 块数组非空不等于有正文：全是空白时渲染结果也是空串。此时必须拒绝写盘，
-      // 否则会产出一个「只有 front matter、没有正文」的文件，而「保存成功」会变成谎话。
+      // 判据是「有没有正文」，不是「块数组长度」：空数组、全是空白块都渲染成空串，此时必须
+      // 拒绝写盘，否则会产出一个「只有 front matter、没有正文」的文件，而「保存成功」会变成谎话。
       const body = renderArticleMarkdown(blocks)
       if (body.trim() === '') {
         return noArticle('这篇条目没有可导出的正文（正文为空）')

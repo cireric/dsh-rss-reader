@@ -1669,12 +1669,33 @@ test('票 06 存档分区：相对路径失焦就地红字、零请求、输入�
     input.blur()
     await h.waitFor(() => h.$('[data-rss-setting-error="exportDir"]') !== null,
       { label: '相对路径的就地红字' })
-    assert.match(h.$('[data-rss-setting-error="exportDir"]').textContent,
-      /请输入以 \/ 或 ~ 开头的绝对路径/, '错误文案必须告诉用户合法形态')
+    assert.equal(h.$('[data-rss-setting-error="exportDir"]').textContent,
+      '请输入以 / 或 ~ 开头的绝对路径（不超过 4096 字符）',
+      '错误文案必须同时表达「前缀」与「长度」两个原因')
     assert.equal(h.requests.filter((entry) => entry.endpoint === 'saveSettings').length, 0,
       '客户端预检失败必须零请求')
     assert.equal(input.value, 'notes', '非法输入必须保留，方便用户改')
     assert.equal(h.store.get().settings.effective.exportDir, '~/.rss-reader', '本地校验失败不许改权威值')
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('票 06 存档分区：超长路径命中同一条红字（文案覆盖长度原因）', async () => {
+  const h = await mount()
+  try {
+    await openSettings(h)
+    const input = h.$('[data-rss-setting-input="exportDir"]')
+    input.focus()
+    setControlValue(h.win, input, '/' + 'a'.repeat(4096))
+    input.blur()
+    await h.waitFor(() => h.$('[data-rss-setting-error="exportDir"]') !== null,
+      { label: '超长路径的就地红字' })
+    assert.equal(h.$('[data-rss-setting-error="exportDir"]').textContent,
+      '请输入以 / 或 ~ 开头的绝对路径（不超过 4096 字符）',
+      '4097 字符的合法前缀路径也要被同一条文案说清原因')
+    assert.equal(h.requests.filter((entry) => entry.endpoint === 'saveSettings').length, 0,
+      '客户端预检失败必须零请求')
   } finally {
     h.cleanup()
   }

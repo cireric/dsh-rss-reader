@@ -89,6 +89,36 @@ test('localDayOf：解析不了的瞬间回 undefined，不编造日期', () => 
   assert.equal(localDayOf('不是日期'), undefined)
 })
 
+/**
+ * 固定 TZ=Asia/Shanghai 的子进程：本地 00:30 落在 UTC 前一天只在东侧时区成立。
+ * 宿主若跑在 UTC，同一进程里造的样本会让「本地日」与「UTC 日」相同，变异就幸存了；
+ * 只有固定时区才能稳定复现 spec 用户故事 25 的那个截面。
+ */
+function localDayInShanghai() {
+  const moduleUrl = pathToFileURL(resolve('lib/display-window.js')).href
+  const script = `
+    const { localDayOf } = await import(process.env.MODULE_URL)
+    const local = new Date(2026, 11, 9, 0, 30)
+    console.log(JSON.stringify({
+      instant: local.toISOString(),
+      utcDay: local.toISOString().slice(0, 10),
+      day: localDayOf(local.toISOString()),
+    }))
+  `
+  const output = execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+    env: { ...process.env, TZ: 'Asia/Shanghai', MODULE_URL: moduleUrl },
+    encoding: 'utf8',
+  })
+  return JSON.parse(output)
+}
+
+test('localDayOf：本地 00:30 必须按本地日命名（UTC 仍是前一天）', () => {
+  const result = localDayInShanghai()
+  assert.equal(result.instant, '2026-12-08T16:30:00.000Z', '前置条件：东八区本地 00:30 = UTC 前一天 16:30')
+  assert.equal(result.utcDay, '2026-12-08', '前置条件：UTC 日确实是前一天')
+  assert.equal(result.day, '2026-12-09', '本地 00:30 属于 12 月 9 日，不能按 UTC 日写成 12 月 8 日')
+})
+
 test('startOfLocalDay：给「此刻」回本地今天的 00:00:00.000（今天起点只此一处）', () => {
   const start = startOfLocalDay(new Date(2026, 10, 20, 23, 59, 59, 999))
   assert.deepEqual(localOf(start.toISOString()), [2026, 11, 20, 0, 0, 0, 0])
