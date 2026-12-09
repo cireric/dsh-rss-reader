@@ -38,6 +38,8 @@ export const STRING_TUNABLE_KEYS = [
   'translateProvider',
   'translateModel',
   'translateEffort',
+  // 导出目录（票 06）：字符串键，只做形态校验；`~` 原样存，展开只在宿主。
+  'exportDir',
 ] as const
 
 /**
@@ -67,6 +69,7 @@ export interface TunableValueByKey {
   translateProvider: string
   translateModel: string
   translateEffort: string
+  exportDir: string
   translateNoticeAck: boolean
 }
 
@@ -95,6 +98,7 @@ export const TUNABLE_PARSERS: {
   translateProvider: parseTranslateText,
   translateModel: parseTranslateText,
   translateEffort: parseTranslateText,
+  exportDir: parseExportDir,
   translateNoticeAck: parseBooleanValue,
 }
 
@@ -157,7 +161,7 @@ export function changedNumberTunableKeys(
  * 界面靠它把非法输入挡在请求之前。重载让调用方按 key 拿到正确类型（数字 / 字符串 / 布尔），
  * 运行时只按 `TUNABLE_PARSERS` 分派 —— 类型判断仍只有这一处。
  */
-export function parseTunableValue(key: 'rsshubBase' | 'translateProvider' | 'translateModel' | 'translateEffort', value: unknown): string | undefined
+export function parseTunableValue(key: 'rsshubBase' | 'translateProvider' | 'translateModel' | 'translateEffort' | 'exportDir', value: unknown): string | undefined
 export function parseTunableValue(key: 'translateNoticeAck', value: unknown): boolean | undefined
 export function parseTunableValue(key: NumberTunableKey, value: unknown): number | undefined
 export function parseTunableValue(key: TunableKey, value: unknown): string | number | boolean | undefined
@@ -181,6 +185,26 @@ export function parseTranslateText(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined
   const trimmed = value.trim()
   return trimmed.length <= 200 ? trimmed : undefined
+}
+
+/** 导出目录的字符串长度上限（spec：4096）。 */
+export const EXPORT_DIR_MAX_LENGTH = 4096
+
+/**
+ * `exportDir` 的唯一判据（票 06，spec「配置校验分两层」）：trim；空串合法（= 回落默认）；
+ * 长度 ≤ 4096；`~` / `~/` 前缀或 `/` 开头合法，其余（相对路径、`~foo`）拒绝。
+ *
+ * **只判定、不展开、不 import `node:path`**：客户端也要用同一份判据在失焦时挡下非法值
+ * （非法值零请求），而展开只发生在宿主写盘前的那一处。这里也不校验目录是否存在或可写 ——
+ * 可写性只有真写的时候才知道；「展开后是不是绝对路径」由宿主端点再判一次。
+ */
+export function parseExportDir(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (trimmed === '') return ''
+  if (trimmed.length > EXPORT_DIR_MAX_LENGTH) return undefined
+  if (trimmed === '~' || trimmed.startsWith('~/') || trimmed.startsWith('/')) return trimmed
+  return undefined
 }
 
 /** 布尔键的唯一判据：只认真正的 boolean，`"true"` / 1 / null 一律拒绝（不编造真值转换）。 */

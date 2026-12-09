@@ -71,6 +71,8 @@ const TUNABLE_DEFAULTS = {
   translateProvider: '',
   translateModel: '',
   translateEffort: '',
+  // 票 06：宿主快照多一个导出目录键；设置页的「存档」分区读它。
+  exportDir: '~/.rss-reader',
   translateNoticeAck: false,
 }
 
@@ -386,8 +388,8 @@ test('R11 01 设置页骨架：工具栏进入、标题与返回按钮、分区�
   assert.equal(h.$('[data-rss-settings-back]')?.textContent, '← 返回列表（Esc）', '返回按钮文案是验收项')
   const sections = [...h.win.document.querySelectorAll('[data-rss-settings-section]')]
     .map((node) => node.getAttribute('data-rss-settings-section'))
-  assert.deepEqual(sections, ['fetch', 'display', 'translate', 'rsshub', 'feedOrder', 'agent', 'about'],
-    '六分区必须按 D13 + R8a 的顺序（RSSHub 在「显示」之后、「Agent 说明」之前）')
+  assert.deepEqual(sections, ['fetch', 'display', 'archive', 'translate', 'rsshub', 'feedOrder', 'agent', 'about'],
+    '分区必须按 D13 + R8a + R7 02 + 票 06 的顺序（「存档」在「显示」之后、「翻译」之前）')
   const row = h.$('[data-rss-setting="refreshFeedsPerRound"]')
   assert.ok(row !== null, '第一个分区里必须有「每次刷新抓取源数」这一行')
   assert.equal(row.querySelector('.dsh-rss-settings-label')?.textContent, '每次刷新抓取源数')
@@ -1620,6 +1622,96 @@ test('R15 07：没有隐藏站点时不渲染「已隐藏」块（N=0 不占版�
   try {
     await openSettings(h)
     assert.equal(h.$('[data-rss-rsshub-hidden]'), null)
+  } finally {
+    h.cleanup()
+  }
+})
+
+// ── 票 06：导出目录（设置页「存档」分区，User Stories 13–17）──────────────────────────
+//
+// 交互与数值行同一套：失焦 / 回车提交、非法值就地红字且零请求、成功才清脏。
+// 这个分区只有一个键，所以没有整组「恢复默认」；清空输入就是回落默认。
+
+test('票 06 存档分区：显示当前导出目录、说明 ~ 会展开且不在备份范围、不提供整组恢复默认', async () => {
+  const h = await mount({
+    settings: {
+      effective: { ...TUNABLE_DEFAULTS, exportDir: '~/notes' },
+      defaults: { ...TUNABLE_DEFAULTS },
+    },
+  })
+  try {
+    await openSettings(h)
+    const section = h.$('[data-rss-settings-section="archive"]')
+    assert.ok(section !== null, '「存档」分区必须存在')
+    assert.equal(section.querySelector('.dsh-rss-settings-section-title')?.textContent, '存档',
+      '分区标题是「存档」（领域动作仍叫导出）')
+    const input = section.querySelector('[data-rss-setting-input="exportDir"]')
+    assert.ok(input !== null, '分区里必须有一行导出目录输入')
+    assert.equal(input.value, '~/notes', '输入框初值必须显示宿主下发的当前值')
+    const text = section.textContent ?? ''
+    assert.match(text, /~.*会展开/, '说明必须提到 ~ 会展开')
+    assert.match(text, /不在 DSH 备份范围/, '说明必须提到该目录不在备份范围')
+    assert.equal(section.querySelector('[data-rss-reset-defaults]'), null,
+      '单键分区不提供整组「恢复默认」（清空输入即回落默认）')
+    assert.equal(section.querySelector('[data-rss-setting="exportDir"]')?.className, 'dsh-rss-settings-row')
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('票 06 存档分区：相对路径失焦就地红字、零请求、输入保留', async () => {
+  const h = await mount()
+  try {
+    await openSettings(h)
+    const input = h.$('[data-rss-setting-input="exportDir"]')
+    input.focus()
+    setControlValue(h.win, input, 'notes')
+    input.blur()
+    await h.waitFor(() => h.$('[data-rss-setting-error="exportDir"]') !== null,
+      { label: '相对路径的就地红字' })
+    assert.match(h.$('[data-rss-setting-error="exportDir"]').textContent,
+      /请输入以 \/ 或 ~ 开头的绝对路径/, '错误文案必须告诉用户合法形态')
+    assert.equal(h.requests.filter((entry) => entry.endpoint === 'saveSettings').length, 0,
+      '客户端预检失败必须零请求')
+    assert.equal(input.value, 'notes', '非法输入必须保留，方便用户改')
+    assert.equal(h.store.get().settings.effective.exportDir, '~/.rss-reader', '本地校验失败不许改权威值')
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('票 06 存档分区：输入 ~/notes 失焦提交一次，成功后显示「已保存 ✓」', async () => {
+  const h = await mount()
+  try {
+    await openSettings(h)
+    const input = h.$('[data-rss-setting-input="exportDir"]')
+    input.focus()
+    setControlValue(h.win, input, '~/notes')
+    input.blur()
+    await waitForSaved(h, 'exportDir')
+    const saves = h.requests.filter((entry) => entry.endpoint === 'saveSettings')
+    assert.equal(saves.length, 1, '一次提交只发一次保存')
+    assert.deepEqual(saves[0].payload, { patch: { exportDir: '~/notes' } },
+      'patch 只带 exportDir，且原样带 ~（展开是宿主的事）')
+    assert.equal(h.store.get().settings.effective.exportDir, '~/notes', '成功后用回包覆盖权威值')
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('票 06 存档分区：清空输入失焦提交空串（回落默认）', async () => {
+  const h = await mount()
+  try {
+    await openSettings(h)
+    const input = h.$('[data-rss-setting-input="exportDir"]')
+    input.focus()
+    setControlValue(h.win, input, '')
+    input.blur()
+    await waitForSaved(h, 'exportDir')
+    const saves = h.requests.filter((entry) => entry.endpoint === 'saveSettings')
+    assert.deepEqual(saves.map((entry) => entry.payload), [{ patch: { exportDir: '' } }],
+      '清空 = 提交空串（没有删除入口，宿主读到空串回落默认）')
+    assert.equal(h.store.get().settings.effective.exportDir, '', '权威值变成空串')
   } finally {
     h.cleanup()
   }

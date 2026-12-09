@@ -2,8 +2,8 @@
  * 设置页（R11 01 骨架 / 02 第一个可写参数 / 03 其余三个参数 / 04 手动清理 / 05 显示开关 /
  * 06 Agent 说明与关于区 / 07 恢复默认）。
  *
- * 七个分区：前五个按 spec D13 的顺序占位，R8a 01 在「显示」之后插入「RSSHub」，
- * R7 02 在「显示」之后插入「翻译」；
+ * 八个分区：前五个按 spec D13 的顺序占位，R8a 01 在「显示」之后插入「RSSHub」，
+ * 票 06 在「显示」之后插入「存档」，R7 02 在「显示」之后插入「翻译」；
  * ①「抓取与清理」的四行都是**可写**的数值输入框
  * （03 票补齐并发 / 自动刷新间隔 / 清理天数）；②「显示」是 05 票的两个视图开关
  * （默认折叠图片 / 显示未读计数），FR-03 01 追加「通知停留时长」这一行视图偏好数值；
@@ -32,7 +32,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { AGENT_APPROVAL_NOTE, AGENT_HELP } from '../agent-help.js'
 import type { CleanupResult, ReadOnlySettingView, RsshubSettingsSnapshot, RsshubTestResult, SettingsSnapshot, TranslateInfo } from '../shared.js'
-import { changedNumberTunableKeys, parseTunableValue, TUNABLE_RANGES, type NumberTunableKey, type TunableKey } from '../settings-schema.js'
+import { changedNumberTunableKeys, parseExportDir, parseTunableValue, TUNABLE_RANGES, type NumberTunableKey, type TunableKey } from '../settings-schema.js'
 import { NOTICE_DURATION_MAX_MS, NOTICE_DURATION_MIN_MS, type ReadingPreferences } from '../preferences.js'
 import type { ResetSettingsResult, SaveRsshubSettingsResult, SaveSettingResult, TranslateRouteSettingsPatch } from './settings-actions.js'
 import {
@@ -126,6 +126,8 @@ export interface SettingsViewProps {
 const SECTIONS = [
   { key: 'fetch', title: '抓取与清理' },
   { key: 'display', title: '显示' },
+  // 票 06：「存档」是导出目录的分区标题（领域动作仍叫导出），放在显示之后、翻译之前。
+  { key: 'archive', title: '存档' },
   // R7 02：翻译分区常驻（spec §4.2），放在显示与 RSSHub 之间。
   { key: 'translate', title: '翻译' },
   // R8a 01：RSSHub 实例地址在「显示」之后、「Agent 说明」之前（票面顺序）。
@@ -352,6 +354,81 @@ function NumberSettingRow(props: NumberSettingRowProps): ReactNode {
       <p className="dsh-rss-settings-help" id={helpId}>{help}</p>
       {form.error !== undefined && (
         <p className="dsh-rss-settings-error" data-rss-setting-error={settingKey} role="alert">{form.error}</p>
+      )}
+    </div>
+  )
+}
+
+/** 导出目录的客户端预检文案（与 `parseExportDir` 的判据一一对应：`~` / `~/` 或 `/` 开头）。 */
+const EXPORT_DIR_ERROR = '请输入以 / 或 ~ 开头的绝对路径'
+
+interface ExportDirRowProps {
+  /** 当前生效值；undefined = 快照还没到（此时禁用输入）。 */
+  readonly value: string | undefined
+  readonly onSave: SettingsViewProps['onSave']
+}
+
+/**
+ * 导出目录行（票 06）：文本输入 + 一句说明。
+ *
+ * 与 `NumberSettingRow` 的交互同形（失焦 / 回车提交、非法值就地红字零请求、成功闪「已保存 ✓」），
+ * 但不复用它：那一行绑的是 `NumberTunableKey` 且有单位 / 分钟换算，四行共用；把字符串键塞进去
+ * 要么放宽类型、要么给模式表加一个与数值无关的分支。单写一行的代价更小，也让「清空 = 提交
+ * 空串（回落默认）」这条语义只出现在这里。
+ */
+function ExportDirRow(props: ExportDirRowProps): ReactNode {
+  const { value, onSave } = props
+  const inputId = useId()
+  const helpId = useId()
+  // 快照没到 / 读失败时 value 是 undefined：展示空串并由 disabled 挡住提交。
+  const form = useSettingsDraft(value ?? '')
+
+  const commit = async (): Promise<void> => {
+    if (value === undefined) return
+    if (!form.isDirty()) return
+    // 与宿主同一份字符串层面判据（trim / 空串 / 长度 / 前缀）；不展开、不查目录是否存在。
+    const next = parseExportDir(form.draft)
+    if (next === undefined) {
+      form.reject(EXPORT_DIR_ERROR)
+      return
+    }
+    // 清空（''）是合法值，但只有真的变了才写：已有空覆盖时再清一次不该产生请求。
+    if (next === value) {
+      form.revert()
+      return
+    }
+    form.beginSave()
+    const result = await onSave('exportDir', next)
+    if (result.ok) {
+      form.succeed()
+      return
+    }
+    form.fail('保存失败：' + result.message
+      + (result.current === undefined ? '' : ' 当前生效值仍是 ' + result.current))
+  }
+
+  return (
+    <div className="dsh-rss-settings-row" data-rss-setting="exportDir">
+      <label className="dsh-rss-settings-label" htmlFor={inputId}>导出目录</label>
+      <input id={inputId} className="dsh-rss-settings-input dsh-rss-settings-input--url"
+        data-rss-setting-input="exportDir" type="text" autoComplete="off" spellCheck={false}
+        title="保存为 Markdown 文件的位置"
+        aria-describedby={helpId} aria-invalid={form.error !== undefined}
+        value={form.draft} disabled={value === undefined}
+        onChange={(event) => { form.edit(event.target.value) }}
+        onBlur={() => { void commit() }}
+        onKeyDown={(event) => {
+          if (event.key !== 'Enter') return
+          event.preventDefault()
+          // 只交出焦点，提交仍走 onBlur 那一条路（两条路径不各写一份）。
+          event.currentTarget.blur()
+        }} />
+      {form.saved && (
+        <span className="dsh-rss-settings-saved" data-rss-setting-saved="exportDir" role="status">已保存 ✓</span>
+      )}
+      <p className="dsh-rss-settings-help" id={helpId}>~ 会展开；该目录不在 DSH 备份范围内</p>
+      {form.error !== undefined && (
+        <p className="dsh-rss-settings-error" data-rss-setting-error="exportDir" role="alert">{form.error}</p>
       )}
     </div>
   )
@@ -781,6 +858,10 @@ export function SettingsView(props: SettingsViewProps): ReactNode {
                 字号 / 栏宽 / 主题在正文页的 Aa 面板调整
               </p>
             </>
+          )}
+          {section.key === 'archive' && (
+            // 票 06：单键分区 —— 只有一行导出目录；清空输入即回落默认，不设整组「恢复默认」。
+            <ExportDirRow value={settings?.effective.exportDir} onSave={onSave} />
           )}
           {section.key === 'translate' && (
             <TranslateSettingSection
