@@ -28,8 +28,8 @@
 
 | 视角 | 事实（本轮证据） |
 |---|---|
-| as-written | 120 个 `src/**/*.ts(x)`、33,485 行；非 client 81 个模块 + `src/client/**` 39 个（`find` + `wc` 实测） |
-| as-built | `tsc`（host，无 DOM）与 `tsdown`（client，单文件 CJS）产出 `lib/`；`lib/client.js` 650,142 B、gzip -9 后 189,768 B；`lib/` 被 `.gitignore` 忽略，**仓库里没有 as-built**（实测） |
+| as-written | 120 个 `src/**/*.ts(x)`、33,510 行；非 client 81 个模块 + `src/client/**` 39 个（`find` + `wc` 实测） |
+| as-built | `tsc`（host，无 DOM）与 `tsdown`（client，单文件 CJS）产出 `lib/`；`lib/client.js` 650,176 B、gzip -9 后 189,777 B；`lib/` 被 `.gitignore` 忽略，**仓库里没有 as-built**（实测） |
 | as-run | 注入器显示 `[active] … [injected]`；真实库 `user_version=5`、7 源 / 681 条目；未认证 `POST` 回 **401**（实测） |
 
 - 三种执行体：宿主主线程（同步 `node:sqlite`）、搜索 worker（只读连接 + `SharedArrayBuffer` 取消标志，`src/search-worker.ts`）、浏览器渲染线程。
@@ -288,12 +288,12 @@
 
 | 命令 | 结果 |
 |---|---|
-| `npm test` | 1699 pass / 0 fail / 0 skipped，13.3 s（exit 0） |
+| `npm test` | 1709 pass / 0 fail / 0 skipped，13.9 s（exit 0） |
 | `sqlite3 "file:$DSH_HOME/storages/rss-reader/rss.db?mode=ro" "PRAGMA user_version; …"` | 5；表行数 681 / 103 / 7 / 4 / 1 / 74 |
 | `EXPLAIN QUERY PLAN` ×7（首页/续页/窗口/每源未读×2/三联/清理） | 见 §5.3，计划与索引假设一致（带窗未读例外） |
-| `wc -c lib/client.js` + `gzip -9 -c … \| wc -c` | 650,142 B / 189,768 B |
+| `wc -c lib/client.js` + `gzip -9 -c … \| wc -c` | 650,176 B / 189,777 B |
 | `node <import 图脚本>`（120 文件） | 528 条边；值导入环 0；type-only SCC 2；client 图 20 个根模块违规 0 |
-| `grep -c "^  { id: '" scripts/mutation/table.mjs` | 480 条变异 |
+| `grep -c "^  { id: '" scripts/mutation/table.mjs` | 482 条变异 |
 | `curl -s -o /dev/null -w "%{http_code}" -X POST …/rss-reader-api` | 401 |
 | `node scripts/check-architecture-doc.mjs` | 内部链接 6/6；`file:symbol` 锚点 42/42；`ENDPOINT_NAMES` 43 = `defineEndpoint` 43；模块归属 120/120；测试引用 26/26；变异条目 23/23 |
 | `wc -l docs/architecture.md` | 315 行（上限 405，目标 300–360） |

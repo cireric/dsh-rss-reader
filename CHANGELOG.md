@@ -39,7 +39,7 @@
 ### 验证
 
 - `npm test` 1633/1633；全量变异 476/476 · 0 幸存；`build` / `build:client` / `typecheck` 通过；真机三步 2026-12-03（reload 前后 `[active]` / 日志 0 条「装载失败」/ 路由 401）。
-- 导出（2026-12-09）：见交付说明（最终数字由收尾轮补入）。
+- 导出（2026-12-09）：`npm test` 1709/1709；全量变异 **482/482 · 0 幸存**；`build` / `build:client` / `typecheck` / `check-architecture-doc` 通过。真机三步与手动验收五步待执行（本环境无 `dev_reload_package`，见交付说明）。
 
 ## 0.4.0 — 2026-12-01
 
