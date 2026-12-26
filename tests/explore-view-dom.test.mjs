@@ -9,7 +9,8 @@
  */
 import { test, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, existsSync, readdirSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
+import { checkoutRoot, closeDomAfterUnmount, shellReactPackages } from './helpers/dsh-react.mjs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -19,34 +20,14 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const BUNDLE = join(ROOT, 'lib', 'client.js')
 const require_ = createRequire(join(ROOT, 'package.json'))
 
-/** 依次探测 dsh checkout（与 scripts/build.sh / settings-page-dom.test.mjs 同一串候选）。 */
-function checkoutRoot() {
-  const home = process.env['HOME'] ?? ''
-  const candidates = [
-    process.env['DSH_CHECKOUT'],
-    join(home, 'dsh-harness'),
-    join(home, 'dsh'),
-    join(home, '.dsh', 'dsh-harness'),
-    join(home, 'deepseek-harness'),
-  ]
-  return candidates.find((candidate) => candidate !== undefined && existsSync(join(candidate, 'node_modules', '.pnpm')))
-}
-
-function pnpmPackage(checkout, prefix) {
-  const store = join(checkout, 'node_modules', '.pnpm')
-  const dir = readdirSync(store).find((entry) => entry.startsWith(prefix + '@'))
-  return dir === undefined ? undefined : join(store, dir, 'node_modules', prefix)
-}
-
 function loadStack() {
   const checkout = checkoutRoot()
   if (checkout === undefined) return undefined
   try {
     const jsdomPath = require_.resolve('jsdom', { paths: [checkout] })
-    const reactPath = pnpmPackage(checkout, 'react')
-    const reactDomPath = pnpmPackage(checkout, 'react-dom')
-    if (reactPath === undefined || reactDomPath === undefined) return undefined
-    return { JSDOM: require_(jsdomPath).JSDOM, reactPath, reactDomPath }
+    const reactPackages = shellReactPackages(checkout)
+    if (reactPackages === undefined) return undefined
+    return { JSDOM: require_(jsdomPath).JSDOM, ...reactPackages }
   } catch (error) {
     console.warn('[explore-view-dom] 真实 React/jsdom 装配失败，跳过本组测试：', error instanceof Error ? error.message : error)
     return undefined
@@ -242,12 +223,12 @@ async function mount({ rsshubBase = 'https://rsshub.example', catalog, build, ad
     win.document.dispatchEvent(event)
     return event.defaultPrevented
   }
+  let closing
   const cleanup = () => {
+    if (closing !== undefined) return closing
     try { reactRoot.unmount() } catch (error) { console.warn('[explore-view-dom] unmount 失败：', error) }
-    dom.window.close()
-    for (const key of Object.keys(globalSnapshot)) {
-      try { globalThis[key] = globalSnapshot[key] } catch (error) { console.warn('[explore-view-dom] 全局还原失败：', key, error) }
-    }
+    closing = closeDomAfterUnmount(dom, globalSnapshot)
+    return closing
   }
   liveCleanups.push(cleanup)
   const $ = (selector) => win.document.querySelector(selector)
@@ -291,9 +272,9 @@ async function openExploreFromFeeds(h) {
     '探索的返回按钮指向进入它的订阅管理页')
 }
 
-afterEach(() => {
+afterEach(async () => {
   while (liveCleanups.length > 0) {
-    try { liveCleanups.pop()() } catch (error) { console.warn('[explore-view-dom] 收尾失败：', error) }
+    try { await liveCleanups.pop()() } catch (error) { console.warn('[explore-view-dom] 收尾失败：', error) }
   }
 })
 
@@ -564,7 +545,7 @@ test('R8b 04 空态三种文案分开：目录为空 / 筛选无命中 / 实例�
     const text = empty.$('[data-rss-explore-empty]')?.textContent ?? ''
     assert.match(text, /目录为空/, '目录为空必须有自己的文案')
   } finally {
-    empty.cleanup()
+    await empty.cleanup()
   }
 
   const filtered = await mount({
@@ -578,7 +559,7 @@ test('R8b 04 空态三种文案分开：目录为空 / 筛选无命中 / 实例�
     filtered.$('[data-rss-explore-search-form]').dispatchEvent(new filtered.win.Event('submit', { bubbles: true, cancelable: true }))
     await filtered.waitFor(() => (filtered.$('[data-rss-explore-empty]')?.textContent ?? '').includes('没有匹配'), { label: '筛选无命中文案' })
   } finally {
-    filtered.cleanup()
+    await filtered.cleanup()
   }
 
   let failing = true

@@ -12,7 +12,8 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, existsSync, readdirSync } from 'node:fs'
+import { readFileSync, existsSync } from 'node:fs'
+import { checkoutRoot } from './helpers/dsh-react.mjs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -20,16 +21,6 @@ import vm from 'node:vm'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const require_ = createRequire(join(ROOT, 'package.json'))
-
-function checkoutRoot() {
-  const home = process.env['HOME'] ?? ''
-  const candidates = [
-    process.env['DSH_CHECKOUT'],
-    join(home, 'dsh-harness'), join(home, 'dsh'),
-    join(home, '.dsh', 'dsh-harness'), join(home, 'deepseek-harness'),
-  ]
-  return candidates.find((candidate) => candidate !== undefined && existsSync(join(candidate, 'node_modules', '.pnpm')))
-}
 
 function loadJsdom() {
   const checkout = checkoutRoot()

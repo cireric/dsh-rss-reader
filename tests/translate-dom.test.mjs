@@ -87,10 +87,10 @@ test('R7 01 首批上限：最多 12 块、合计不超过 2000 字符（先到�
       assert.equal(items.length, 1, '超过 2000 字符上限的块不能被硬塞进同一批')
       assert.equal(items[0].text.length, 1500)
     } finally {
-      h2.cleanup()
+      await h2.cleanup()
     }
   } finally {
-    h.cleanup()
+    await h.cleanup()
   }
 })
 

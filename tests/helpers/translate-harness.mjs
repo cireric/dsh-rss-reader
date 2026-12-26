@@ -8,43 +8,25 @@
  * 通道用 `createReaderStore({ rpc })` 注入，而不是塞 `window.fetch`：store 的唯一接缝就是
  * rpc（见 src/client/store.ts 的 ReaderStoreDeps），这样测试只关心端点名与 payload。
  */
-import { readFileSync, existsSync, readdirSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
+import { checkoutRoot, closeDomAfterUnmount, shellReactPackages } from './dsh-react.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const BUNDLE = join(ROOT, 'lib', 'client.js')
 const require_ = createRequire(join(ROOT, 'package.json'))
-
-function checkoutRoot() {
-  const home = process.env['HOME'] ?? ''
-  const candidates = [
-    process.env['DSH_CHECKOUT'],
-    join(home, 'dsh-harness'),
-    join(home, 'dsh'),
-    join(home, '.dsh', 'dsh-harness'),
-    join(home, 'deepseek-harness'),
-  ]
-  return candidates.find((candidate) => candidate !== undefined && existsSync(join(candidate, 'node_modules', '.pnpm')))
-}
-
-function pnpmPackage(checkout, prefix) {
-  const store = join(checkout, 'node_modules', '.pnpm')
-  const dir = readdirSync(store).find((entry) => entry.startsWith(prefix + '@'))
-  return dir === undefined ? undefined : join(store, dir, 'node_modules', prefix)
-}
 
 function loadStack() {
   const checkout = checkoutRoot()
   if (checkout === undefined) return undefined
   try {
     const jsdomPath = require_.resolve('jsdom', { paths: [checkout] })
-    const reactPath = pnpmPackage(checkout, 'react')
-    const reactDomPath = pnpmPackage(checkout, 'react-dom')
-    if (reactPath === undefined || reactDomPath === undefined) return undefined
-    return { JSDOM: require_(jsdomPath).JSDOM, reactPath, reactDomPath }
+    const reactPackages = shellReactPackages(checkout)
+    if (reactPackages === undefined) return undefined
+    return { JSDOM: require_(jsdomPath).JSDOM, ...reactPackages }
   } catch (error) {
     console.warn('[translate-harness] 真实 React/jsdom 装配失败：', error instanceof Error ? error.message : error)
     return undefined
@@ -56,9 +38,9 @@ export const skip = STACK === undefined ? { skip: '环境缺真实 React/jsdom�
 
 const liveCleanups = []
 
-export function cleanupAll() {
+export async function cleanupAll() {
   while (liveCleanups.length > 0) {
-    try { liveCleanups.pop()() } catch (error) { console.warn('[translate-harness] 收尾失败：', error) }
+    try { await liveCleanups.pop()() } catch (error) { console.warn('[translate-harness] 收尾失败：', error) }
   }
 }
 
@@ -310,15 +292,12 @@ export async function mount({
     await waitFor(() => container.childNodes.length > 0, { label: 'Reader 重新上屏' })
     await settle()
   }
-  let cleaned = false
+  let closing
   const cleanup = () => {
-    if (cleaned) return
-    cleaned = true
+    if (closing !== undefined) return closing
     try { root.unmount() } catch (error) { console.warn('[translate-harness] unmount 失败：', error) }
-    dom.window.close()
-    for (const key of Object.keys(globalSnapshot)) {
-      try { globalThis[key] = globalSnapshot[key] } catch (error) { console.warn('[translate-harness] 全局还原失败：', key, error) }
-    }
+    closing = closeDomAfterUnmount(dom, globalSnapshot)
+    return closing
   }
   liveCleanups.push(cleanup)
   const $ = (selector) => win.document.querySelector(selector)

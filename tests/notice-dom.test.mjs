@@ -13,7 +13,8 @@
  */
 import { test, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, existsSync, readdirSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
+import { checkoutRoot, closeDomAfterUnmount, shellReactPackages } from './helpers/dsh-react.mjs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -23,33 +24,14 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const BUNDLE = join(ROOT, 'lib', 'client.js')
 const require_ = createRequire(join(ROOT, 'package.json'))
 
-function checkoutRoot() {
-  const home = process.env['HOME'] ?? ''
-  const candidates = [
-    process.env['DSH_CHECKOUT'],
-    join(home, 'dsh-harness'),
-    join(home, 'dsh'),
-    join(home, '.dsh', 'dsh-harness'),
-    join(home, 'deepseek-harness'),
-  ]
-  return candidates.find((candidate) => candidate !== undefined && existsSync(join(candidate, 'node_modules', '.pnpm')))
-}
-
-function pnpmPackage(checkout, prefix) {
-  const store = join(checkout, 'node_modules', '.pnpm')
-  const dir = readdirSync(store).find((entry) => entry.startsWith(prefix + '@'))
-  return dir === undefined ? undefined : join(store, dir, 'node_modules', prefix)
-}
-
 function loadStack() {
   const checkout = checkoutRoot()
   if (checkout === undefined) return undefined
   try {
     const jsdomPath = require_.resolve('jsdom', { paths: [checkout] })
-    const reactPath = pnpmPackage(checkout, 'react')
-    const reactDomPath = pnpmPackage(checkout, 'react-dom')
-    if (reactPath === undefined || reactDomPath === undefined) return undefined
-    return { JSDOM: require_(jsdomPath).JSDOM, reactPath, reactDomPath }
+    const reactPackages = shellReactPackages(checkout)
+    if (reactPackages === undefined) return undefined
+    return { JSDOM: require_(jsdomPath).JSDOM, ...reactPackages }
   } catch (error) {
     console.warn('[notice-dom] 真实 React/jsdom 装配失败，跳过本组测试：', error instanceof Error ? error.message : error)
     return undefined
@@ -268,12 +250,12 @@ async function mount({ items = [], prefs = { value: undefined, writes: [] }, set
     win.document.dispatchEvent(event)
     return event.defaultPrevented
   }
+  let closing
   const cleanup = () => {
+    if (closing !== undefined) return closing
     try { reactRoot.unmount() } catch (error) { console.warn('[notice-dom] 卸载失败：', error) }
-    dom.window.close()
-    for (const key of Object.keys(globalSnapshot)) {
-      try { globalThis[key] = globalSnapshot[key] } catch (error) { console.warn('[notice-dom] 全局还原失败：', key, error) }
-    }
+    closing = closeDomAfterUnmount(dom, globalSnapshot)
+    return closing
   }
   liveCleanups.push(cleanup)
   const $ = (selector) => win.document.querySelector(selector)
@@ -312,9 +294,9 @@ async function notifyMany(h, entries) {
   await h.settle()
 }
 
-afterEach(() => {
+afterEach(async () => {
   while (liveCleanups.length > 0) {
-    try { liveCleanups.pop()() } catch (error) { console.warn('[notice-dom] 收尾失败：', error) }
+    try { await liveCleanups.pop()() } catch (error) { console.warn('[notice-dom] 收尾失败：', error) }
   }
 })
 

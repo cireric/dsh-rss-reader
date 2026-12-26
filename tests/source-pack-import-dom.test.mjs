@@ -10,7 +10,8 @@
  */
 import { test, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, existsSync, readdirSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
+import { checkoutRoot, closeDomAfterUnmount, shellReactPackages } from './helpers/dsh-react.mjs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -20,34 +21,14 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const BUNDLE = join(ROOT, 'lib', 'client.js')
 const require_ = createRequire(join(ROOT, 'package.json'))
 
-/** 依次探测 dsh checkout（与 scripts/build.sh / explore-view-dom.test.mjs 同一串候选）。 */
-function checkoutRoot() {
-  const home = process.env['HOME'] ?? ''
-  const candidates = [
-    process.env['DSH_CHECKOUT'],
-    join(home, 'dsh-harness'),
-    join(home, 'dsh'),
-    join(home, '.dsh', 'dsh-harness'),
-    join(home, 'deepseek-harness'),
-  ]
-  return candidates.find((candidate) => candidate !== undefined && existsSync(join(candidate, 'node_modules', '.pnpm')))
-}
-
-function pnpmPackage(checkout, prefix) {
-  const store = join(checkout, 'node_modules', '.pnpm')
-  const dir = readdirSync(store).find((entry) => entry.startsWith(prefix + '@'))
-  return dir === undefined ? undefined : join(store, dir, 'node_modules', prefix)
-}
-
 function loadStack() {
   const checkout = checkoutRoot()
   if (checkout === undefined) return undefined
   try {
     const jsdomPath = require_.resolve('jsdom', { paths: [checkout] })
-    const reactPath = pnpmPackage(checkout, 'react')
-    const reactDomPath = pnpmPackage(checkout, 'react-dom')
-    if (reactPath === undefined || reactDomPath === undefined) return undefined
-    return { JSDOM: require_(jsdomPath).JSDOM, reactPath, reactDomPath }
+    const reactPackages = shellReactPackages(checkout)
+    if (reactPackages === undefined) return undefined
+    return { JSDOM: require_(jsdomPath).JSDOM, ...reactPackages }
   } catch (error) {
     console.warn('[source-pack-import-dom] 真实 React/jsdom 装配失败，跳过本组测试：', error instanceof Error ? error.message : error)
     return undefined
@@ -58,8 +39,8 @@ const STACK = loadStack()
 const skip = STACK === undefined ? { skip: '环境缺真实 React/jsdom（见本文件顶部说明）' } : {}
 const liveCleanups = []
 
-afterEach(() => {
-  for (const cleanup of liveCleanups.splice(0)) cleanup()
+afterEach(async () => {
+  while (liveCleanups.length > 0) await liveCleanups.pop()()
 })
 
 async function waitFor(check, label) {
@@ -148,17 +129,16 @@ async function mountView(state, overrides = {}) {
   root.render(React.createElement(exportsObj.SourcePackView, props))
   await waitFor(() => win.document.querySelector('[data-rss-pack-page]') !== null, '精选源视图上屏')
 
-  let cleaned = false
+  let closing
   const cleanup = () => {
-    if (cleaned) return
-    cleaned = true
+    if (closing !== undefined) return closing
     try {
       root.unmount()
     } catch (error) {
       console.warn('[source-pack-import-dom] unmount 失败：', error)
     }
-    dom.window.close()
-    for (const key of Object.keys(globalSnapshot)) globalThis[key] = globalSnapshot[key]
+    closing = closeDomAfterUnmount(dom, globalSnapshot)
+    return closing
   }
   liveCleanups.push(cleanup)
 
@@ -193,7 +173,7 @@ test('每条一个 checkbox；空勾选时「导入所选（0/N）」禁用，�
     empty.$$('[data-rss-pack-select]')[0].click()
     assert.deepEqual(empty.calls, [['toggle', 'https://a.example/feed']], '点 checkbox 只上报 URL，由动作层维护勾选')
   } finally {
-    empty.cleanup()
+    await empty.cleanup()
   }
 
   const selected = await mountView(packState({ entries, selected: [entries[1].url] }))

@@ -11,7 +11,7 @@
  * 175/175 全绿而真机空格无响应）已整体删除。判据分层现况：
  *   - 注册/契约/store 行为/端点桩 → 本文件（vm 加载产物 + driveStore 直驱真 store）
  *   - 键盘路由与守卫           → tests/keyboard-routing.test.mjs（routeKey 纯函数层）
- *   - 渲染、监听器生命周期、真实按键 → tests/scroll-dom.test.mjs（真 React 18 + jsdom）
+ *   - 渲染、监听器生命周期、真实按键 → tests/scroll-dom.test.mjs（真 React + jsdom）
  */
 import { test } from 'node:test'
 import { captureLongTimers } from './helpers/timer-capture.mjs'

@@ -12,46 +12,26 @@
  */
 import { test, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, existsSync, readdirSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
+import { checkoutRoot, closeDomAfterUnmount, shellReactPackages } from './helpers/dsh-react.mjs'
 import { captureLongTimers } from './helpers/timer-capture.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const BUNDLE = join(ROOT, 'lib', 'client.js')
 const require_ = createRequire(join(ROOT, 'package.json'))
 
-/** 依次探测 dsh checkout（与 scripts/build.sh 同一串候选路径）。 */
-function checkoutRoot() {
-  const home = process.env['HOME'] ?? ''
-  const candidates = [
-    process.env['DSH_CHECKOUT'],
-    join(home, 'dsh-harness'),
-    join(home, 'dsh'),
-    join(home, '.dsh', 'dsh-harness'),
-    join(home, 'deepseek-harness'),
-  ]
-  return candidates.find((candidate) => candidate !== undefined && existsSync(join(candidate, 'node_modules', '.pnpm')))
-}
-
-/** 在 .pnpm 里按前缀找一个包（名字带 peer 后缀，只能用前缀匹配）。 */
-function pnpmPackage(checkout, prefix) {
-  const store = join(checkout, 'node_modules', '.pnpm')
-  const dir = readdirSync(store).find((entry) => entry.startsWith(prefix + '@'))
-  return dir === undefined ? undefined : join(store, dir, 'node_modules', prefix)
-}
-
 function loadStack() {
   const checkout = checkoutRoot()
   if (checkout === undefined) return undefined
   try {
     const jsdomPath = require_.resolve('jsdom', { paths: [checkout] })
-    const reactPath = pnpmPackage(checkout, 'react')
-    const reactDomPath = pnpmPackage(checkout, 'react-dom')
-    if (reactPath === undefined || reactDomPath === undefined) return undefined
-    return { JSDOM: require_(jsdomPath).JSDOM, reactPath, reactDomPath }
+    const reactPackages = shellReactPackages(checkout)
+    if (reactPackages === undefined) return undefined
+    return { JSDOM: require_(jsdomPath).JSDOM, ...reactPackages }
   } catch (error) {
     console.warn('[settings-page-dom] 真实 React/jsdom 装配失败，跳过本组测试：', error instanceof Error ? error.message : error)
     return undefined
@@ -286,23 +266,20 @@ async function mount({ settings, saveSettings, testRsshub, rsshubPool, saveRsshu
     win.document.dispatchEvent(event)
     return event.defaultPrevented
   }
-  let cleaned = false
   let unmounted = false
   /** 关面板但保留 store / JSDOM（R11 05 的「重开面板」用例要再挂一次）。 */
+  let closing
   const unmount = async () => {
-    if (cleaned || unmounted) return
+    if (closing !== undefined || unmounted) return
     unmounted = true
     reactRoot.unmount()
     await settle()
   }
   const cleanup = () => {
-    if (cleaned) return
-    cleaned = true
+    if (closing !== undefined) return closing
     if (!unmounted) { unmounted = true; reactRoot.unmount() }
-    dom.window.close()
-    for (const key of Object.keys(globalSnapshot)) {
-      try { globalThis[key] = globalSnapshot[key] } catch (error) { console.warn('[settings-page-dom] 全局还原失败：', key, error) }
-    }
+    closing = closeDomAfterUnmount(dom, globalSnapshot)
+    return closing
   }
   liveCleanups.push(cleanup)
   const $ = (selector) => win.document.querySelector(selector)
@@ -368,9 +345,9 @@ async function openSettings(h) {
   await h.settle()
 }
 
-afterEach(() => {
+afterEach(async () => {
   while (liveCleanups.length > 0) {
-    try { liveCleanups.pop()() } catch (error) { console.warn('[settings-page-dom] 收尾失败：', error) }
+    try { await liveCleanups.pop()() } catch (error) { console.warn('[settings-page-dom] 收尾失败：', error) }
   }
 })
 

@@ -1,5 +1,5 @@
 /**
- * 客户端「滚动容器」接线测试 —— 用**真实 React 18 + 真实 DOM** 渲染**真实构建产物**。
+ * 客户端「滚动容器」接线测试 —— 用**真实 React（取 web shell 的版本）+ 真实 DOM** 渲染**真实构建产物**。
  *
  * 为什么必须另起一层（而不是加在 client-bundle.test.mjs 里）：那套夹具用的是自写的假 React，
  * 它的 useEffect 写成 `(fn) => { fn() }` —— **完全忽略依赖数组**，且所有 ref 回调共用同一个桩节点。
@@ -14,11 +14,12 @@
  */
 import { test, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, existsSync, readdirSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
+import { checkoutRoot, closeDomAfterUnmount, shellReactPackages } from './helpers/dsh-react.mjs'
 import { READER_KEY_HELP } from '../lib/keys.js'
 import { captureLongTimers } from './helpers/timer-capture.mjs'
 import { NOTICE_DURATION_DEFAULT_MS } from '../lib/preferences.js'
@@ -30,42 +31,20 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const BUNDLE = join(ROOT, 'lib', 'client.js')
 const require_ = createRequire(join(ROOT, 'package.json'))
 
-/** 依次探测 dsh checkout（与 scripts/build.sh 同一串候选路径）。 */
-function checkoutRoot() {
-  const home = process.env['HOME'] ?? ''
-  const candidates = [
-    process.env['DSH_CHECKOUT'],
-    join(home, 'dsh-harness'),
-    join(home, 'dsh'),
-    join(home, '.dsh', 'dsh-harness'),
-    join(home, 'deepseek-harness'),
-  ]
-  return candidates.find((candidate) => candidate !== undefined && existsSync(join(candidate, 'node_modules', '.pnpm')))
-}
-
-/** 在 .pnpm 里按前缀找一个包（名字带 peer 后缀，只能用前缀匹配）。 */
-function pnpmPackage(checkout, prefix) {
-  const store = join(checkout, 'node_modules', '.pnpm')
-  const dir = readdirSync(store).find((entry) => entry.startsWith(prefix + '@'))
-  return dir === undefined ? undefined : join(store, dir, 'node_modules', prefix)
-}
-
 /** 把真实 React / jsdom 装配起来；缺任何一项就返回 undefined（调用方跳过）。 */
 function loadStack() {
   const checkout = checkoutRoot()
   if (checkout === undefined) return undefined
   try {
     const jsdomPath = require_.resolve('jsdom', { paths: [checkout] })
-    const reactPath = pnpmPackage(checkout, 'react')
-    const reactDomPath = pnpmPackage(checkout, 'react-dom')
-    if (reactPath === undefined || reactDomPath === undefined) return undefined
+    const reactPackages = shellReactPackages(checkout)
+    if (reactPackages === undefined) return undefined
     return {
       JSDOM: require_(jsdomPath).JSDOM,
       // 刻意**不在这里 require React**：React DOM 在模块加载时用 canUseDOM 决定是否走
       // IE9 的 input 事件 polyfill（jsdom 下会炸在 attachEvent 上）。先建好 JSDOM、把
       // window/document 装进全局，再 require，React 才会走正常的 input 事件路径。
-      reactPath,
-      reactDomPath,
+      ...reactPackages,
     }
   } catch (error) {
     // 不静默：解析失败要能看出是环境问题还是路径写法过期（换 dsh 版本时 pnpm 目录名会变）
@@ -449,7 +428,7 @@ async function mountReader({ items = [], feeds, folders, tags = [], article, hol
   globalThis.fetch = trackedFetch
   win.fetch = trackedFetch
 
-  // 让出一次「任务」：React 18 的调度器走 MessageChannel，timers 与它不在同一条队尾。
+  // 让出一次「任务」：React 的调度器与 timers 不在同一条队尾（浏览器走 MessageChannel，Node 下走 setImmediate）。
   // 用同一条通道让路，能保证「先排的 React 工作」在我们这一跳之前跑完 —— 花费是 0，
   // 不是「等 5ms 碰运气」。环境没有 MessageChannel 时退回 0ms 定时器（同一条宏任务）。
   const nextTask = () => new Promise((resolve) => {
@@ -600,14 +579,13 @@ async function mountReader({ items = [], feeds, folders, tags = [], article, hol
   // 显式生命周期状态，替代「try 住再看是不是已卸载」的空 catch：
   // 重复卸载必须是一次可解释的 no-op，而不是靠吞掉异常让收尾看起来正常。
   let mounted = true
-  let domClosed = false
+  let closing
   const cleanup = () => {
+    if (closing !== undefined) return closing
     if (badgeRoot !== null) { badgeRoot.unmount(); badgeRoot = null }
     if (mounted) { mounted = false; rootRef.unmount() }
-    if (!domClosed) { domClosed = true; dom.window.close() }
-    for (const key of Object.keys(globalSnapshot)) {
-      try { globalThis[key] = globalSnapshot[key] } catch { /* 还原失败不掩盖用例结果 */ }
-    }
+    closing = closeDomAfterUnmount(dom, globalSnapshot)
+    return closing
   }
   // 登记到模块级收尾表：afterEach 统一调用（用例无需逐一改）
   liveCleanups.push(cleanup)
@@ -644,9 +622,9 @@ function setControlValue(win, element, value) {
 
 const skip = STACK === undefined ? { skip: '环境缺真实 React/jsdom（见本文件顶部说明）' } : {}
 
-afterEach(() => {
+afterEach(async () => {
   while (liveCleanups.length > 0) {
-    try { liveCleanups.pop()() } catch { /* 收尾失败不掩盖用例结果 */ }
+    try { await liveCleanups.pop()() } catch { /* 收尾失败不掩盖用例结果 */ }
   }
 })
 
@@ -2112,7 +2090,7 @@ test('o 键：同一行连按两次必须收起（依赖数组里的 expanded �
 
 /* ==================== C4-b 迁入（原 tests/client-bundle.test.mjs 假 React 层） ==================== */
 /* 这一组原来长在假 React 层，但它们的判据本体是「监听器 × 真渲染」—— useEffect 忽略
- * 依赖数假的仿真层无法表达，如今由真 React 18 + jsdom 承载（迁入时判据逐字保真）。 */
+ * 依赖数假的仿真层无法表达，如今由真 React + jsdom 承载（迁入时判据逐字保真）。 */
 
 test('C4-b 迁入：A 的撤销窗口 5 秒后自动撤掉（此前 until 只写不读，撤销条常驻）', skip, async () => {
   // 本用例首版等了**真的 5 秒**墙钟 —— 判据更硬，但把 judge 套件基线从 ~7s 抬到 ~11.6s，
@@ -5052,7 +5030,7 @@ test('正文内联：点击链接不冒泡到整行（列表行是 role=button�
   // 正文里的链接不在列表行内，但 spec 决策 15 要求把这条规矩写进验收 ——
   // 免得日后把富文本铺进列表摘要时，点链接顺手把文章标成已读。
   //
-  // 判据挂在 **document** 上而不是正文列上：React 18 把合成事件的监听器挂在根容器（#root），
+  // 判据挂在 **document** 上而不是正文列上：React 把合成事件的监听器挂在根容器（#root），
   // 所以锚点到 #root 之间的原生祖先**必然**先收到事件 —— 在那里挂计数器测的是 React 的委托机制，
   // 不是被测行为（改成那样这条用例永远红，与实现无关）。stopPropagation 在 #root 那一层执行，
   // 于是 document 成为「事件有没有逃出应用」的真实边界。
@@ -5207,7 +5185,7 @@ test('默认偏好（展开）：<img> 直接渲染、src 与原块一致，DOM 
  *
  * 判据读 `getAttribute('referrerpolicy')`，**不读** `img.referrerPolicy`：
  * jsdom 里 `'referrerPolicy' in img === false`（`实测`，spec「补充说明」第 357 行），
- * 读属性恒 `undefined`，会让这条用例对任何实现都恒红；而 React 18 会把 `referrerPolicy`
+ * 读属性恒 `undefined`，会让这条用例对任何实现都恒红；而 React 会把 `referrerPolicy`
  * 这个 prop 写成 DOM 的 `referrerpolicy` **属性**，那才是浏览器真正拿去发请求的东西。
  *
  * 这条**不设任何偏好**：默认态就是展开的。
@@ -7393,8 +7371,8 @@ test('R16 04 正文滚动记忆：关闭面板即丢弃（flushViewMemory），�
     assert.ok(Math.abs(second.scrollTop(again)) <= 2,
       '重开面板后的正文必须从顶部开始，实际 ' + second.scrollTop(again))
   } finally {
-    if (second !== undefined) second.cleanup()
-    first.cleanup()
+    if (second !== undefined) await second.cleanup()
+    await first.cleanup()
   }
 })
 
