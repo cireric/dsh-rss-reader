@@ -3,24 +3,20 @@
  *
  * 为什么这些放在一个 host 模块里（票 02）：
  *  - 文件名与目录展开是两个纯函数，测试直接 import，不需要真机；
- *  - 写盘照 `src/storage/config-file.ts` 的原子协议**内联第三份**，而不是抽公共 helper ——
- *    仓库已经明确选择「各自内联同一协议」（config / settings），此时抽共享层只会扩大改动面；
+ *  - 写盘共用 `src/storage/atomic.ts` 的 `atomicWriteFile`（按 `0o700` 创建缺失的导出父目录）；
  *  - 编排层把「取正文」与「写文件」作为注入依赖：取数走 `article-load.ts` 的同一条判据，
  *    测试用真实内存 store 观察用户状态，不注入假 store。
  *
  * 文件内容 = front matter（本文件 `frontMatterOf` + `frontMatterBlockOf`）+ 正文。
  */
-import { randomUUID } from 'node:crypto'
-import {
-  closeSync, fsyncSync, mkdirSync, openSync, renameSync, rmSync, writeFileSync,
-} from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import type { ArticleLoadResult } from './article-load.js'
 import { DEFAULT_EXPORT_DIR } from './config.js'
 import type { ItemRecord } from './domain.js'
 import type { ReaderStore } from './store.js'
 import { renderArticleMarkdown } from './article-markdown.js'
+import { atomicWriteFile } from './storage/atomic.js'
 
 /** 跨平台文件名非法字符：Windows 的保留集 + POSIX 路径分隔符。 */
 const INVALID_FILE_NAME_CHARS = /[/\\:*?"<>|]/g
@@ -135,33 +131,7 @@ export function frontMatterBlockOf(fields: FrontMatterFields): string {
  * 失败先把临时文件删掉再抛错：错误消息同时带目标路径与 errno 原文，调用方据此提示用户去查磁盘/权限。
  */
 export function writeExportFile(path: string, content: string): void {
-  const dir = dirname(path)
-  const tmp = join(dir, '.' + randomUUID() + '.tmp')
-  try {
-    mkdirSync(dir, { recursive: true, mode: 0o700 })
-    // 'wx' + 0600：临时文件也必须是 0600，否则 rename 之后权限就跟着放宽了。
-    const fd = openSync(tmp, 'wx', 0o600)
-    try {
-      writeFileSync(fd, content, 'utf8')
-      // fsync 才让「rename 之后的内容」在掉电后真的还在；只 rename 只保证「要么旧要么新」。
-      fsyncSync(fd)
-    } finally {
-      closeSync(fd)
-    }
-    renameSync(tmp, path)
-  } catch (error) {
-    try {
-      rmSync(tmp, { force: true })
-    } catch (cleanupError) {
-      throw new Error(
-        `写导出文件 ${path} 失败：${String(error)}；清理临时文件 ${tmp} 也失败：${String(cleanupError)}`,
-        { cause: error },
-      )
-    }
-    throw new Error(`写导出文件 ${path} 失败（临时文件已清理，原文件未动）：${String(error)}`, {
-      cause: error,
-    })
-  }
+  atomicWriteFile(path, content, { label: '写导出文件', createParentDir: true })
 }
 
 /** 一次导出需要的宿主依赖；测试只替换 `load` / `writeFile`，store 用真实内存实现。 */

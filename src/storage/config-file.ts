@@ -13,9 +13,8 @@
  * 表现是「迁移后第一轮全量重抓 + 摘要回填空转」，而不会有任何断言翻红（spec 的定稿加固）。
  * 每个记录都过 `feedRecordSchema`（`strict`）就是为了让这个「逐字段同形」由机器来保证。
  */
-import { closeSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { readFileSync, statSync } from 'node:fs'
+import { atomicWriteFile } from './atomic.js'
 import { feedRecordSchema, type FeedRecord } from '../domain.js'
 import { mergeFolderDirectory } from '../folders.js'
 import { parseRsshubBase } from '../settings-schema.js'
@@ -403,37 +402,12 @@ function validateCuratedSources(
  * 也供测试夹具直接写整份快照。返回实际落盘的那份（写前已过 validateConfig）。
  */
 export function writeConfigFile(path: string, value: ReaderConfigFile): ReaderConfigFile {
-  const tmp = join(dirname(path), `.${randomUUID()}.tmp`)
-  try {
-    // 写前过一遍与读侧**同一套**校验：保证「写得进必读得回」，且 folders 的并集语义在
-    // 每条写入路径上都成立（refresh / 订阅操作 / 偏好保存都不必各自记得带上目录）。
-    const normalized = validateConfig(value, path)
-    const serialized = JSON.stringify(normalized, null, 2) + '\n'
-    // 'wx' + 0600：临时文件也必须是 0600，否则 rename 之后权限就放宽了
-    const fd = openSync(tmp, 'wx', 0o600)
-    try {
-      writeFileSync(fd, serialized, 'utf8')
-      // fsync 才让「rename 之后的内容」在掉电后真的还在；只 rename 只保证「要么旧要么新」
-      fsyncSync(fd)
-    } finally {
-      closeSync(fd)
-    }
-    renameSync(tmp, path)
-    return normalized
-  } catch (error) {
-    // 失败不能留下垃圾临时文件：它会让「目录里只有 config.json」这条不变式变成假的
-    try {
-      rmSync(tmp, { force: true })
-    } catch (cleanupError) {
-      throw new Error(
-        `写订阅文件 ${path} 失败：${String(error)}；清理临时文件 ${tmp} 也失败：${String(cleanupError)}`,
-        { cause: error },
-      )
-    }
-    throw new Error(`写订阅文件 ${path} 失败（临时文件已清理，原文件未动）：${String(error)}`, {
-      cause: error,
-    })
-  }
+  // 写前过一遍与读侧**同一套**校验：保证「写得进必读得回」，且 folders 的并集语义在
+  // 每条写入路径上都成立（refresh / 订阅操作 / 偏好保存都不必各自记得带上目录）。
+  const normalized = validateConfig(value, path)
+  const serialized = JSON.stringify(normalized, null, 2) + '\n'
+  atomicWriteFile(path, serialized, { label: '写订阅文件' })
+  return normalized
 }
 
 /**

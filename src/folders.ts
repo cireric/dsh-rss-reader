@@ -15,8 +15,13 @@
  */
 import { DomainError, type DomainErrorCode } from './domain-error.js'
 import type { FeedRecord } from './domain.js'
-import type { ReaderConfigFile } from './storage/config-file.js'
 import type { FolderView } from './shared.js'
+
+/** 文件夹变换只关心的配置切片：解耦领域逻辑与 storage/config-file 适配器类型。 */
+export interface FolderConfigSlice {
+  feeds: Record<string, FeedRecord>
+  folders?: string[]
+}
 
 /** 新名称的 Unicode 码点上限。已有名称不受它约束（OPML 可能带来更长的历史分组名）。 */
 export const FOLDER_NAME_MAX_CHARS = 80
@@ -103,7 +108,7 @@ export function normalizeNewFolderName(raw: unknown): string {
 }
 
 /** 现有名称必须**精确**存在；不 trim（已有名称原样保留，包括前后空白由外部写入的历史值）。 */
-function requireExistingName(file: ReaderConfigFile, raw: unknown): string {
+function requireExistingName(file: FolderConfigSlice, raw: unknown): string {
   if (typeof raw !== 'string' || raw === '') {
     throw new FolderError('bad-request', '文件夹名称必须是非空字符串')
   }
@@ -114,7 +119,7 @@ function requireExistingName(file: ReaderConfigFile, raw: unknown): string {
 }
 
 /** 创建文件夹：只改目录，不动任何订阅。 */
-export function addFolder(file: ReaderConfigFile, rawName: unknown): ReaderConfigFile {
+export function addFolder<T extends FolderConfigSlice>(file: T, rawName: unknown): T {
   const name = normalizeNewFolderName(rawName)
   const folders = mergeFolderDirectory(file.folders, file.feeds)
   if (folders.includes(name)) {
@@ -127,7 +132,7 @@ export function addFolder(file: ReaderConfigFile, rawName: unknown): ReaderConfi
  * 改名：目录与所有成员的归属在**同一次**变换里改完（调用方随后一次性原子写盘）。
  * 改到同名是幂等空操作；目标名与别的目录项精确碰撞则拒绝。
  */
-export function renameFolder(file: ReaderConfigFile, rawFrom: unknown, rawTo: unknown): ReaderConfigFile {
+export function renameFolder<T extends FolderConfigSlice>(file: T, rawFrom: unknown, rawTo: unknown): T {
   const from = requireExistingName(file, rawFrom)
   const to = normalizeNewFolderName(rawTo)
   if (to === from) return file
@@ -150,7 +155,7 @@ export function renameFolder(file: ReaderConfigFile, rawFrom: unknown, rawTo: un
  * 删除文件夹：**只解除分类**。订阅记录、条目、已读/星标/保持未读都不动 ——
  * 这是与 removeFeed 的分界线，两者必须是独立入口（票据 02 的硬约束）。
  */
-export function deleteFolder(file: ReaderConfigFile, rawName: unknown): { file: ReaderConfigFile; detached: number } {
+export function deleteFolder<T extends FolderConfigSlice>(file: T, rawName: unknown): { file: T; detached: number } {
   const name = requireExistingName(file, rawName)
   const feeds: Record<string, FeedRecord> = {}
   let detached = 0
@@ -178,11 +183,11 @@ export function deleteFolder(file: ReaderConfigFile, rawName: unknown): { file: 
  * 移动订阅：`folder === undefined` 表示移出到未分类（清除 `feed.folder`）。
  * 目标不存在 / 源不存在都是明确失败；重复移到同一位置保持幂等。
  */
-export function moveFeedToFolder(
-  file: ReaderConfigFile,
+export function moveFeedToFolder<T extends FolderConfigSlice>(
+  file: T,
   rawFeedId: unknown,
   rawFolder: unknown,
-): { file: ReaderConfigFile; folder: string | undefined } {
+): { file: T; folder: string | undefined } {
   if (typeof rawFeedId !== 'string' || rawFeedId === '') {
     throw new FolderError('bad-request', '移动订阅需要 feedId')
   }

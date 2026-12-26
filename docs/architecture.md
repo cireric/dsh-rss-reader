@@ -57,7 +57,6 @@
                                ▼
    适配器：store-sqlite / memory-store / storage/* / feed/* / article / subscribe
    type-only 回边（编译后消失，但编辑器里是多出来的耦合）：
-       src/folders.ts ⇠ src/storage/config-file.ts（领域知道适配器类型）
        11 个 *-actions.ts ⇠ src/client/store.ts（动作知道 store 类型）
 ```
 
@@ -65,7 +64,7 @@
 |---|---|---|
 | 120 文件 / 528 条 import；值导入环 **0** | 独立解析脚本（见验证记录） | 健康 |
 | SCC①：`src/client/store.ts` ↔ 11 个 `*-actions.ts` | actions 只 `import type` store，store 在运行时 import 工厂 | type-only 回边，允许 |
-| SCC②：`src/folders.ts` ↔ `src/storage/config-file.ts` | `folders` 只 `import type ReaderConfigFile`；`config-file` 运行时 import `mergeFolderDirectory` | **债**：领域不该知道适配器类型；重命名/搬迁 `ReaderConfigFile` 会牵动领域 |
+| SCC②：`src/folders.ts` ↔ `src/storage/config-file.ts` | 已消除：`folders` 仅定义最小结构接口 `FolderConfigSlice`，不再 `import type` 存储适配器 | 已偿还 |
 | client 图可达的 20 个根模块零 `node:*` / React | 传递闭包扫描，违规 0 | 承重不变量（见下） |
 | 20 个根模块 import `node:*`（35 条边） | `article.ts` / `item-page.ts` / `lifecycle.ts` / `store-sqlite.ts` … | **不是**给 client 的 |
 
@@ -259,7 +258,7 @@
 | §1 接线 | `index` |
 | §1/§3 契约 | `shared` `domain` `domain-error` `store` `endpoint-spec` `endpoint-payloads` `endpoint-contract` `config` `item-view` |
 | §4 端点 | `endpoints` `endpoints-rsshub` `endpoints-source-pack` |
-| §5 存储 | `store-sqlite` `memory-store` `storage/db` `storage/config-file` `storage/settings-file` `storage/log-file` `storage/paths` |
+| §5 存储 | `store-sqlite` `memory-store` `storage/atomic` `storage/db` `storage/config-file` `storage/settings-file` `storage/log-file` `storage/paths` |
 | §4 采集与正文 | `refresh` `subscribe` `backfill` `history` `article-date` `article` `article-load` `article-markdown` `article-export` `article-text` `html-text` `xml-node` `duplicates` `identity-repair` `feed-intent` `feed/fetch` `feed/parse` `feed/discover` `feed/item-id` `feed/date` `feed/candidate-check` `rsshub` `rsshub-failover` `rsshub-prefs` `rsshub-settings` `rsshub-source` `explore-catalog` `explore-catalog-fetch` `explore-template` `curated-seed` `source-pack` `opml` `probe` `radar` |
 | §3/§4 编排 | `lifecycle` `concurrency` `settings-control` `search` `search-worker` `translate` `translate-blocks` `translate-copy` `translate-usage` `tools` `agent-help` |
 | §3 判据 | `unread` `cursor` `cursor-fence` `item-page` `display-window` `retention` `folders` `tags` `feed-order` `preferences` `settings-schema` `author` `image-fold` `today-divider` `list-scroll` `keys` `weekly-tests` |

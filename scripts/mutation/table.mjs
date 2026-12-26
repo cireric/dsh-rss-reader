@@ -4178,4 +4178,17 @@ export const MUTATIONS = [
     judgeTests: ['0.3.0 升级回归：路由声明 auth 由 WebServer 准入，handler 不依赖 connection'],
     from: "auth: 'required',",
     to: "auth: 'anonymous'," },
+  // ── #c5：原子写盘协议（config.json / settings.json / 导出 Markdown 共用）──────
+  // 临时文件权限放宽为 0644：rename 之后订阅 / 设置 / 导出文件对同机其他用户可读。
+  { id: 'atomic-临时文件权限放宽到 0644', file: 'lib/storage/atomic.js',
+    judges: ['atomic-write.test.mjs'],
+    judgeTests: ['atomicWriteFile：首次写入与覆盖写入保持 0600 权限且不留临时文件'],
+    from: "const fd = openSync(tmp, 'wx', 0o600);",
+    to: "const fd = openSync(tmp, 'wx', 0o644);" },
+  // 失败路径不清理 .tmp：rename 失败（如 EISDIR）后存储目录会残留垃圾临时文件。
+  { id: 'atomic-失败不清理临时文件', file: 'lib/storage/atomic.js',
+    judges: ['atomic-write.test.mjs'],
+    judgeTests: ['atomicWriteFile：rename 失败（目标为目录，EISDIR）时清理临时文件且原目标不动'],
+    from: 'rmSync(tmp, { force: true });',
+    to: 'void 0;' },
 ]

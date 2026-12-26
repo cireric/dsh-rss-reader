@@ -3,8 +3,7 @@
  *
  * 为什么**不复用** `writeConfigFile`：那个函数绑定 `ReaderConfigFile` 的形状，写前会
  * `validateConfig` 并把未声明的顶层键丢掉 —— 用它写设置等于让两个不同职责的文件共用一套 schema。
- * 这里照抄它的**原子写协议**（同目录临时文件 → `wx` + 0600 → 写 → fsync → rename），
- * 但不共享任何形状判断。
+ * 原子写盘协议共用 `storage/atomic.ts` 的 `atomicWriteFile`，形状校验各自独立。
  *
  * 读侧失败分三类（D6，不许合并成一条）：
  *  ① 不是合法 JSON / 顶层不是对象 / 版本认不出 ⇒ 整份隔离为 `settings.json.corrupt-<时间戳>`；
@@ -15,9 +14,8 @@
  * 不能走隔离改名 —— 改名既治不好权限，也会把一个暂时读不到的文件永久搬走。这类走
  * `unreadable` 独立 outcome，由调用方用继承值继续并报警（D17 的警示条）。
  */
-import { closeSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { readFileSync, renameSync } from 'node:fs'
+import { atomicWriteFile } from './atomic.js'
 import { assignTunableValue, isTunableKey, parseTunableValue, TUNABLE_KEYS } from '../settings-schema.js'
 import type { TunableOverrides } from '../settings-schema.js'
 
@@ -109,29 +107,7 @@ export function writeSettingsFile(path: string, overrides: TunableOverrides): vo
     assignTunableValue(clean, key, parsed)
   }
   const serialized = JSON.stringify({ version: SETTINGS_VERSION, overrides: clean }, null, 2) + '\n'
-  const tmp = join(dirname(path), '.' + randomUUID() + '.tmp')
-  try {
-    // 'wx' + 0600：临时文件也必须是 0600，否则 rename 之后权限就放宽了
-    const fd = openSync(tmp, 'wx', 0o600)
-    try {
-      writeFileSync(fd, serialized, 'utf8')
-      // fsync 才让「rename 之后的内容」在掉电后真的还在；只 rename 只保证「要么旧要么新」
-      fsyncSync(fd)
-    } finally {
-      closeSync(fd)
-    }
-    renameSync(tmp, path)
-  } catch (error) {
-    try {
-      rmSync(tmp, { force: true })
-    } catch (cleanupError) {
-      throw new Error(
-        '写设置文件 ' + path + ' 失败：' + String(error) + '；清理临时文件 ' + tmp + ' 也失败：' + String(cleanupError),
-        { cause: error },
-      )
-    }
-    throw new Error('写设置文件 ' + path + ' 失败（临时文件已清理，原文件未动）：' + String(error), { cause: error })
-  }
+  atomicWriteFile(path, serialized, { label: '写设置文件' })
 }
 
 /** 整份隔离：改名保留原文件，绝不让下一次启动继续读同一份坏数据。 */
