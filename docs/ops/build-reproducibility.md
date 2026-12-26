@@ -20,7 +20,7 @@
 | `@deepseek-ai/dsh-home-paths` | `packages/util/home-paths` | **运行期**（`$DSH_HOME` 解析） |
 | `cordis` / `@deepseek-ai/cordis` | `vendor/cordis` | 类型（`Context`）；两个名字都要链，socket 增强按带 scope 的名字写 |
 | `@deepseek-ai/dsh-tools` | `packages/core/tools` | 类型（`ToolDefinition`） |
-| `@deepseek-ai/dsh-client-connection` / `-host-webserver` | `packages/client/connection` / `packages/host/webserver` | 类型（`import type {}` 的模块增强） |
+| `@deepseek-ai/dsh-host-webserver` | `packages/host/webserver` | 类型（`import type {}` 的模块增强） |
 | `@deepseek-ai/dsh-client-ui-slots` | `packages/client/ui-slots` | 类型（`SlotRegistry` 等） |
 | `@deepseek-ai/dsh-client-ui-renderer` / `-ui-layout` / `-ui-sidebar` | `packages/client/*` | **邻接类型依赖**：本仓库不 import，但 `ui-slots` 的声明合并要靠它们进编译图 |
 | `@deepseek-ai/dsh-llm` / `-system-prompt` | `packages/llm/llm` / `packages/core/system-prompt` | 同上（邻接类型依赖） |
@@ -39,10 +39,10 @@
 |---|---|---|
 | `tsc`（构建用） | `$CHECKOUT/node_modules/.bin/tsc` | **6.0.3** |
 | `tsc`（另一编译器，用来验证类型边界） | nvm 全局 | **7.0.2** |
-| `tsdown`（客户端打包） | `$CHECKOUT/node_modules/.bin/tsdown` | 0.22.2（**没有**被 `build.sh` link，见 pitfalls §1.12） |
+| `tsdown`（客户端打包） | `scripts/build.sh` 链自 `$CHECKOUT/node_modules/.bin/tsdown` → `node_modules/.bin/tsdown` | 0.22.2（历史盘点值；需先跑 `npm run build`） |
 | Node.js | 系统 | v26.13.0（`node:sqlite` 要求 ≥ 22.5；dsh 0.2.2 起要求 ≥ 24.9） |
 
-本轮盘点的 checkout：`dsh-v0.2.2-rc.3`（HEAD `38a6a5c9`）。
+当前基线 checkout：`0.3.0-rc.5`（`dsh-version.json` `line: 0.3`；本文 2026-11 实测盘点基于当时的 `dsh-v0.2.2-rc.3` HEAD `38a6a5c9`）。
 
 ## 2. 硬依赖与失败形态（都实测过）
 
@@ -51,7 +51,7 @@
 | `$DSH_CHECKOUT` 未设、HOME 下也没有 checkout | `npm run build` **exit 1**，消息 `build: cannot locate the dsh checkout (set DSH_CHECKOUT)` |
 | checkout 存在但缺某个 link 目标 | `build: dependency target missing: <path>`（`exit 1`） |
 | 链接建好但解析不到（悬空链接） | `build: 链接后解析不到 node_modules/<pkg>/package.json（悬空链接？target=…）`（`exit 1`） |
-| `build:client` 的 PATH 里没有 tsdown | `sh: tsdown: command not found`（`exit 127`）—— 见 pitfalls §1.12 |
+| 未先跑 `npm run build` 直接跑 `build:client`（且 PATH 无 tsdown） | `sh: tsdown: command not found`（`exit 127`）—— 见 pitfalls §1.12 |
 | 在**本机**的干净目录里构建（不设 `DSH_CHECKOUT`） | **exit 0**：`build.sh` 会自动探到 `~/.dsh/dsh-harness` ⇒ 「干净目录」不等于「干净环境」，要验证检出依赖必须同时换 HOME（见 §3 的表） |
 
 ## 3. 干净目录复现
@@ -65,10 +65,10 @@ rsync -a --exclude node_modules --exclude lib --exclude .git \
       <本仓库>/ /tmp/clean/
 cd /tmp/clean
 
-# 1) host 构建：链接依赖 + tsc → lib/
+# 1) host 构建：链接依赖（含 node_modules/.bin/tsdown）+ tsc → lib/
 DSH_CHECKOUT=<checkout> npm run build                       # 期望 exit 0
-# 2) client 构建：PATH 必须带 checkout 的 .bin（本仓库没有 tsdown）
-PATH=<checkout>/node_modules/.bin:$PATH npm run build:client # 期望 exit 0
+# 2) client 构建：直接用 build.sh 链入的 node_modules/.bin/tsdown
+npm run build:client                                        # 期望 exit 0
 # 3) 类型检查（两个工程；两个编译器各跑一遍）
 PATH=<checkout>/node_modules/.bin:$PATH npm run typecheck    # 期望 exit 0
 # 4) 测试
@@ -99,7 +99,7 @@ PATH=<checkout>/node_modules/.bin:$PATH npm run mutation -- --workers 1
 
 1. **没有锁文件**（`package.json` 只有 `^` 区间）：真正钉住版本的是 checkout 的 tag。
 2. **`package.json` 的声明与实际链接不同源**：`@types/node` 声明 `^24.13.3`，实际链的是 checkout 的 **22.20.1**；
-   `tsdown` 声明在 devDependencies，但构建时用的是 checkout 的 `tsdown`（本仓库没有 `node_modules/tsdown`）。
+   `tsdown` 声明在 devDependencies，实际由 `scripts/build.sh` 链入 checkout 的 `node_modules/.bin/tsdown`（不走 `npm install`）。
 3. **`scripts/build.sh` 探测路径写死四个候选**：换个 checkout 位置就必须显式传 `DSH_CHECKOUT`。
 4. **两个 tsc 版本并存**（6.0.3 构建 / 7.0.2 复检）：这是刻意的类型边界检查（pitfalls §1.11），但也意味着
    「构建通过的编译器版本」只有一个 —— CI 里必须固定用 checkout 的那个。
@@ -134,12 +134,12 @@ peerDependency 已一并删除，构建图里不再有存储域包。教训保�
 
 | 方案 | 做法 | 代价 / 风险 |
 |---|---|---|
-| **A. 维持现状（✅ 已落地）** | 不引入锁文件；根目录 `dsh-version.json` 记「验证过的版本 + 兼容线」，`scripts/build.sh` 在链接前断言：不同 `0.2.x` ⇒ **拒绝构建**，同一线但不同补丁/rc ⇒ 告警放行 | 仍然「换台机器要先有同版本的 DSH 源码」；但零新依赖、零新流程 |
+| **A. 维持现状（✅ 已落地）** | 不引入锁文件；根目录 `dsh-version.json` 记「验证过的版本 + 兼容线」，`scripts/build.sh` 在链接前断言：不同 `line`（当前 `0.3.x`）⇒ **拒绝构建**，同一线但不同补丁/rc ⇒ 告警放行 | 仍然「换台机器要先有同版本的 DSH 源码」；但零新依赖、零新流程 |
 | **B. 离线包缓存** | 把 §1 里 16 个 link 目标 `npm pack` 成 tarball 放进仓库/制品库，构建改为解包 | 仓库体积变大；tarball 与源码树的一致性要自己维护 |
 | **C. 真锁文件** | 把这些包发布到可访问的 registry（或私有 registry）→ `package-lock.json` → `npm ci` | **需要新的依赖来源与凭证**，按 AGENTS.md 必须先授权；且与「从 checkout 现链」的既有机制二选一 |
 
-**A 的落地内容**：`dsh-version.json`（`tested: 0.2.1-rc.5` / `line: 0.2`）+ `scripts/build.sh` 的版本断言。
-实测三条路径：`0.3.0` ⇒ exit 1（`只在 0.2.x 上验证过`）、`0.2.9` ⇒ 告警后放行、真实 `0.2.1-rc.5` ⇒ exit 0 无告警。
+**A 的落地内容**：`dsh-version.json`（当前 `tested: 0.3.0-rc.5` / `line: 0.3`；2026-11-14 初版为 `0.2.1-rc.5` / `0.2`）+ `scripts/build.sh` 的版本断言。
+历史实测三条路径（基于当时 `line: 0.2`）：`0.3.0` ⇒ exit 1（`只在 0.2.x 上验证过`）、`0.2.9` ⇒ 告警后放行、真实 `0.2.1-rc.5` ⇒ exit 0 无告警。
 B/C 都会改变「依赖从哪来」这个公共契约，**没有动**。
 
 ### 7.2 CI 分层（草案，取决于 7.1）
@@ -156,7 +156,7 @@ L1 已落成 `scripts/gate.sh`（不依赖任何 CI 服务）。
 唯一增量是「干净机器 / Linux」，干净状态本机可用 §3 的配方复现）。重启前先读两条实测前提：
 ①干净 checkout 里被 link 的包没有 `lib/`（`main`/`types` 都指向它，`git ls-files` 为空），只跑 `pnpm install`
 连 `tsc` 都过不了（TS2307）——必须先跑 harness 的 host/client 编译与 tsdown bundle，单次成本因此是分钟级；
-②`build:client` 的 tsdown 来自 checkout 的 `node_modules/.bin`（pitfalls §1.12）。触发条件见 `docs/PLAN.md` 的「暂缓 / 不做」。
+②`build:client` 依赖的 `tsdown` 由 `scripts/build.sh` 从 checkout 的 `node_modules/.bin` 链入（pitfalls §1.12）。触发条件见 `docs/PLAN.md` 的「暂缓 / 不做」。
 L2 不上 CI（需要 `/tmp` 副本隔离与独占机器，按批手工跑）。
 
 ## 8. 未验证 / 边界
@@ -166,6 +166,7 @@ L2 不上 CI（需要 `/tmp` 副本隔离与独占机器，按批手工跑）。
   （cordis / tools / storage-domain / home-paths / ui-slots / ui-renderer / ui-layout / ui-sidebar / webserver）
   在两者之间**零源码改动**（只有 release 版本号）；L1 四步、全量 750 条测试、262 条变异与真机三步均在 rc.5 上通过。
   `dsh-version.json` 的 `tested` 已随之抬到 `0.2.2-rc.5`。
-- `未验证` 跨大版本线（例如 0.3.x）的兼容性：只验到 `0.2.x`（`line` 仍是 0.2，跨线构建会直接拒绝）。
+- `实测`（2026-12-26）checkout 升至 `0.3.0-rc.5`：`dsh-version.json` 已抬到 `tested: 0.3.0-rc.5` / `line: 0.3`，移除已下线的 `connection.requestRejection` 并切换为 WebServer 路由 `auth: 'required'`（见 `docs/pitfalls.md` §4.13）；`scripts/build.sh` 已去掉不再使用的 `@deepseek-ai/dsh-client-connection` 软链。
+- `未验证` 跨大版本线（例如 0.4.x）的兼容性：当前只验到 `0.3.x`（`line` 为 `0.3`，跨线构建会直接拒绝）。
 - `未验证` 干净目录里跑**完整** 230 条变异：只跑了第 1 批 76 条（其余两批的命令与之一致，但没有在该目录里复跑）。
 - `猜测` 迁移到方案 B/C 之后 `build.sh` 的探测逻辑可以整段删除：没有验证过「解包后的目录结构是否满足类型解析」。

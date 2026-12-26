@@ -1,9 +1,12 @@
 /**
  * HTTP 传输壳的契约（2026-10-15 H2 Task 2：从 src/index.ts 的 apply 闭包搬进 endpoints.ts）。
  *
- * 这一层是**传输**，不是端点语义：准入检查 → 方法检查 → 读 body → 交给 dispatch → 写信封。
+ * 这一层是**传输**，不是端点语义：方法检查 → 读 body → 交给 dispatch → 写信封。
  * 它此前只活在 apply 闭包内（index.ts:310-366），要测它只能走 apply 并造假宿主；
  * 搬出来之后，本文件用**真 node:http server** 直接驱动它——没有假 ctx、没有 process.env 改写。
+ *
+ * 准入（Host/Origin + 浏览器鉴权）不在这一层：DSH 0.3.0 起由 WebServer 按路由的 auth 策略
+ * 在调用 handler 之前统一裁决，路由声明见 `tests/route-auth.test.mjs`。
  *
  * 刻意**不在**本 module 的：路由注册（ctx.webServer.register）与热重载撞 duplicate prefix
  * 时的响亮失败（它依赖 ctx，留在 index.ts）。
@@ -17,9 +20,7 @@ import { createHttpHandler } from '../lib/endpoints.js'
 async function serve(opts) {
   const seen = []
   const dispatch = opts.dispatch ?? (async (endpoint) => { seen.push(endpoint); return { ok: true, value: { endpoint } } })
-  const handler = createHttpHandler(dispatch, {
-    requestRejection: opts.requestRejection ?? (() => undefined),
-  })
+  const handler = createHttpHandler(dispatch)
   const server = createServer(handler)
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   const url = 'http://127.0.0.1:' + server.address().port + '/'
@@ -28,22 +29,6 @@ async function serve(opts) {
     close: () => new Promise((resolve) => server.close(resolve)),
   }
 }
-
-test('HTTP 壳：准入未过 → 401/403，且不碰 dispatch', async () => {
-  const s = await serve({ requestRejection: () => 401 })
-  try {
-    const r = await fetch(s.url, { method: 'POST', body: JSON.stringify({ endpoint: 'overview', payload: {} }) })
-    assert.equal(r.status, 401)
-    assert.equal(await r.text(), 'unauthorized')
-    assert.deepEqual(s.seen, [], '准入没过就不许进 dispatch')
-
-    const f = await serve({ requestRejection: () => 403 })
-    try {
-      const rf = await fetch(f.url, { method: 'POST', body: '{}' })
-      assert.equal(await rf.text(), 'forbidden', '403 的文案逐字保留')
-    } finally { await f.close() }
-  } finally { await s.close() }
-})
 
 test('HTTP 壳：非 POST → 405 method not allowed', async () => {
   const s = await serve({})

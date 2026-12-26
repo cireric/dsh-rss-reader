@@ -976,7 +976,7 @@ const ENDPOINTS_IMPL = {
   //  · 读取必须**早于** feeds 数据可用：客户端一挂载就恢复，不能等 overview 回来再改视图
   //    （那会让用户先看到默认态再跳一下）。
   //
-  // 复用既有 HTTP 通道（ROUTE_PATH + requestRejection 准入），与其余端点同一条路
+  // 复用既有 HTTP 通道（ROUTE_PATH；准入由 WebServer 的路由 auth 统一裁决），与其余端点同一条路
   // —— 不新开机制、不加注入口。
   viewPreferences: defineEndpoint({
     payload: noPayload,
@@ -1372,30 +1372,19 @@ async function readJsonBody(req: import('node:http').IncomingMessage): Promise<u
 /**
  * HTTP 传输壳：从「一个 IncomingMessage」到「一条 RpcResult 信封」。
  *
- * 这一层只做传输：准入 → 方法 → 读 body → 交给 dispatch → 写信封。**端点语义全在
- * dispatch 里**（见 ENDPOINTS）——把它搬进来是因为它与 dispatch 是同一个职责的两半，
- * 而此前它们分别住在 endpoints.ts 与 index.ts 的 apply 闭包里，要测传输层只能走 apply
- * 并伪造整个宿主（2026-10-15 H2 Task 2）。
+ * 这一层只做传输：方法 → 读 body → 交给 dispatch → 写信封。**端点语义全在
+ * dispatch 里**（见 ENDPOINTS）。**准入也不在这一层**：DSH 0.3.0 起 WebServer 按路由的
+ * `auth` 策略（本插件注册为 `required`）在调用 handler 之前统一做 Host/Origin 与浏览器
+ * 鉴权；旧版手工调 `ctx.connection.requestRejection` 的写法随 0.3.0 移除该 API 一并删除
+ * （见 docs/pitfalls.md §4.13）。
  *
  * **刻意不含路由注册**（ctx.webServer.register）与热重载撞 duplicate prefix 时的响亮失败：
  * 那两条依赖 ctx，留在 index.ts。
  */
 export function createHttpHandler(
   dispatch: (endpoint: string, payload: unknown, signal?: AbortSignal) => Promise<RpcResult<unknown>>,
-  opts: {
-    requestRejection: (req: import('node:http').IncomingMessage) => number | undefined
-  },
 ): (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => Promise<void> {
-  const { requestRejection } = opts
-
   return async (req, res): Promise<void> => {
-    // 与宿主其它路由同一套准入：Host/Origin 检查 + 浏览器鉴权
-    const rejection = requestRejection(req)
-    if (rejection !== undefined) {
-      res.writeHead(rejection, { 'content-type': 'text/plain' })
-      res.end(rejection === 401 ? 'unauthorized' : 'forbidden')
-      return
-    }
     if (req.method !== 'POST') {
       res.writeHead(405, { 'content-type': 'text/plain' })
       res.end('method not allowed')

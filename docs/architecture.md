@@ -1,5 +1,5 @@
 # 架构：承重结构、失效面与改动落点
-> 读者：第一次接手本仓库的工程师、改代码前要判断影响面的 agent。基线 `0.4.0`（`db2cd0c`）+ DSH checkout `0.2.2-rc.5`。标记：**实测**＝本轮命令输出；**源码核对**＝`file:symbol`；**假设**＝未验证。词的定义见 [GLOSSARY](../GLOSSARY.md)，踩坑见 [pitfalls](pitfalls.md)，能力状态见 [feature-status](feature-status.md)，决定理由见 [adr/](adr/)。
+> 读者：第一次接手本仓库的工程师、改代码前要判断影响面的 agent。基线 `0.4.0`（`db2cd0c`）+ DSH checkout `0.3.0-rc.5`。标记：**实测**＝本轮命令输出；**源码核对**＝`file:symbol`；**假设**＝未验证。词的定义见 [GLOSSARY](../GLOSSARY.md)，踩坑见 [pitfalls](pitfalls.md)，能力状态见 [feature-status](feature-status.md)，决定理由见 [adr/](adr/)。
 
 - **承重决定① 自持存储 + 两份介质**：条目与读态在 `rss.db`（`node:sqlite`），订阅真相在 `config.json`；库内**没有 feeds 表**，两介质之间没有共同事务——所有写路径的形态都由这条决定（§5.1）。
 - **承重决定② 一条判据只有一个裁决者，声明集中**：端点名字（`src/shared.ts:ENDPOINT_NAMES`）、入参（`src/endpoint-payloads.ts`）、回包（`src/endpoint-replies.ts`）、分页（`src/item-page.ts:buildItemPage`）、未读（`src/unread.ts:accountOf`）各一个 owner；违反即编译错误或单测红，不是运行期漂移（§3）。
@@ -23,7 +23,7 @@
 └──────────────────┬────────────────────────┘      │  └ settings/pack：先落盘再改内存                │
                    │ POST /rss-reader-api            │  数据面 rss.db / config.json / settings.json    │
                    │ {endpoint,payload} → RpcResult  │  出网面 fetchFeed / fetchArticle              │
-                   ▼ 401/403 由 requestRejection 裁决 └────────────────────────────────────────────────┘
+                   ▼ 401/403 由 WebServer 路由 auth 裁决 └────────────────────────────────────────────────┘
 ```
 
 | 视角 | 事实（本轮证据） |
@@ -35,8 +35,8 @@
 - 三种执行体：宿主主线程（同步 `node:sqlite`）、搜索 worker（只读连接 + `SharedArrayBuffer` 取消标志，`src/search-worker.ts`）、浏览器渲染线程。
 - 出网只在宿主：`src/feed/fetch.ts:fetchFeed`（协议白名单 + 私网拦截 + 每跳重定向复核）与 `src/article.ts:fetchArticle`；浏览器没有第二条出网路径。
 - 存储：4 个文件都在 `<dshHome>/storages/rss-reader/`，root 由官方 `resolveDshHome` 解析（`src/storage/paths.ts:storageRoot`），目录 0700。不打开任何 DSH 存储域。
-- as-built 的三个坑：`tsc` 的 `exclude` 含 `src/client`，所以往 `src/client/` 放新文件再 `npm run build` 会**静默不产出**（只有 tsdown 打包单文件）；`lib/client/` 里现有的 `store.js` 是 2026-10-16 的历史残骸，比源码旧六周，不是「约定」；`npm run build:client` 依赖一个不在 link 列表里的 `tsdown`，干净 checkout 上会失败（`docs/ops/build-reproducibility.md`）。
-- 版本闸：`scripts/build.sh` 读 `dsh-version.json`，checkout 大版本线不同直接拒绝构建，rc 号不同只告警。本机 checkout 是 `0.2.2-rc.5`，与 `tested` 逐字相同（实测）。
+- as-built 的三个坑：`tsc` 的 `exclude` 含 `src/client`，所以往 `src/client/` 放新文件再 `npm run build` 会**静默不产出**（只有 tsdown 打包单文件）；`lib/client/` 里现有的 `store.js` 是 2026-10-16 的历史残骸，比源码旧六周，不是「约定」；`scripts/build.sh` 已将 `node_modules/.bin/tsdown` 链自 checkout，干净目录需先跑 `npm run build` 再跑 `npm run build:client`（`docs/ops/build-reproducibility.md`）。
+- 版本闸：`scripts/build.sh` 读 `dsh-version.json`，checkout 大版本线不同直接拒绝构建，rc 号不同只告警。本机 checkout 是 `0.3.0-rc.5`，与 `tested` 逐字相同（实测）。
 
 ## 2 依赖与分层：值导入是 DAG，两处环都是 type-only
 

@@ -4136,4 +4136,13 @@ export const MUTATIONS = [
     judgeTests: ['exportArticle：裸相对目录 notes 在写盘前被 bad-request 拒绝'],
     from: 'if (!isAbsolute(dir)) {',
     to: 'if (false) {' },
+  // ── DSH 0.3.0 准入迁移（2026-12-26）：路由 auth 声明 ─────────────────────
+  // WebServer 未声明 auth 时默认也是 required（删除该键在运行期是等价变异）；
+  // 误将 auth 改成 'anonymous' 才会真正绕过宿主 Host/Origin 与浏览器鉴权，使未认证请求
+  // 直接进入端点分发。判据是 route-auth.test.mjs 的 route.auth === 'required' 断言。
+  { id: 'route-误放行anonymous', file: 'lib/index.js',
+    judges: ['route-auth.test.mjs'],
+    judgeTests: ['0.3.0 升级回归：路由声明 auth 由 WebServer 准入，handler 不依赖 connection'],
+    from: "auth: 'required',",
+    to: "auth: 'anonymous'," },
 ]

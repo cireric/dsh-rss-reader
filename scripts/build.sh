@@ -121,13 +121,25 @@ link_pnpm() {
 
 link_pnpm fast-xml-parser fast-xml-parser
 link_pnpm zod zod
+
+# 客户端打包器 tsdown：package.json 里声明为 devDependency，但本仓库**从不跑 npm install**
+# （依赖全部从 checkout 链），所以它的 bin 必须在这里链进来。否则 `npm run build:client` 只在
+# 「PATH 恰好含 checkout 的 node_modules/.bin」的 shell 里能跑，普通终端直接 `sh: tsdown: command
+# not found`（2026-12-09 实测）。链 checkout 的 shim 而不是包目录：shim 自己会解析 symlink 找到
+# 真实 basedir，里面的相对路径 `../tsdown/dist/cli.mjs` 仍落在 checkout 内。
+TSD_BIN="$CHECKOUT/node_modules/.bin/tsdown"
+if [ ! -e "$TSD_BIN" ]; then
+  echo "build: 找不到 tsdown（$TSD_BIN）——客户端打包需要它" >&2
+  exit 1
+fi
+mkdir -p node_modules/.bin
+ln -sfn "$TSD_BIN" node_modules/.bin/tsdown
 # 自持存储的路径解析（resolveDshHome）：$DSH_HOME 的优先级语义（空白视为未设置）只有官方实现里
 # 有，src/storage/paths.ts 曾手抄过一份，在 DSH_HOME 为纯空白时会把数据落到 CWD 上（Task 7 已删）
 # ⚠️ 这条 link **不只是编译期**：src/storage/paths.ts 在**运行期** import 它（storageRoot 每次装载都会走），
 # 所以它在 package.json 里申报为 peerDependency ——
 # 漏掉那个申报的后果是「在别的机器上装载时模块解析失败」（2026-10-11 终检评审 A1 抓出的正是它）。
 link_pkg @deepseek-ai/dsh-home-paths packages/util/home-paths
-link_pkg @deepseek-ai/dsh-client-connection packages/client/connection
 link_pkg @deepseek-ai/dsh-host-webserver packages/host/webserver
 
 STD_SCHEMA=$(find "$CHECKOUT/node_modules/.pnpm" -maxdepth 1 -type d -iname '@standard-schema+spec@*' 2>/dev/null | head -1)

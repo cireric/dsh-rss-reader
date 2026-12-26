@@ -123,9 +123,9 @@ macOS 水位不能只看 `os.freemem()`：它不计可回收的 inactive/file ca
 #### 1.12 声明了 tsdown，不等于构建环境能找到它
 
 **触发**：`npm run build:client` 报 `tsdown: command not found`。
-**原因**：`package.json` 的声明不等于已安装；本仓库构建从 checkout 现链，而 `build.sh` 没有链接 tsdown。
-**做法**：按 [可复现构建 §3](ops/build-reproducibility.md#3-干净目录复现) 准备工具链 PATH，不能跳过 bundle 构建。
-**依据（实测，2026-11-13；源码核对）**：`scripts/build.sh` 的链接清单与 `tests/client-bundle.test.mjs` 的新鲜度守护。
+**原因**：`package.json` 的声明不等于已安装；本仓库依赖从 checkout 现链。`scripts/build.sh` 现已链入 `node_modules/.bin/tsdown`，但在跑过 `npm run build` 之前（或 checkout 缺少 `tsdown` 时）仍会找不到。
+**做法**：干净目录先跑 `npm run build` 链入依赖与 `node_modules/.bin/tsdown`，再跑 `npm run build:client`；细节见 [可复现构建 §3](ops/build-reproducibility.md#3-干净目录复现)。
+**依据（实测，2026-11-13 / 2026-12-09；源码核对）**：`scripts/build.sh` 的 `tsdown` 软链逻辑与 `tests/client-bundle.test.mjs` 的新鲜度守护。
 
 #### 1.13 不可达兜底会把已成立的不变量伪装成可选状态
 
@@ -420,8 +420,9 @@ DOM 层只守接线，跨时区与 DST 算术单独用指定 TZ 的子进程验�
 
 **触发**：`ctx.connection.rpc.handle` 内访问 webServer 报 `without inject`。
 **原因**：当时 owner 绑定到 connection 插件的 ctx，而非声明了 webServer 依赖的本插件。
-**做法**：使用插件声明依赖的 HTTP 路由，并通过 `requestRejection` 复用宿主 Host / Origin 与浏览器鉴权。
-**依据（实测；源码核对）**：`src/index.ts:apply` 的 `/rss-reader-api` 注册与请求拒绝检查。
+**做法**：使用插件声明依赖的 HTTP 路由，由 WebServer 按路由的 `auth` 策略（本插件注册为
+`required`）复用宿主 Host / Origin 与浏览器鉴权；0.3.0 起不再手工调 connection。
+**依据（实测；源码核对）**：`src/index.ts:apply` 的 `/rss-reader-api` 注册与 `auth` 声明。
 
 #### 4.5 导出 Config 与运行时解析是两道不同边界
 
@@ -483,6 +484,17 @@ DOM 层只守接线，跨时区与 DST 算术单独用指定 TZ 的子进程验�
 **做法**：按功能规格保留抽取视图与外部打开入口，不把兼容性故障修成宿主隔离退化。
 **依据（实测；源码核对）**：历史少数派页面的严格沙箱试验；
 `tests/client-bundle.test.mjs` 的「客户端不得再内嵌原站页面」。
+
+#### 4.13 宿主移除 API 后，手写通道会被外壳兜成 HTTP 400
+
+**触发**：DSH 升级到 0.3.0 后打开阅读器，面板显示 `HTTP 400`，插件自己的日志无任何记录。
+**原因**：0.3.0 移除了 `ctx.connection.requestRejection`（改为 WebServer 按路由 `auth` 统一准入）；
+插件 handler 首行调用该方法抛 TypeError，被 `webServer` 最外层兜底应答 400
+（`packages/host/webserver/src/index.ts:661` 的 listener catch），插件自己的 200 信封根本没写出。
+**做法**：原始路由注册声明 `auth: 'required'`，准入交给 WebServer；handler 不读 connection，
+只做方法 / body / 信封。升级先跑 `docs/upgrade-guide` 对应版本段，并核对用到的服务 API。
+**依据（源码核对；实测）**：`HostConnectionHandle`（`packages/client/connection/src/rpc.ts:229`）只剩
+`admit`，没有 `requestRejection`；`tests/route-auth.test.mjs` 用 0.3.0 形状的 ctx 复现并钉住新契约。
 
 ### 五、数据与解析
 

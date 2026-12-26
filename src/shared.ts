@@ -15,8 +15,9 @@
  * 为什么不用 `ctx.connection.rpc.handle`（技能文档推荐的那条）：它把 owner 绑定到
  * connection 插件自己的 ctx，而那个 ctx 解析不到 webServer，实测抛
  * `cannot get property "webServer" without inject`（2026-10-06，本部署；全部产品插件
- * 也都没用它）。改用宿主自有能力：`ctx.webServer.register` 挂路由 +
- * `ctx.connection.requestRejection(req)` 套用同一套 Host/Origin 与浏览器鉴权。
+ * 也都没用它）。改用宿主自有能力：`ctx.webServer.register` 挂路由，由 WebServer 按路由的
+ * `auth` 策略（本插件注册为 `required`）套用同一套 Host/Origin 与浏览器鉴权。
+ * DSH 0.3.0 起 `connection.requestRejection` 已移除，鉴权只在 WebServer 准入这一层做。
  */
 import type { UnreadAccount } from './unread.js'
 import type { TunableSettings } from './settings-schema.js'
@@ -596,8 +597,8 @@ export function hasBodyText(paragraphs: readonly string[]): boolean {
  *
  * 为什么必须有它（M5 安全评审，2026-11-15）：feed 的条目 `<link>` 由**发布者控制**，而它会
  * 原样进入客户端的三处 `<a href>` 与 `v` 键的 `window.open`。一个 `javascript:` 链接就是一次
- * **同源**脚本执行 —— 宿主把浏览器请求视为 owner 身份（packages/client/connection 的
- * requestRejection/admit），等于把 API 交给 feed 作者。抓取层（feed/fetch.ts 的 blockedReason）
+ * **同源**脚本执行 —— 宿主把浏览器请求视为 owner 身份（WebServer 的路由准入层），
+ * 等于把 API 交给 feed 作者。抓取层（feed/fetch.ts 的 blockedReason）
  * 与图片层（article.ts 的 safeUrl）早已做同一件事，唯独条目链接的展示/打开漏了。
  *
  * 为什么放在 shared.ts：写入口（feed 解析）与读/渲染口（客户端）必须共用**同一份**判据；

@@ -35,7 +35,6 @@ test('apply：所有 ctx.effect 都在同步段登记完（登记时 apply 尚�
       webServer: { register: () => () => {} },
       tools: { register: () => () => {} },
       on: () => () => {},
-      connection: { requestRejection: () => 401 },
     }
     // 同步调用 apply（不 await）—— 若 apply 内部 await 过再登记 effect，这里的记录会暴露顺序
     apply(ctx, { feeds: ['https://feed0.example.com/atom.xml'], timeoutMs: 1000 })
@@ -62,7 +61,6 @@ test('apply：同步返回（不是 promise）—— 依赖它的宿主按同步
       webServer: { register: () => () => {} },
       tools: { register: () => () => {} },
       on: () => () => {},
-      connection: { requestRejection: () => 401 },
     }
     const returned = apply(ctx, { feeds: [], timeoutMs: 1000 })
     assert.equal(returned, undefined, 'apply 必须同步返回 undefined；返回 promise 会让调用方的登记顺序失准')

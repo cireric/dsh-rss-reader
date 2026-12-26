@@ -81,7 +81,6 @@ test('搜索直接使用旧版 v1 库，Worker 启动失败时仍可阅读且恢
       } },
       tools: { register: () => () => {} },
       on: () => () => {},
-      connection: { requestRejection: () => undefined },
     }
     server = createServer((req, res) => handler(req, res))
     await new Promise((resolve, reject) => {

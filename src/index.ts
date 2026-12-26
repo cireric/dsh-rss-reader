@@ -11,7 +11,6 @@
  * 也不注册模型工具：模型可见即已记录（技能硬规则 #8），阅读面走 UI。
  */
 import type { Context } from 'cordis'
-import type {} from '@deepseek-ai/dsh-client-connection'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import { join } from 'node:path'
 import { storageRoot } from './storage/paths.js'
@@ -36,10 +35,9 @@ import type { TranslateLlmService, TranslateServices } from './translate.js'
 export const name = '@dsh-external/dsh-rss-reader'
 
 /**
- * 硬依赖：RPC 通道 + web server。
- * connection 的 rpc.handle 会把逻辑通道落成一条物理路由，因此它内部要取 ctx.webServer——
- * 自己没声明注入就抛 "cannot get property webServer without inject"（实测，注入器把这条
- * 原本会被吞掉的错误回传后一眼定位）。
+ * 硬依赖：web server（HTTP 路由）+ tools（模型工具）。
+ * 路由的 Host/Origin 与浏览器鉴权由 WebServer 按 `auth: 'required'` 统一裁决；DSH 0.3.0
+ * 移除了 `connection.requestRejection`，插件不再自己调 connection 的准入（见 docs/pitfalls.md §4.13）。
  *
  * ⚠️ 这里曾声明过 `storageDomain`，Task 8 随自持存储一并摘掉：插件不再打开任何存储域，
  * 留着会让「切回存储域」看起来只差改一行代码，实际是数据已经搬走了、装回来只会读到空库。
@@ -47,7 +45,7 @@ export const name = '@dsh-external/dsh-rss-reader'
  * 2026-12-01（候选 5）：旧适配器 `createStore` 与 `readerDomain` 退役，`package.json` 的
  * `@deepseek-ai/dsh-storage-domain` peerDependency 与 `build.sh` 的 link_pkg 已一并删除。
  */
-export const inject = ['connection', 'webServer', 'tools']
+export const inject = ['webServer', 'tools']
 
 /**
  * 刷新结果的人类可读摘要 —— **措辞归宿主**：生命周期只负责跑与记，摘要面向人。
@@ -182,10 +180,10 @@ export function apply(ctx: Context, rawConfig: ConfigShape): void {
       dispose = ctx.webServer.register({
         kind: 'prefix',
         path: ROUTE_PATH,
-        // 传输层（准入 / 方法 / 读 body / 信封）在 endpoints.ts；这里只负责注册。
-        handler: createHttpHandler(dispatch, {
-          requestRejection: (req) => ctx.connection.requestRejection(req),
-        }),
+        // 准入（Host/Origin + 浏览器鉴权）由 WebServer 按路由 auth 统一裁决；
+        // 传输层（方法 / 读 body / 信封）在 endpoints.ts，这里只负责注册。
+        auth: 'required',
+        handler: createHttpHandler(dispatch),
       })
     } catch (error) {
       // 热重载竞态：上一代 fiber 的路由没被释放时，这里会撞 "duplicate prefix route"。

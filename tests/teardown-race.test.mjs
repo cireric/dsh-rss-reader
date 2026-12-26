@@ -75,10 +75,7 @@ async function assemble({ refreshOnStart, timeoutMs = 10000 }) {
     lastRefreshCompletedAt: lifecycle.lastRefreshCompletedAt,
     articleAttempts: lifecycle.articleAttempts,
   })
-  const handler = createHttpHandler(dispatch, {
-    requestRejection: () => undefined,
-    log: (line) => lines.push(line),
-  })
+  const handler = createHttpHandler(dispatch)
   return {
     dir, lines, reached, lifecycle, handler, url,
     requestRefresh: () => requestRefresh(handler),

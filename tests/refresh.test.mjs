@@ -946,7 +946,6 @@ async function withRealRefresh(feedsPerRound, run) {
       webServer: { register: (route) => { handler = route.handler; return () => { handler = undefined } } },
       tools: { register: () => () => {} },
       on: () => () => {},
-      connection: { requestRejection: () => undefined },
     }
     apply(ctx, {
       feeds: started.map((entry) => entry.url),
@@ -1156,7 +1155,6 @@ test('真装配：1 个源恒 500 时，K=1 的轮转仍能摸到另外两个健
       webServer: { register: (route) => { handler = route.handler; return () => { handler = undefined } } },
       tools: { register: () => () => {} },
       on: () => () => {},
-      connection: { requestRejection: () => undefined },
     }
     // 失败源**放在最前**：它因此是「从未尝试过」那批里最靠前的，第一轮必然被选中并失败。
     // 若失败分支不盖尝试时间，它之后每一轮都还是最旧的 ⇒ 永久霸占 K=1 的窗口。
