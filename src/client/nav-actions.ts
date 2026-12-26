@@ -1,10 +1,9 @@
 /**
  * 导航动作（阶段 4b 票据 05 的第三切片）。
  *
- * 六个动作：selectNav / moveNavCursor / openNavCursor / toggleNav / toggleFolder / toggleFeeds。
- * （toggleFeeds 写的是列表域的 `view`，但它与导航折叠共用一个入口，跟着这一族搬；已导出，调用点未变。）
+ * 五个动作：selectNav / moveNavCursor / openNavCursor / toggleNav / toggleFolder。
  * 它们写 navSelection / navCursor / navVisible / foldedFolders，并在需要时经 host 的
- * persistView 记住选中（票据里那条「persistView 归谁」的待定项，按共享模块处理：由 host 注入）。
+ * persistView 记住选中；视图切换与返回栈一律交给 view-navigation。
  */
 import type { NavCursor, NavSelection, ReaderStoreDeps, StateSlice } from './store.js'
 import {
@@ -40,26 +39,21 @@ export function createNavReconciler(host: NavReconcilerHost): NavReconciler {
 }
 
 export interface NavActionHost {
-  // 跨域登记：filter（虚拟视图行就是过滤切换）、view（切导航退出正文 / 设置页）。
-  get: () => StateSlice<'feeds' | 'foldedFolders' | 'folders' | 'navCursor' | 'navSelection' | 'navVisible' | 'search' | 'tags' | 'view'>
-  set: (patch: Partial<StateSlice<'filter' | 'foldedFolders' | 'navCursor' | 'navSelection' | 'navVisible' | 'view'>>) => void
+  // 跨域登记：filter（虚拟视图行就是过滤切换）。视图切换与返回栈由 leaveForNewScope 统一处理。
+  get: () => StateSlice<'feeds' | 'foldedFolders' | 'folders' | 'navCursor' | 'navSelection' | 'navVisible' | 'search' | 'tags'>
+  set: (patch: Partial<StateSlice<'filter' | 'foldedFolders' | 'navCursor' | 'navSelection' | 'navVisible'>>) => void
   reload: () => Promise<void>
   persistView: () => void
   relocateSelection: () => void
   searchActions: { reset: () => void }
   /** 虚拟视图那一行要切 filter（selectNav 的回退路径用）。 */
   setFilter: (filter: 'all' | 'unread' | 'starred') => void
-  /** 切作用域前退出正文 / 设置页：`view` / `article` 由列表域的 leaveTransientViews 收回（见 list-actions）。 */
-  leaveTransientViews: () => void
-  /**
-   * 进入管理页的统一入口（R16 03 / ADR-0013）：压栈与「已在该视图 = 弹栈」由 store 根上收口。
-   * 这里不自己写 `set({ view })` —— 否则订阅页会绕开返回栈，返回又退化成固定回列表。
-   */
-  enterManagementView: (view: 'feeds') => boolean
+  /** 切作用域前退出临时视图并清返回栈 / 正文滚动记忆（统一由 view-navigation 收口）。 */
+  leaveForNewScope: () => void
 }
 
 export function createNavActions(host: NavActionHost) {
-  const { get, set, reload, persistView, relocateSelection, searchActions, setFilter, leaveTransientViews, enterManagementView } = host
+  const { get, set, reload, persistView, relocateSelection, searchActions, setFilter, leaveForNewScope } = host
 
   /**
    * 切导航选中（左栏点源 / 任务 6 的键位都走这里）。
@@ -71,10 +65,9 @@ export function createNavActions(host: NavActionHost) {
    * 并存的第二套过滤状态——界面上只看得到 filter 顶栏，用户无从知道还有一层。
    */
   const selectNav = (next: NavSelection): void => {
-    // 正文 / 设置页下切源 / 文件夹 / 标签（含「再选同一个 = 取消选中」这条分支）也是切作用域：
-    // 先退出临时视图，否则右栏会继续显示一篇已经不属于新作用域的旧文章、或停在点了没反应的设置页。
-    // 搜索提交另有自己的回列表写法。
-    leaveTransientViews()
+    // 正文 / 管理页 / 探索下切源 / 文件夹 / 标签（含「再选同一个 = 取消选中」这条分支）也是切作用域：
+    // 先退出临时视图并清返回栈，否则右栏会继续显示旧文章或停在管理页。
+    leaveForNewScope()
     const current = get().navSelection
     const cancelled = sameNavSelection(current, next)
     if (cancelled || next.kind === 'virtual') {
@@ -148,21 +141,5 @@ export function createNavActions(host: NavActionHost) {
     persistView()
   }
 
-  /**
-   * 打开 / 关闭订阅管理视图（票据 05 搬家时这条注释留在了 store.ts 的 setLayout 头上，06a 顺手归位）。
-   *
-   * R16 03：不再直接写 view —— 进入时把来源视图压进返回栈，已经在订阅页时再按 = 弹栈。
-   * 这条规则与设置 / 精选源共用 `enterManagementView`，三处各写一份迟早分家。
-   */
-  const toggleFeeds = (): void => { enterManagementView('feeds') }
-
-  /** 导出 OPML：拿到文本后交给浏览器下载（File System Access 不可用时退化为 blob 下载）。 */
-  // OPML 导入/导出已搬进 src/client/opml-actions.ts（它们不碰 UI 状态，先于订阅域其余部分搬）。
-
-  /**
-   * 只发现、不订阅：拿到候选清单后等用户挑（宿主侧零写入，见 endpoints.ts 的 discoverFeeds）。
-   * 失败只写 error —— 候选列表保持上一次的样子会让人以为「刚才那次没发生」，所以先清空再请求。
-   */
-
-  return { selectNav, moveNavCursor, openNavCursor, toggleNav, toggleFolder, toggleFeeds }
+  return { selectNav, moveNavCursor, openNavCursor, toggleNav, toggleFolder }
 }

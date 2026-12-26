@@ -28,7 +28,8 @@ import {
   scanTop, pageTop, halfPageTop, scrollSelectorFor, lineStepFrom, ARTICLE_LINE_STEP_FALLBACK,
 } from '../list-scroll.js'
 import { isElementNode } from './element-node.js'
-import { nextExpandedOf, type ReaderState, type ReaderStore } from './store.js'
+import { nextExpandedOf, type ReaderStore } from './store.js'
+import { isNonReadingView } from './view-navigation.js'
 import { articleTranslateGeometryOf } from './translate-geometry.js'
 import type { TransientView } from './transient-view-state.js'
 import { baselineExpandedOf } from '../image-fold.js'
@@ -99,16 +100,6 @@ function measureLineStep(box: HTMLElement, win: Window | undefined): number | un
 }
 
 /**
- * 「非阅读视图」：这些视图里阅读键（j/k/空格/g/G/d/u…）一律不接管，只留帮助 / 订阅管理 / 返回。
- *
- * 为什么是集合而不是每加一个视图就往 10 个 case 里各补一条 `if`：本层的 `run()` 都带
- * preventDefault，而这两个视图都要求阅读键**完全不动**、空格 / d 交给浏览器原生滚动；
- * 「不接管」必须发生在 switch 之前。加视图只改这一处，不会漏掉某个 case（R11 01 的 settings
- * 与 R8b 04 的 explore 是同一条规则）。
- */
-const NON_READING_VIEWS: ReadonlySet<ReaderState['view']> = new Set(['settings', 'explore', 'sourcePack'])
-
-/**
  * 一次按键 → 零次或一次动作。
  *
  * 同步返回：异步动作（openArticle / toggleStar / markAllRead…）由 store 自己兜，
@@ -131,7 +122,7 @@ export function routeKey(event: KeyboardEvent, ctx: KeyRoutingCtx): void {
    */
   if (view === 'explore' && event.key === 'b' && !event.shiftKey) {
     event.preventDefault()
-    store.closeExplore()
+    store.goBack()
     return
   }
   const action = resolveReaderKey(event.key, event.shiftKey)
@@ -163,7 +154,7 @@ export function routeKey(event: KeyboardEvent, ctx: KeyRoutingCtx): void {
    *
    * 也不要在这里 focusScrollBox：这两个视图的滚动容器不在 list-scroll 的视图表里，会 warn。
    */
-  if (NON_READING_VIEWS.has(view) && action !== 'help' && action !== 'manageFeeds' && action !== 'back') return
+  if (isNonReadingView(view) && action !== 'help' && action !== 'manageFeeds' && action !== 'back') return
   const run = (act: () => void): void => { event.preventDefault(); act() }
   /**
    * 列表内移动选中：j/k 与 n/p 的**唯一差别**是要不要像 GR 一样「移动并展开」（D4）。
@@ -329,10 +320,10 @@ export function routeKey(event: KeyboardEvent, ctx: KeyRoutingCtx): void {
     // r：刷新未读计数（只重取本地视图，不抓取 —— 规格不变量 1）
     case 'refreshCount': run(() => { void store.refreshCount() }); break
     case 'manageFeeds': run(() => store.toggleFeeds()); break
-    // Esc：帮助浮窗 → 灯箱 → 正文 → 管理页（弹返回栈）。列表态不拦截（不抢弹层的 Esc）
+    // Esc：帮助浮窗 → 确认框 → 灯箱 → 正文 → 管理页 / 探索（弹返回栈）。列表态不拦截（不抢弹层的 Esc）。
     //
-    // R16 03 / ADR-0013：管理页的「返回」不再固定回列表 —— toggleFeeds / closeSettings /
-    // closeSourcePack 三个入口统一弹栈；正文的 Esc 仍只关正文（不弹栈：正文是阅读面，不是管理页）。
+    // R16 03 / ADR-0013：四个非阅读 / 管理视图统一走 store.goBack() 弹栈（空栈兜底回列表，
+    // 离开探索由 view-navigation 清空 explore）；正文的 Esc 仍只关正文（不弹栈：正文是阅读面）。
     case 'back':
       // 帮助浮窗优先：开着帮助时 Esc **只**关帮助 —— 否则在正文页按 Esc 会「浮窗与文章一起
       // 消失」，而读者只是想收掉那张挡住视线的卡片（用户拍板的三个关闭出口之一）。
@@ -344,14 +335,8 @@ export function routeKey(event: KeyboardEvent, ctx: KeyRoutingCtx): void {
       if (ctx.transient.state.markAllConfirm) { run(() => ctx.transient.commands.setMarkAllConfirm(false)); break }
       if (ctx.transient.state.lightboxSrc !== undefined) { run(() => ctx.transient.commands.closeLightbox()); break }
       if (view === 'article') { event.preventDefault(); store.closeArticle(); break }
-      // 订阅页：再按入口 = 弹栈（来源可能是正文 / 设置 / 精选源 —— 不是固定回列表）。
-      if (view === 'feeds') { event.preventDefault(); store.toggleFeeds(); break }
-      // 探索：离开即丢弃（D14），进出探索都清过返回栈，所以这里回落列表而不是某个管理页。
-      if (view === 'explore') { event.preventDefault(); store.closeExplore(); break }
-      // 设置页：弹栈（ADR-0013 取代 D20 的「固定回列表」）。
-      if (view === 'settings') { event.preventDefault(); store.closeSettings(); break }
-      // 精选源（R15 08）：同样弹栈，来源可能是订阅 / 设置 / 正文。
-      if (view === 'sourcePack') { event.preventDefault(); store.closeSourcePack(); break }
+      // 订阅 / 探索 / 设置 / 精选源统一弹返回栈（空栈兜底回列表；离开探索由 view-navigation 清空 explore）。
+      if (view !== 'list') { event.preventDefault(); store.goBack(); break }
       return
     // 视图密度只在条目流上有意义（在正文页/订阅管理页按 1/2 不该改背后的列表）
     case 'expandedView': if (view === 'list') store.setLayout('expanded'); break

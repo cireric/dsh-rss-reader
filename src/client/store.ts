@@ -75,7 +75,8 @@ import { createSettingsActions, type TranslateRouteSettingsPatch } from './setti
 import { createExploreActions } from './explore-actions.js'
 import { createSourcePackActions, type SourcePackState } from './source-pack-actions.js'
 import { createTagActions } from './tag-actions.js'
-import { popReturn, pushReturn, type ReturnView } from './return-stack.js'
+import { createViewNavigation, type ReaderView, type ReturnView } from './view-navigation.js'
+export type { ArticleScrollMemory } from './view-navigation.js'
 import { createTranslateActions } from './translate-actions.js'
 import {
   navRowsOf, navCursorKey, nextExpandedOf, memorableSelectionOf, VIRTUAL_VIEWS,
@@ -106,20 +107,6 @@ export interface ArticleState {
    * （能在界面/日志里说明「这个站禁嵌」）。真正内嵌原站页面的路径已整条删除，理由见 article-pane.tsx。
    */
   frameable?: boolean
-}
-
-/**
- * 正文滚动记忆（R16 04）：只在本会话内存里存在，不是 ReaderState 的一部分。
- *
- * `top` 是离开那一刻的像素位置（立即恢复用），`ratio` 是同一位置的比例（图片懒加载把内容
- * 撑高之后按它补正 —— 像素会指向另一段文字，比例才跟着内容伸缩）。`contentVersion` 缺失
- * 表示正文处于回退态：回退内容没有版本，但仍要按 `itemId` 恢复位置。
- */
-export interface ArticleScrollMemory {
-  readonly itemId: string
-  readonly contentVersion: string | undefined
-  readonly top: number
-  readonly ratio: number
 }
 
 /**
@@ -205,13 +192,13 @@ export interface ReaderState {
   /** 一键已读的撤销条。窗口到期由 armUndoExpiry 的定时器负责，所以这里不需要存时间戳。 */
   undo: { ids: string[] } | undefined
   /** 当前视图：列表 / 正文 / 订阅管理 / 设置 / 探索 / 精选源（后四者同样在主栏内切换） */
-  view: 'list' | 'article' | 'feeds' | 'settings' | 'explore' | 'sourcePack'
+  view: ReaderView
   /**
    * 有界返回栈（R16 03 / ADR-0013）：进入订阅 / 设置 / 精选源 / 探索时把**来源视图**压进来，
    * 返回时弹栈。探索只作来源、永不入栈（D14）—— 离开即丢弃，作为目标只剩一块空白主栏。
    *
    * 为什么不只记一层 prevView：`article → feeds → settings` 会少回一页，而实现省不了几行。
-   * 边界（最多 5 层）与空栈兜底是纯函数 `return-stack.ts` 的唯一实现，这里只存数据。
+   * 边界（最多 5 层）、空栈兜底与「离开探索清空探索状态」全部收口在 `view-navigation.ts`。
    */
   returnStack: readonly ReturnView[]
   /**
@@ -489,22 +476,21 @@ const browserDeps: ReaderStoreDeps = {
  *
  * | 域 | 拥有的 state | 动作 | 允许改别人的什么 |
  * |---|---|---|---|
- * | 列表 | `items` / `selectedId` / `nextCursor` / `loadingMore` / `filter` / `layout` / `markAllRange` / `displayWindow` / `accountWindow` / `undo`（账目 `unread` / `perFeedUnread` 由 account-mirror 的回包整体覆盖；`accountWindow` 标记这份账属于哪个档位）/ `feedRefreshBusy`（按源）/ `feedRefreshNextAt`（FR-02 单源行内刷新） | load / refreshFeed / loadMore / visible / setFilter / setWindow / setLayout / activate / selectRelative / markRead / toggleStar / toggleKeepUnread / toggleRead / markAllRead / undoMarkAll / cleanup / stepArticle / openArticle / retryArticle / rememberListScrollTop / takeListScrollTop | 只**读** feeds / tags；改账目一律经 account-mirror（回包整体覆盖）。**跨域写入逐条登记在此**：① setFilter 同步 `navCursor`（光标跟着过滤走，2026-10-10 的既有规则）；② overview 整份落地（applyOverview 与 load 的搜索分支）把 feeds / folders / tags 按宿主快照原样写回；③ 选中项或光标在快照中失效时经 `reconcileNavWithCatalog` 一次并入 set（仅选中失效时写盘）；④ 正文动作（openArticle / retryArticle / stepArticle）写 `view` / `article` —— 这两份是跨域呈现状态，不归任何一块私有；⑤ setFilter / setWindow 经 leaveTransientViews 写 `view` / `article`（切过滤 / 切档退出正文与设置页） |
- * | 搜索 | `search` / `searchRevision` / `searchRequest` / `searchPages` | submitSearch / loadSearch / resetSearchPage | 借列表的 items / selectedId / nextCursor / loading 展示；**不许**改 filter |
- * | 订阅 | `feeds` / `folders` / `discovery` / `feedsBusy` / `importReport` / `navSelection` / `navCursor` / `navVisible` / `foldedFolders` / `viewPreferences` | addFeed / removeFeed / moveFeedOrder / importOpml / exportOpml / discover / createFolder / renameFolder / deleteFolder / moveFeedToFolder / selectNav / moveNavCursor / openNavCursor / toggleNav / toggleFolder / flushViewMemory | 改 navSelection 后必须走 persistView；**删除与文件夹改名后的选中 / 光标 / 折叠态对齐统一走 navReconciler**（feed-actions / folder-actions / tag-actions 不再越界写导航字段或直调 persistView）；**整份覆盖写必须带上当下的 selectedId**（否则一次普通导航就抹掉阅读位置）；选中 / j/k / 打开条目经 300ms 去抖写手记 lastItemId，面板卸载时 flush；退订只能经 `deleteSubscription`；selectNav 经列表域的 leaveTransientViews 写 `view` / `article`（切作用域退出正文与设置页） |
+ * | 列表 | `items` / `selectedId` / `nextCursor` / `loadingMore` / `filter` / `layout` / `markAllRange` / `displayWindow` / `accountWindow` / `undo`（账目 `unread` / `perFeedUnread` 由 account-mirror 的回包整体覆盖；`accountWindow` 标记这份账属于哪个档位）/ `feedRefreshBusy`（按源）/ `feedRefreshNextAt`（FR-02 单源行内刷新） | load / refreshFeed / loadMore / visible / setFilter / setWindow / setLayout / activate / selectRelative / markRead / toggleStar / toggleKeepUnread / toggleRead / markAllRead / undoMarkAll / cleanup / stepArticle / openArticle / retryArticle / rememberListScrollTop / takeListScrollTop | 只**读** feeds / tags；改账目一律经 account-mirror（回包整体覆盖）。**跨域写入逐条登记在此**：① setFilter 同步 `navCursor`（光标跟着过滤走，2026-10-10 的既有规则）；② overview 整份落地（applyOverview 与 load 的搜索分支）把 feeds / folders / tags 按宿主快照原样写回；③ 选中项或光标在快照中失效时经 `reconcileNavWithCatalog` 一次并入 set（仅选中失效时写盘）；④ 正文动作（openArticle / retryArticle / stepArticle）写 `article`，视图切换（openArticleView / closeArticleView / leaveForNewScope）一律经 `view-navigation` |
+ * | 搜索 | `search` / `searchRevision` / `searchRequest` / `searchPages` | submitSearch / loadSearch / resetSearchPage | 借列表的 items / selectedId / nextCursor / loading 展示；**不许**改 filter；退出临时视图与清返回栈经 `view-navigation.leaveForNewScope` |
+ * | 订阅 | `feeds` / `folders` / `discovery` / `feedsBusy` / `importReport` / `navSelection` / `navCursor` / `navVisible` / `foldedFolders` / `viewPreferences` | addFeed / removeFeed / moveFeedOrder / importOpml / exportOpml / discover / createFolder / renameFolder / deleteFolder / moveFeedToFolder / selectNav / moveNavCursor / openNavCursor / toggleNav / toggleFolder / flushViewMemory | 改 navSelection 后必须走 persistView；**删除与文件夹改名后的选中 / 光标 / 折叠态对齐统一走 navReconciler**（feed-actions / folder-actions / tag-actions 不再越界写导航字段或直调 persistView）；**整份覆盖写必须带上当下的 selectedId**（否则一次普通导航就抹掉阅读位置）；选中 / j/k / 打开条目经 300ms 去抖写手记 lastItemId，面板卸载时 flush；退订只能经 `deleteSubscription`；selectNav 经 `view-navigation.leaveForNewScope` 退出临时视图 |
  * | 标签 | `tags` / 条目的 `tagIds` | createTag / renameTag / deleteTag / toggleItemTag | 乐观改 tagIds，失败回取当前页拉回真相（tagWrite 串行化 + tagEpoch 身份）；删标签后的导航对齐经 `navReconciler` |
-| 设置 | `settings` / `settingsError` / `settingsWarningDismissed` / `rsshubSettings` / `rsshubSettingsError` | loadSettings / loadRsshubSettings / openSettings / closeSettings / toggleSettings / dismissSettingsWarning | 只调 `settings` / `rsshubSettings` 两个端点取快照；**hideNamespace 例外**：同时剪掉订阅域的 `discovery.candidates`（R15 07，根上组合的动作）；`view: 'settings'` 是跨域呈现状态，与列表 / 订阅域同一条规则（左栏导航 / 切过滤 / 切档经列表域入口退出） |
-| 探索 | `explore`（目录页累计行 / q + category + namespace / loading / loadError / 表单草稿 / 回执 / 拼好的地址） | openExplore / closeExplore / setExploreQuery / hideExploreNamespace / loadMoreExplore / selectExploreRoute / setExploreDraftValue / buildExploreAddress / addExploreSubscription | 订阅只经 `addFeed`（订阅域入口），自己只写 `explore`；`view: 'explore'` 与设置页同一条跨域规则（左栏导航 / 切过滤 / 切档经列表域入口退出）；拼地址只调宿主端点，模板判据读 `explore-template.ts` |
-| 精选源 | `sourcePack`（清单 / 搜索词 / 分类 / 加源表单与校验结果 / 勾选 / 行内编辑草稿 / 导入结果 / saving / importing / loadError / 告警） | openSourcePack / closeSourcePack / loadSourcePack / setSourcePackQuery / setSourcePackCategory / toggleSourcePackSelection / importSelectedSourcePack / openSourcePackForm / closeSourcePackForm / setSourcePackDraft / probeSourcePackUrl / saveSourcePackDraft / removeSourcePackEntry / openSourcePackEditor / setSourcePackEditDraft / cancelSourcePackEdit / saveSourcePackEdit / restoreSourcePackSeed | 只调 `sourcePack` / `saveSourcePack` / `opmlImport` 三个端点；加源解析借 `discoverFeeds`（不新造校验引擎）；导入所选走现有 `opmlImport`（不新增导入端点、不跳过校验，30 条上限只在客户端拦）。删条目 / 改分类备注 / 导入**都不**新开写路径：只有 `saveSourcePack` 整份替换 —— 清单不是订阅是这一域的核心不变量。`view: 'sourcePack'` 与设置页同一条跨域规则 |
+| 设置 | `settings` / `settingsError` / `settingsWarningDismissed` / `rsshubSettings` / `rsshubSettingsError` | loadSettings / loadRsshubSettings / openSettings / toggleSettings / dismissSettingsWarning | 只调 `settings` / `rsshubSettings` 两个端点取快照；**hideNamespace 例外**：同时剪掉订阅域的 `discovery.candidates`（R15 07，根上组合的动作）；进入 / 退出 `settings` 视图经 `view-navigation` |
+| 探索 | `explore`（目录页累计行 / q + category + namespace / loading / loadError / 表单草稿 / 回执 / 拼好的地址） | openExplore / setExploreQuery / hideExploreNamespace / loadMoreExplore / selectExploreRoute / setExploreDraftValue / buildExploreAddress / addExploreSubscription | 订阅只经 `addFeed`（订阅域入口），自己只写 `explore`；进入 / 离开 `explore` 视图及离开时清空 `explore` 由 `view-navigation` 独占；拼地址只调宿主端点，模板判据读 `explore-template.ts` |
+| 精选源 | `sourcePack`（清单 / 搜索词 / 分类 / 加源表单与校验结果 / 勾选 / 行内编辑草稿 / 导入结果 / saving / importing / loadError / 告警） | openSourcePack / loadSourcePack / setSourcePackQuery / setSourcePackCategory / toggleSourcePackSelection / importSelectedSourcePack / openSourcePackForm / closeSourcePackForm / setSourcePackDraft / probeSourcePackUrl / saveSourcePackDraft / removeSourcePackEntry / openSourcePackEditor / setSourcePackEditDraft / cancelSourcePackEdit / saveSourcePackEdit / restoreSourcePackSeed | 只调 `sourcePack` / `saveSourcePack` / `opmlImport` 三个端点；加源解析借 `discoverFeeds`（不新造校验引擎）；导入所选走现有 `opmlImport`（不新增导入端点、不跳过校验，30 条上限只在客户端拦）。删条目 / 改分类备注 / 导入**都不**新开写路径：只有 `saveSourcePack` 整份替换 —— 清单不是订阅是这一域的核心不变量。进入 / 退出 `sourcePack` 视图经 `view-navigation` |
+| 视图导航 | `view` / `returnStack` / 模块内 `articleScroll` | goBack / backLabel / enterManagement / enterExplore / leaveForNewScope / openArticleView / closeArticleView / rememberArticleScroll / articleScrollFor / clearArticleScroll | 独占 `view` / `returnStack` 写权限与离开 `explore` 时的清空逻辑（各动作域的 StateSlice 不再包含 `view` / `returnStack`）；`toggleFeeds` / `closeSettings` / `closeExplore` / `closeSourcePack` 仅作为 store 根上的薄兼容别名保留 |
 | 通知 | `notices` / `noticeDurationMs` | notify / dismissNotice / pauseNotice / resumeNotice / clearNotices / setNoticeDurationMs | 允许读 `now()`；定时器与暂停剩余毫秒放**模块内 Map**、不进 state。`noticeDurationMs` 与 showUnread / reading 同属视图记忆，改动经 persistView 整份落盘；队列只在入队时刻读当下时长，不回溯已在队列里的通知。`flushViewMemory` 调 `clearNotices()`（同一处 cleanup、职责分开） |
  *
  * **2026-11-30 起这张表由编译器守**：每个 `*ActionHost` 的 `get` / `set` 只收 `StateSlice<…>`，
  * 没列进切片的字段读写都编译不过；跨域写入在切片里显式登记（与上表的例外逐条对应）。
  *
- * `view` / `article` 是跨域呈现状态：列表的 openArticle / retryArticle / closeArticle 与 setFilter、
- * 搜索的 submitSearch、导航的 selectNav（经列表域入口）、toggleFeeds 与设置域的 open/closeSettings
- * 都会写 —— 它不属于任何一块的私有 state。`returnStack` 与 `view` 同一条：进入管理页的
- * `enterManagementView` 在根上统一写两者，各域只调入口、不各自拼 set({ view })。
+ * `view` / `returnStack` / `articleScroll` 与离开 `explore` 的清理全部收口在 `view-navigation.ts`，
+ * 动作域不再各自拼 `set({ view })` 或 `set({ returnStack })`，`store.set` 也不再藏全局清理钩子。
 
  *
  * `loadError`（FR-03 03）同样是列表 / 搜索共用的呈现状态：列表首屏、续页与搜索各写各的失败。
@@ -540,53 +526,13 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
   const emit = (): void => { for (const listener of listeners) listener() }
   const set = (patch: Partial<ReaderState>): void => {
     state = { ...state, ...patch }
-    /**
-     * 探索状态是视图私有的（R8b 04 / D14）：凡是把 view 移出 explore 的写入，都整份丢弃。
-     *
-     * 为什么放在唯一写入口而不是只写在 closeExplore 里：Esc 之外还有工具栏的设置 / F（订阅管理）
-     * 两条离开路径；只在 Esc 清会让「关闭即清掉」只在一个入口成立，旧目录与表单草稿会一直占着内存。
-     */
-    if (state.view !== 'explore' && state.explore !== undefined) state = { ...state, explore: undefined }
     emit()
   }
 
   const get = (): ReaderState => state
 
-  /** 管理页的三种目标视图：进入它们时压来源视图；探索同样压来源、但自身永不入栈（D14）。 */
-  type ManagementView = Extract<ReturnView, 'feeds' | 'settings' | 'sourcePack'>
-
-  /**
-   * 弹一次返回栈：所有返回入口（Esc / 页内返回按钮 / 再按一次入口键）共用这一处。
-   *
-   * 空栈兜底回列表，且**不**把 list 压回去：否则「列表 → 订阅 → 返回 → 返回」会多出一层
-   * 不可达的旧历史，下一次进入管理页的返回目标会莫名其妙地变成列表。
-   */
-  const goBack = (): void => {
-    const outcome = popReturn(state.returnStack)
-    set({ view: outcome.view, returnStack: outcome.stack })
-  }
-
-  /**
-   * 进入管理页的统一入口（spec §4.2）：三个 push 入口都走它，别各写一份 set({ view })。
-   *
-   * 三条规则在这里收口：
-   *  ① 已在该视图时再按同一入口 = 弹栈（旧的 toggle 语义，现在与返回共用一条路径）；
-   *  ② 从探索进入不压栈 —— 探索离开即丢弃（D14），压进去的返回目标只会是空白主栏；
-   *  ③ 从探索进入时，若栈顶恰好就是这个目标（探索的来处），弹掉它：留下就是自指的一层，
-   *     返回会原地不动（`feeds → 探索 → F` 这条真实出口）。
-   *
-   * @returns 是否真的进入了目标视图（false = 刚才那一下是弹栈，调用方不要再触发取数）
-   */
-  const enterManagementView = (target: ManagementView): boolean => {
-    if (state.view === target) { goBack(); return false }
-    if (state.view === 'explore') {
-      const stack = state.returnStack[state.returnStack.length - 1] === target
-        ? state.returnStack.slice(0, -1)
-        : state.returnStack
-      set({ view: target, returnStack: stack })
-    } else set({ view: target, returnStack: pushReturn(state.returnStack, state.view) })
-    return true
-  }
+  // 视图切换、返回栈、离开 explore 清空 explore 与正文滚动记忆的唯一深模块。
+  const viewNav = createViewNavigation({ get, set })
 
   /**
    * FR-03 01 通知的模块内状态：定时器、暂停剩余毫秒、暂停深度。
@@ -777,43 +723,6 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
   let listScrollTouched = false
   /** 写盘串行化：记忆按用户动作的先后收敛，不能让两个在飞的请求乱序落库（后发的先到 ⇒ 记忆回退）。 */
   let viewWriteChain: Promise<void> = Promise.resolve()
-
-  /**
-   * 正文滚动记忆（R16 04）：**刻意停在模块内**，与列表滚动位置同型（不进 ReaderState、不落盘）。
-   *
-   * 为什么不进 state：滚动事件一秒几十次，进 state 等于每帧重渲染整个阅读器，而界面没有任何
-   * 一处读它。为什么**必须**在滚动监听里持续记、而不是卸载时量一次：卸载 cleanup 量的是已经
-   * 脱离文档的节点，scrollHeight / clientHeight 都是 0，比例会变成 0（阅读进度写入恒 0 的同一个坑，
-   * 见 spec §1.5）。滚动过程中记，最后一次滚动就是读者离开时看到的位置。
-   *
-   * 形状带 itemId 与 contentVersion：命中要求两者都相同；回退态正文没有版本，用 undefined 表示。
-   * 同时记 top 与 ratio：top 用于立即落位，ratio 用于图片懒加载把内容撑高后按同一段文字补正。
-   */
-  let articleScroll: ArticleScrollMemory | undefined
-
-  /** 记录正文滚动位置（只有滚动监听该调它；见上面那段「为什么不能在卸载时量」）。 */
-  const rememberArticleScroll = (itemId: string, contentVersion: string | undefined, top: number, ratio: number): void => {
-    if (!Number.isFinite(top) || top < 0) return
-    if (!Number.isFinite(ratio) || ratio < 0 || ratio > 1) return
-    articleScroll = { itemId, contentVersion, top, ratio }
-  }
-
-  /** 读正文滚动记忆：itemId 与 contentVersion 都相同才算命中（两个 undefined 也按严格相等匹配）。 */
-  const articleScrollFor = (itemId: string, contentVersion: string | undefined): ArticleScrollMemory | undefined => {
-    const saved = articleScroll
-    if (saved === undefined) return undefined
-    if (saved.itemId !== itemId || saved.contentVersion !== contentVersion) return undefined
-    return saved
-  }
-
-  /**
-   * 丢弃正文滚动记忆（R16 04 的**唯一**清空出口）。
-   *
-   * 调用点：closeArticle、leaveTransientViews（含 feeds 分支）、openArticle / stepArticle 换篇、
-   * flushViewMemory（面板卸载）。离开那个上下文之后，旧位置不再指向读者看到的内容；
-   * 留着只会让下一次打开从半截开始。
-   */
-  const clearArticleScroll = (): void => { articleScroll = undefined }
 
   /**
    * 阅读位置的去抖窗口（R2-01）。
@@ -1049,7 +958,7 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
     listScrollTouched = false
     restoredListScrollTop = undefined
     // 面板卸载 = 本次会话结束：正文位置也不能留到下一次挂载（R16 04）。
-    clearArticleScroll()
+    viewNav.clearArticleScroll()
     if (state.displayWindow !== 'all') set({ displayWindow: 'all' })
   }
 
@@ -1113,13 +1022,13 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
     currentListVersion: () => listVersion,
     reload: () => listActions.load('overview'),
     refreshDuplicateHints,
-    // 搜索提交也会离开旧正文（spec §4.2 的清栈点之一）：正文位置同一条清空出口。
-    clearArticleScroll,
+    // 搜索提交也会离开临时视图与旧正文（spec §4.2 的清栈点之一）：统一经 viewNav 收口。
+    leaveForNewScope: viewNav.leaveForNewScope,
   })
 
   // 列表域工厂：setFilter 要清搜索结果（reset 只能经搜索域的入口），所以建在搜索域之后；
   // 导航域又反过来借它的 setFilter / relocateSelection —— 工厂之间只传闭包，不含执行期副作用。
-  const { actions: listActions, relocateSelection, leaveTransientViews, clearFeedRefreshCountdown } = createListActions({
+  const { actions: listActions, relocateSelection, clearFeedRefreshCountdown } = createListActions({
     get, set, persistView, rpc: deps.rpc, log: deps.log,
     now: deps.now, setTimeout: deps.setTimeout, clearTimeout: deps.clearTimeout, open: deps.open,
     rememberSelection,
@@ -1129,8 +1038,8 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
     viewMemory: { restored: () => viewRestored, read: readViewPreferences, apply: applyRestoredView },
     refreshDuplicateHints,
     notify,
-    // 正文滚动记忆的清理跟着「正文动作 / 切作用域」走：那些入口都在列表域里。
-    clearArticleScroll,
+    // 视图切换与正文滚动记忆统一由 viewNav 管理。
+    viewNav,
   })
 
   // OPML 域放在最后（const，与搜索/标签同形）。
@@ -1149,8 +1058,7 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
   const navActions = createNavActions({
     get, set, reload: () => listActions.load('overview'), persistView, relocateSelection, searchActions,
     setFilter: listActions.setFilter,
-    leaveTransientViews,
-    enterManagementView,
+    leaveForNewScope: viewNav.leaveForNewScope,
   })
 
   const feedActions = createFeedActions({
@@ -1159,7 +1067,7 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
 
   // 设置域（R11 01）：只读快照 + 视图开关。写路径是 02 票的 saveSettings。
   const settingsActions = createSettingsActions({
-    get, set, rpc: deps.rpc, log: deps.log, notify, enterManagementView, goBack,
+    get, set, rpc: deps.rpc, log: deps.log, notify, enterManagement: viewNav.enterManagement,
   })
 
   // 翻译域（R7 01）：只写 translations；正文块本身归 article，动作只读不写。
@@ -1182,7 +1090,7 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
 
   // 探索域（R8b 04）：订阅只经 feedActions.addFeed（唯一入口），探索自己不碰 feeds 真相。
   const sourcePackActions = createSourcePackActions({
-    get, set, rpc: deps.rpc, now: deps.now, notify, enterManagementView, goBack,
+    get, set, rpc: deps.rpc, now: deps.now, notify, enterManagement: viewNav.enterManagement,
     // 导入所选走宿主 opmlImport 写完订阅后，订阅列表必须重取（与 opml-actions.importOpml 一致）。
     reload: () => listActions.load('overview'),
   })
@@ -1205,7 +1113,7 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
 
   const exploreActions = createExploreActions({
     get, set, rpc: deps.rpc, addFeed: feedActions.addFeed,
-    persistView, notify, goBack,
+    persistView, notify, enterExplore: viewNav.enterExplore,
     saveRsshubHideNsfw: settingsActions.saveRsshubHideNsfw,
     // 探索行也必须走**根上的组合动作**：只有它把写盘失败发成错误通知（`settingsActions.
     // hideRsshubNamespace` 自己只记一行日志）。这里曾经传的是裸动作，于是探索页隐藏站点失败时
@@ -1232,12 +1140,19 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
     /** 取一次恢复的滚动位置（按传入的最大可滚位置夹取）；取过即清空，用户已滚过则放弃。 */
     takeListScrollTop,
     /**
-     * 正文滚动位置（R16 04）：只存内存、不触发渲染、不写盘。
-     * 恢复与清空的判据都在 store 闭包里 —— 多个 store 实例之间天然隔离。
+     * 视图导航与正文滚动记忆（R16 03 / R16 04）：全部收口在 view-navigation 模块内，
+     * 多个 store 实例之间天然隔离。四个旧返回入口保留为薄兼容别名，避免破坏既有调用面。
      */
-    rememberArticleScroll,
-    articleScrollFor,
-    clearArticleScroll,
+    goBack: viewNav.goBack,
+    backLabel: viewNav.backLabel,
+    closeArticle: viewNav.closeArticleView,
+    rememberArticleScroll: viewNav.rememberArticleScroll,
+    articleScrollFor: viewNav.articleScrollFor,
+    clearArticleScroll: viewNav.clearArticleScroll,
+    toggleFeeds: (): void => { viewNav.enterManagement('feeds') },
+    closeSettings: viewNav.goBack,
+    closeExplore: viewNav.goBack,
+    closeSourcePack: viewNav.goBack,
     ...navActions, ...opmlActions, ...feedActions,
     hideNamespace,
     notify, dismissNotice, pauseNotice, resumeNotice, clearNotices,

@@ -25,7 +25,6 @@ import type {} from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import { createReaderStore, nextExpandedOf, relativeTime, useReaderStore, VIRTUAL_VIEWS, type Filter, type MarkAllRange, type ReaderState, type ReaderStore, type ReaderStoreDeps } from './store.js'
-import { backLabelOf } from './return-stack.js'
 import { DISPLAY_WINDOW_OPTIONS, displayWindowNameOf, unreadCountTextOf } from './window-control.js'
 import { todayDividerIndexOf } from '../today-divider.js'
 import { translationEntryOf } from './translate-actions.js'
@@ -42,9 +41,6 @@ export { RpcError } from './rpc-error.js'
 // tests/keyboard-routing.test.mjs 用 vm 加载 lib/client.js 后从这里取它来驱动那 10 处 view 守卫。
 // ⚠️ 它**不是**运行时需要的导出 —— 删掉它，键盘功能照常，只是那组守卫失去单测。
 export { routeKey } from './keyboard-routing.js'
-// **仅供单测取用**：有界返回栈的纯函数（R16 03 / ADR-0013）。与 routeKey 同一条理由 ——
-// client 半只出单文件 bundle，tests/return-stack.test.mjs 只能从入口取它。
-export { pushReturn, popReturn, backLabelOf, RETURN_STACK_LIMIT } from './return-stack.js'
 // 左栏宽度：横向 flex 布局与本组件共用同一个常量（feed-nav.tsx），分散写会出现 1px 的缝
 export { LEFT_NAV_WIDTH } from './feed-nav.js'
 // **仅供单测取用**：源包 → OPML 的客户端最小序列化器（src/client/source-pack-opml.ts）。
@@ -847,8 +843,8 @@ export function createReader(store: ReaderStore): () => ReactNode {
   return function Reader(): ReactNode {
     const state = useReaderStore(store)
     // 返回按钮文案按弹栈目标写（R16 03 / ADR-0013）：栈顶是正文就写「返回正文」，
-    // 空栈才是「返回列表」。三个管理页共用同一份判据，不在各自组件里猜。
-    const backLabel = backLabelOf(state.returnStack)
+    // 空栈才是「返回列表」。四个非阅读页共用 view-navigation 同一份判据。
+    const backLabel = store.backLabel()
     const [root, setRoot] = useState<HTMLDivElement | null>(null)
     /**
      * 列表滚动容器句柄。**刻意不用 useState**：useRef 的身份跨渲染稳定，读的永远是最新的 .current。
@@ -1345,7 +1341,7 @@ export function createReader(store: ReaderStore): () => ReactNode {
             onCreateTag={(name) => { void store.createTag(name) }}
             onRenameTag={(id, name) => { void store.renameTag(id, name) }}
             onDeleteTag={(id) => { void store.deleteTag(id) }}
-            onBack={() => store.toggleFeeds()}
+            onBack={() => store.goBack()}
             backLabel={backLabel}
             exploreAvailable={exploreAvailable}
             onExplore={openExplore}
@@ -1414,7 +1410,7 @@ export function createReader(store: ReaderStore): () => ReactNode {
             onDraftValue={store.setExploreDraftValue}
             onBuild={() => { void store.buildExploreAddress() }}
             onAdd={() => { void store.addExploreSubscription() }}
-            onBack={() => store.closeExplore()}
+            onBack={() => store.goBack()}
             backLabel={backLabel}
           />
         )}
@@ -1437,7 +1433,7 @@ export function createReader(store: ReaderStore): () => ReactNode {
             onToggleSelect={store.toggleSourcePackSelection}
             onImport={() => { void store.importSelectedSourcePack() }}
             onRestoreSeed={() => { void store.restoreSourcePackSeed() }}
-            onBack={store.closeSourcePack}
+            onBack={store.goBack}
             backLabel={backLabel}
           />
         )}
@@ -1457,7 +1453,7 @@ export function createReader(store: ReaderStore): () => ReactNode {
             onNoticeDuration={store.setNoticeDurationMs}
             translationInfo={state.translationInfo}
             onSaveTranslateRoute={(patch) => store.saveTranslateRoute(patch)}
-            onClose={() => store.closeSettings()}
+            onClose={() => store.goBack()}
             backLabel={backLabel}
             onDismissWarning={() => store.dismissSettingsWarning()}
             onSave={(key, value) => store.saveSetting(key, value)}

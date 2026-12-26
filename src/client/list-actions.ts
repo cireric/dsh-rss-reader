@@ -30,6 +30,7 @@ import { reconcileNavWithCatalog } from './nav-model.js'
 import { relativeTime } from './relative-time.js'
 import { displayWindowRequestOf, type DisplayWindowRequest } from './window-control.js'
 import type { NoticeLevel } from './notices.js'
+import type { ViewNavigation } from './view-navigation.js'
 import type { Filter, MarkAllRange, ReaderState, ReaderStoreDeps, StateSlice } from './store.js'
 
 /** 「全部标记已读」的撤销窗口（跟着 undo 状态走，所以在列表域这一侧）。 */
@@ -43,19 +44,19 @@ export interface ListActionHost {
   //   账目（unread / perFeedUnread / unreadSplit / accountWindow 只由回包整份覆盖）；
   //   订阅行内刷新（feedRefreshBusy / feedRefreshNextAt）；
   //   overview 整份落地（feeds / folders / tags）；
-  //   跨域呈现（view / article，切过滤 / 切档退出正文与设置页）。
+  //   视图迁移与返回栈已收进 viewNav，这里不再持有 view / returnStack / explore 写权限。
   get: () => StateSlice<
     | 'article' | 'displayWindow' | 'feedRefreshBusy' | 'feedRefreshNextAt' | 'feeds' | 'filter'
     | 'items' | 'loading' | 'loadingMore' | 'markAllRange' | 'navCursor' | 'navSelection' | 'nextCursor'
-    | 'perFeedUnread' | 'returnStack' | 'search' | 'selectedId' | 'undo' | 'unread' | 'view'
+    | 'perFeedUnread' | 'search' | 'selectedId' | 'undo' | 'unread'
   >
   /** 与宿主的唯一通道（账目动作、取数与正文都走它）。 */
   rpc: ReaderStoreDeps['rpc']
   set: (patch: Partial<StateSlice<
-    | 'accountWindow' | 'article' | 'displayWindow' | 'explore' | 'feedRefreshBusy' | 'feedRefreshNextAt'
+    | 'accountWindow' | 'article' | 'displayWindow' | 'feedRefreshBusy' | 'feedRefreshNextAt'
     | 'feeds' | 'filter' | 'folders' | 'items' | 'layout' | 'loadError' | 'loading' | 'loadingMore'
-    | 'markAllRange' | 'navCursor' | 'navSelection' | 'nextCursor' | 'perFeedUnread' | 'returnStack' | 'selectedId'
-    | 'showUnread' | 'tags' | 'undo' | 'unread' | 'unreadSplit' | 'view'
+    | 'markAllRange' | 'navCursor' | 'navSelection' | 'nextCursor' | 'perFeedUnread' | 'selectedId'
+    | 'showUnread' | 'tags' | 'undo' | 'unread' | 'unreadSplit'
   >>) => void
   /** 切过滤是「关键动作」：要写视图记忆（persistView 的归属仍按票据 05 的裁定留在 store）。 */
   persistView: () => void
@@ -97,17 +98,15 @@ export interface ListActionHost {
   /** 外部浏览器打开（v 键）。 */
   open: (url: string) => void
   /**
-   * 丢弃正文滚动记忆（R16 04）：退出正文 / 切作用域 / 换篇之后，旧位置不再指向读者看到的内容。
-   *
-   * 实现住在 store 闭包（与列表滚动记忆同型，不进 ReaderState），列表域只负责在正确的时点调用。
+   * 视图切换与正文滚动记忆入口（R16 03 / R16 04）：列表域不直接写 view / returnStack / explore。
    */
-  clearArticleScroll: () => void
+  viewNav: Pick<ViewNavigation, 'openArticleView' | 'leaveForNewScope' | 'clearArticleScroll'>
 }
 
 export function createListActions(host: ListActionHost) {
   const {
     get, set, rpc, persistView, rememberSelection, search, nextListVersion, currentListVersion, viewMemory,
-    refreshDuplicateHints, log, now, setTimeout, clearTimeout, open, notify, clearArticleScroll,
+    refreshDuplicateHints, log, now, setTimeout, clearTimeout, open, notify, viewNav,
   } = host
 
   /**
@@ -162,55 +161,14 @@ export function createListActions(host: ListActionHost) {
   }
 
   /**
-   * 切作用域必须退出「临时呈现视图」（正文 / 设置页）—— `selectNav` / `setFilter` / `setWindow`
-   * 共用的唯一入口。
-   *
-   * **病象**：正在看正文时点另一个源 / 文件夹 / 标签，或切「未读 / 星标」过滤，右栏仍停在上一篇——
-   * 它已经不属于当前作用域，读者看到的是「作用域变了、内容却没变」的自相矛盾。设置页同理：
-   * 左栏点了没反应，用户只会认为坏了（spec D21）。
-   *
-   * **根因**：这几个动作只改作用域状态，没人收回跨域呈现状态 `view` / `article`。两样必须一起清：
-   * 正文面的唯一真相是 `article.itemId`，只把 `view` 改回列表会留下旧 `article`，而在途的正文回包
-   * 仍会命中 `loadArticle` 的 `get().article?.itemId` 守卫，把一篇已经离开作用域的文章重新画回来。
-   *
-   * **为什么名字不叫 leaveArticleForScope**：R11 01 起它还要收设置页；叫「退出正文」会让下一个人
-   * 在 settings 分支上误以为这里只该管 article。设置页没有「内容快照」要清（`settings` 保留着，
-   * 下次进入先用旧值再刷新），所以只需把 view 落回列表。
-   *
-   * **边界**：只接这三个入口。视图恢复、Esc 关闭（`closeArticle`）与搜索提交各有自己的语义，
-   * 不要顺手接上来 —— 关闭正文后保留 `article` 是阅读进度落盘要用的。
-   *
-   * **返回栈（R16 03 / ADR-0013）**：点左栏导航 / 切过滤 / 切时间窗 = 进入新作用域，旧的返回栈
-   * 全部作废（新作用域与旧正文无关），所以在同一个入口里一并清空。`feeds` 分支是本次补的：
-   * 它此前不在表里，导致订阅页点左栏没反应，验收 #6 过不了。
-   */
-  const leaveTransientViews = (): void => {
-    // 进入新作用域 = 旧正文（无论此刻还停在哪个管理页）的位置都不再有意义（R16 04）。
-    clearArticleScroll()
-    const view = get().view
-    if (view === 'article') set({ view: 'list', article: undefined, returnStack: [] })
-    // 设置页与探索都是「跨域呈现」：左栏导航 / 切过滤 / 切档必须收回列表。
-    // 探索没有内容快照要留（整份 explore 随视图丢弃，D14），所以连状态一起清。
-    else if (view === 'feeds') set({ view: 'list', returnStack: [] })
-    else if (view === 'settings') set({ view: 'list', returnStack: [] })
-    else if (view === 'explore') set({ view: 'list', explore: undefined, returnStack: [] })
-    // 精选源同理：切源 / 切过滤时不能停在一个「只属于上一次作用域」的面板上。
-    else if (view === 'sourcePack') set({ view: 'list', returnStack: [] })
-    // 已经在列表时也可能留着栈（例如刚弹回列表的上一帧）：清栈是「进入新作用域」的语义，
-    // 与视图是否有变化无关。没有栈就不写，避免制造一次空 set。
-    else if (get().returnStack.length > 0) set({ returnStack: [] })
-  }
-
-  /**
    * 切换全局过滤（顶栏那组按钮 / 左栏虚拟视图三行 / 键盘打开虚拟视图行都走它）。
    *
    * 光标同步（2026-10-10 任务 6 返工）：换 filter 就是「当前项换了一行」，光标跟着落到那一行，
-   * 否则键盘接着 shift+n 会从旧位置跳。**无条件同步**是一条规则、没有特例：光标只表示「我停在哪行」，
-   * 而「哪一行此刻生效」由 selected 标记独立表达（选着源时它仍亮在源那一行 —— 规格 §2.1 的叠加）。
+   * 否则键盘接着 shift+n 会从旧位置跳。**无条件同步**是一条规则、没有特例。
    */
   const setFilter = (filter: Filter): void => {
     // 换过滤也是换作用域：正文里切「未读 / 星标」必须回列表，旧文章不属于新过滤。
-    leaveTransientViews()
+    viewNav.leaveForNewScope()
     set({ filter, navCursor: { kind: 'filter', filter } })
     relocateSelection()
     persistView()
@@ -1022,7 +980,8 @@ export function createListActions(host: ListActionHost) {
   const loadArticle = async (itemId: string): Promise<void> => {
     const item = get().items.find((entry) => entry.id === itemId)
     if (item === undefined || item.link === '') return
-    set({ view: 'article', selectedId: item.id, article: { itemId: item.id, loading: true } })
+    set({ selectedId: item.id, article: { itemId: item.id, loading: true } })
+    viewNav.openArticleView()
     activate(item.id)
     try {
       const result = await rpc('article', { itemId: item.id })
@@ -1124,7 +1083,7 @@ export function createListActions(host: ListActionHost) {
     const targetId = itemId ?? get().selectedId
     if (targetId === undefined) return
     // 新一次打开是新的阅读会话：上一次的正文位置（含同一条目）不能带进来（R16 04）。
-    clearArticleScroll()
+    viewNav.clearArticleScroll()
     await loadArticle(targetId)
   }
 
@@ -1159,15 +1118,9 @@ export function createListActions(host: ListActionHost) {
     const target = list[index + delta]
     if (target === undefined) return false
     // 换篇 = 离开上一篇：它的位置不再属于当前正文面（R16 04）。边界按上一条守卫停住，不清。
-    clearArticleScroll()
+    viewNav.clearArticleScroll()
     void loadArticle(target.id)
     return true
-  }
-
-  const closeArticle = (): void => {
-    // 退出正文到列表：正文位置随「这一次阅读」结束而丢弃（R16 04）。
-    clearArticleScroll()
-    set({ view: 'list' })
   }
 
   /**
@@ -1242,7 +1195,7 @@ export function createListActions(host: ListActionHost) {
     const state = get()
     if (state.search !== undefined) return
     if (state.displayWindow === displayWindow) return
-    leaveTransientViews()
+    viewNav.leaveForNewScope()
     set({ displayWindow, items: [], selectedId: undefined, nextCursor: undefined, loadingMore: false })
     await load('overview')
   }
@@ -1252,12 +1205,10 @@ export function createListActions(host: ListActionHost) {
     actions: {
       visible, setFilter, setWindow, setLayout, setMarkAllRange, setShowUnread, select, selectRelative,
       markRead, activate, openSelected, toggleStar, toggleKeepUnread, toggleRead, markAllPlan, countMarkAllCandidates, markAllRead, undoMarkAll,
-      load, refreshFeed, loadMore, cleanup, cleanupPreview, openArticle, retryArticle, exportArticle, closeArticle, stepArticle, canStepArticle, saveArticleProgress,
+      load, refreshFeed, loadMore, cleanup, cleanupPreview, openArticle, retryArticle, exportArticle, stepArticle, canStepArticle, saveArticleProgress,
     },
     /** 跨域入口：选中重落。nav-actions 与视图恢复共用，刻意不上 ReaderStore 的公开面。 */
     relocateSelection,
-    /** 跨域入口：切作用域前退出正文 / 设置页。setFilter 与 setWindow 在同文件直调，nav-actions 的 selectNav 经 host 注入。 */
-    leaveTransientViews,
     /** 面板卸载时清掉冷却倒计时（FR-02 §3.8：不留泄漏的定时器）。 */
     clearFeedRefreshCountdown,
   }

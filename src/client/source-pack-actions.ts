@@ -85,9 +85,8 @@ export interface SourcePackState {
 }
 
 export interface SourcePackActionHost {
-  // 跨域登记：view（进入 / 退出精选源页）。
-  get: () => StateSlice<'sourcePack' | 'view'>
-  set: (patch: Partial<StateSlice<'sourcePack' | 'view'>>) => void
+  get: () => StateSlice<'sourcePack'>
+  set: (patch: Partial<StateSlice<'sourcePack'>>) => void
   rpc: ReaderStoreDeps['rpc']
   now: ReaderStoreDeps['now']
   /** 统一通知队列（FR-03 05）：成功回执与动作失败都走这里，旧 notice / error 字段已删除。 */
@@ -98,9 +97,7 @@ export interface SourcePackActionHost {
    * 进入管理页的统一入口（R16 03 / ADR-0013）：压栈 + 已在该视图 = 弹栈。
    * 返回值 false 表示这一下其实是弹栈，调用方不要再重新取清单。
    */
-  enterManagementView: (view: 'sourcePack') => boolean
-  /** 所有返回入口共用的弹栈（空栈兜底回列表）。 */
-  goBack: () => void
+  enterManagement: (view: 'sourcePack') => boolean
 }
 
 /** 打开视图时的空状态：种子元信息先留空（宿主回包立刻填），清单在飞。 */
@@ -143,7 +140,7 @@ function withSnapshot(state: SourcePackState, snapshot: SourcePackSnapshot): Sou
 }
 
 export function createSourcePackActions(host: SourcePackActionHost) {
-  const { get, set, rpc, now, reload, notify, enterManagementView, goBack } = host
+  const { get, set, rpc, now, reload, notify, enterManagement } = host
 
   const load = async (): Promise<void> => {
     const current = get().sourcePack
@@ -177,7 +174,7 @@ export function createSourcePackActions(host: SourcePackActionHost) {
    * `enterManagementView` 收口，否则「从正文 → 订阅 → 精选源」返回时会丢掉订阅那一层。
    */
   const openSourcePack = (): void => {
-    if (!enterManagementView('sourcePack')) return
+    if (!enterManagement('sourcePack')) return
     // 保留上一次的清单，打开时后台刷新：79+ 条不算大，但「每次打开都先闪一屏空清单」是可感知的。
     const existing = get().sourcePack
     set({
@@ -193,9 +190,6 @@ export function createSourcePackActions(host: SourcePackActionHost) {
     })
     void load()
   }
-
-  /** 关闭精选源 = 弹返回栈（空栈兜底回列表）。 */
-  const closeSourcePack = (): void => { goBack() }
 
   const setSourcePackQuery = (q: string): void => {
     const state = get().sourcePack
@@ -502,7 +496,7 @@ export function createSourcePackActions(host: SourcePackActionHost) {
   }
 
   return {
-    openSourcePack, closeSourcePack, loadSourcePack: load,
+    openSourcePack, loadSourcePack: load,
     setSourcePackQuery, setSourcePackCategory, toggleSourcePackSelection,
     importSelectedSourcePack,
     openSourcePackForm, closeSourcePackForm, setSourcePackDraft,

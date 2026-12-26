@@ -756,7 +756,8 @@ export const MUTATIONS = [
     // 2026-11-27 R15 08：新增 sourcePack 分支后按产物重锚（仍只抹 article 那一支）。
     // 2026-12-02 R16 03：leaveTransientViews 增补 feeds 分支并清返回栈，按产物再重锚；
     // 仍只抹 article 那一支 —— 不能让一条变异顺带带走 settings / feeds / explore 的判据。
-    from: '\t\t\t\tif (view === "article") set({\n\t\t\t\t\tview: "list",\n\t\t\t\t\tarticle: void 0,\n\t\t\t\t\treturnStack: []\n\t\t\t\t});',
+    // 2026-12-26 #c3：leaveTransientViews 收口为 view-navigation.ts 的 leaveForNewScope，按产物重锚。
+    from: '\t\t\t\tif (view === "article") commitTransition("list", {\n\t\t\t\t\tarticle: void 0,\n\t\t\t\t\treturnStack: []\n\t\t\t\t});',
     to: '\t\t\t\tif (view === "article") {\n\t\t\t\t}' },
   // 每源未读数的**键域**（2026-10-10）。左栏角标按 feeds 表逐行渲染，键域必须严格 = feeds 表：
   // 删掉「以 feeds 表铺 0」后，0 未读的源会丢键，那一行变成「角标空白」而不是「角标 0」——
@@ -786,7 +787,7 @@ export const MUTATIONS = [
     to: '...{ "data-rss-nav-badge": String(unread) },' },
   { id: 'client-左栏角标改用派生', file: 'lib/client.js',
     judges: ['scroll-dom.test.mjs'],
-    judgeTests: ['左栏渲染：虚拟视图三行 + 每个订阅源一行', '隐藏未读计数时左栏角标也消失（GR spec 不变量 8）'],
+    judgeTests: ['左栏渲染：虚拟视图三行 + 每个订阅源一行（精选源入口在订阅管理页，不在左栏）', '隐藏未读计数时左栏角标也消失（GR spec 不变量 8）'],
     from: 'const unread = perFeedUnread[feed.id];',
     to: 'const unread = 0;' },
   // 折叠必须「不占宽度」（任务 3 的精确取值）：退回「渲染但宽 0」会留下一条右边框的缝，
@@ -1073,10 +1074,10 @@ export const MUTATIONS = [
     to: 'relocateSelection();\n\t\t\t\tresetSearchPage();\n\t\t\t\tconst scopeChanged = current.kind !== "virtual" || next.kind !== "virtual";' },
   { id: 'persist-toggleNav 不写盘', file: 'lib/client.js',
     judges: ['nav-persistence.test.mjs'],
-    judgeTests: ['记住上次选中的导航项、filter 与左栏显隐，重开后恢复', '写盘失败必须可见：进 error 而不是被吞掉', '恢复是异步的：用户在它到达之前的手势不会被旧记忆盖掉（整份让位）', '只在关键动作时写盘：移动光标（每次按键）不产生写入'],
-    // 2026-11-15 重锚：导航动作搬进 nav-actions.ts 后，state. 变成 get()。
+    judgeTests: ['记住上次选中的导航项、filter 与左栏显隐，重开后恢复', '写盘失败必须可见：发 error 通知而不是被吞掉', '恢复是异步的：用户在它到达之前的手势不会被旧记忆盖掉（整份让位）', '只在关键动作时写盘：移动光标（每次按键）不产生写入'],
+    // 2026-11-15 重锚：导航动作搬进 nav-actions.ts 后，state. 变成 get()；to 同步改用 get() 避免 ReferenceError 冒充捕获。
     from: 'set({ navVisible: !get().navVisible });\n\t\t\t\tpersistView();',
-    to: 'set({ navVisible: !state.navVisible });' },
+    to: 'set({ navVisible: !get().navVisible });' },
   // ── 标读回包的每源账目（2026-10-10 两列布局任务 9 收尾）──────────────────────────
   // 这一条守的是**缺陷本体**：客户端只拿得到 maxItemsShown（300）条 items，而宿主按每源 500 条的
   // 全量表记账。标读端点只回 unread 不回 perFeedUnread 时，客户端只能拿本地增量补每源账目；
@@ -1112,7 +1113,7 @@ export const MUTATIONS = [
   // 这条变异给 'all' 重新加上那个例外，①② 会同时被它守住。
   { id: 'client-过滤行对 all 特殊对待（三个标签不一致）', file: 'lib/client.js',
     judges: ['scroll-dom.test.mjs'],
-    judgeTests: ['左栏渲染：虚拟视图三行 + 每个订阅源一行', '点击某个源：右栏列表只剩该源条目', '选了「未读」再选源：源与过滤两条轴各自生效，未读行仍亮着（用户实测反馈）', 'shift+n / shift+p 在左栏导航里移动选中（不是右栏文章列表的 j/k）'],
+    judgeTests: ['左栏渲染：虚拟视图三行 + 每个订阅源一行（精选源入口在订阅管理页，不在左栏）', '点击某个源：右栏列表只剩该源条目', '选了「未读」再选源：源与过滤两条轴各自生效，未读行仍亮着（用户实测反馈）', 'shift+n / shift+p 在左栏导航里移动选中（不是右栏文章列表的 j/k）'],
     from: 'const selected = filter === view.key;',
     to: 'const selected = filter === view.key && filter !== "all";' },
   // 失败标记必须只反映**最近一次**结果（2026-10-10 用户实测：横幅一直写「月光博客（HTTP 502）」，
@@ -1976,7 +1977,9 @@ export const MUTATIONS = [
   { id: 'client-probe-Esc 订阅页', file: 'lib/client.js',
     judges: ['keyboard-routing.test.mjs'],
     judgeTests: ['C4-b 判定：订阅管理页按 Esc 不得穿透成 toggleFeeds'],
-    from: 'if (view === "feeds") {', to: 'if (false) {' },
+    // #c3：四个非阅读 / 管理视图收拢为 `if (view !== "list") store.goBack()`，变异只跳过 feeds。
+    from: '\t\t\t\t\tif (view !== "list") {\n\t\t\t\t\t\tevent.preventDefault();\n\t\t\t\t\t\tstore.goBack();\n\t\t\t\t\t\tbreak;\n\t\t\t\t\t}',
+    to: '\t\t\t\t\tif (view !== "list" && view !== "feeds") {\n\t\t\t\t\t\tevent.preventDefault();\n\t\t\t\t\t\tstore.goBack();\n\t\t\t\t\t\tbreak;\n\t\t\t\t\t}' },
   { id: 'client-probe-删 star', file: 'lib/client.js',
     judges: ['keyboard-routing.test.mjs'],
     judgeTests: ['C4-b 判定：s 键星标动作真实接线（star 分支删除时整条红）'],
@@ -3010,16 +3013,17 @@ export const MUTATIONS = [
   { id: 'settings-Esc 不回列表', file: 'lib/client.js',
     judges: ['settings-page-dom.test.mjs'],
     judgeTests: ['R11 01 退出设置页：Esc / 返回按钮 / 再点一次设置都回列表'],
-    from: '\t\t\t\t\tif (view === "settings") {\n\t\t\t\t\t\tevent.preventDefault();\n\t\t\t\t\t\tstore.closeSettings();\n\t\t\t\t\t\tbreak;\n\t\t\t\t\t}',
-    to: '\t\t\t\t\tif (view === "settings") {\n\t\t\t\t\t\tbreak;\n\t\t\t\t\t}' },
+    // #c3：Esc 分支统一走 goBack，变异只跳过 settings。
+    from: '\t\t\t\t\tif (view !== "list") {\n\t\t\t\t\t\tevent.preventDefault();\n\t\t\t\t\t\tstore.goBack();\n\t\t\t\t\t\tbreak;\n\t\t\t\t\t}',
+    to: '\t\t\t\t\tif (view !== "list" && view !== "settings") {\n\t\t\t\t\t\tevent.preventDefault();\n\t\t\t\t\t\tstore.goBack();\n\t\t\t\t\t\tbreak;\n\t\t\t\t\t}' },
   // 左栏导航不再退出设置页：点了没反应（D21 的现场）。
   // 判据是 DOM 用例「点源 / 切过滤都回列表且导航生效」。
   { id: 'settings-左栏导航不退出', file: 'lib/client.js',
     judges: ['settings-page-dom.test.mjs'],
     judgeTests: ['R11 01 左栏与过滤：设置页下点导航项或切过滤立即回列表且导航生效'],
-    // R16 03：设置分支也清返回栈，锚点随产物重锚（仍只抹 settings 那一支）。
-    from: '\t\t\t\telse if (view === "settings") set({\n\t\t\t\t\tview: "list",\n\t\t\t\t\treturnStack: []\n\t\t\t\t});',
-    to: '\t\t\t\telse if (view === "settings") { /* 变异：不退出设置页 */ }' },
+    // #c3：四个管理 / 探索分支合并进 leaveForNewScope，变异只移除 settings。
+    from: '\t\t\t\telse if (view === "feeds" || view === "settings" || view === "explore" || view === "sourcePack") commitTransition("list", { returnStack: [] });',
+    to: '\t\t\t\telse if (view === "feeds" || view === "explore" || view === "sourcePack") commitTransition("list", { returnStack: [] });' },
 
   // ── R11 02：第一个参数可写（2026-11-22）──────────────────────────────────
   // 保存时把整份生效值钉进 overrides：用户没改过的三项也被写盘，此后 patch 再也改不动它们。
@@ -4027,34 +4031,33 @@ export const MUTATIONS = [
   // 而返回次数与读者按过的入口对不上。纯函数用例直接钉 6 次压栈后的形状。
   { id: 'return-stack-上限不截断', file: 'lib/client.js',
     judges: ['return-stack.test.mjs'],
-    judgeTests: ['return-stack：最多 5 层，超出丢最早的一层'],
-    from: 'return next.length > 5 ? next.slice(next.length - 5) : next;',
+    judgeTests: ['return-stack 接线：最多 5 层，超出丢最早一层且保留重复历史'],
+    from: 'return next.length > RETURN_STACK_LIMIT ? next.slice(next.length - RETURN_STACK_LIMIT) : next;',
     to: 'return next;' },
   // 探索只作来源、不作目标（D14）：把 explore 分支改回无条件 push，从探索进订阅页再按 Esc 会弹回
   // 一块已经丢弃内容的探索主栏（验收 #12 的空白主屏）。store 用例与探索 DOM 用例同时守。
   { id: 'return-stack-探索入栈', file: 'lib/client.js',
     judges: ['return-stack.test.mjs', 'explore-view-dom.test.mjs'],
     judgeTests: [
-      'return-stack 接线：探索压的是来源视图，探索自身永不入栈',
+      'return-stack 接线：探索压来源视图、自身永不入栈，且所有离开路径都清空 explore',
       'R8b 04 键盘：探索视图里 j/k 不被接管；Esc 回到进入探索前的页面且焦点有归处',
     ],
-    from: '\t\t\t\tif (state.view === "explore") set({\n\t\t\t\t\tview: target,\n\t\t\t\t\treturnStack: state.returnStack[state.returnStack.length - 1] === target ? state.returnStack.slice(0, -1) : state.returnStack\n\t\t\t\t});\n\t\t\t\telse set({\n\t\t\t\t\tview: target,\n\t\t\t\t\treturnStack: pushReturn(state.returnStack, state.view)\n\t\t\t\t});',
-    to: '\t\t\t\tset({\n\t\t\t\t\tview: target,\n\t\t\t\t\treturnStack: pushReturn(state.returnStack, state.view)\n\t\t\t\t});' },
-  // 探索的返回必须是弹栈（R16 08）：写死回列表之后「订阅管理 → RSSHub源 → 返回」会掉到列表，
-  // 读者以为自己按错了；回来处的信息就是从 openExplore 压栈的那一刻起才存在的。
+    from: '\t\t\t\tif (current.view === "explore") commitTransition(target, { returnStack: current.returnStack[current.returnStack.length - 1] === target ? current.returnStack.slice(0, -1) : current.returnStack });\n\t\t\t\telse commitTransition(target, { returnStack: pushReturn(current.returnStack, current.view) });',
+    to: '\t\t\t\tcommitTransition(target, { returnStack: pushReturn(current.returnStack, current.view) });' },
+  // 探索必须压入来源视图（R16 08）：enterExplore 若清空返回栈，从订阅页进探索再返回会掉到列表。
   { id: 'return-stack-探索返回固定回列表', file: 'lib/client.js',
     judges: ['return-stack.test.mjs', 'explore-view-dom.test.mjs'],
     judgeTests: [
-      'return-stack 接线：探索压的是来源视图，探索自身永不入栈',
+      'return-stack 接线：探索压来源视图、自身永不入栈，且所有离开路径都清空 explore',
       'R8b 04 键盘：探索视图里 j/k 不被接管；Esc 回到进入探索前的页面且焦点有归处',
     ],
-    from: 'const closeExplore = () => {\n\t\t\t\tgoBack();\n\t\t\t};',
-    to: 'const closeExplore = () => {\n\t\t\t\tset({ view: "list", returnStack: [] });\n\t\t\t};' },
+    from: '\t\t\t\tcommitTransition("explore", {\n\t\t\t\t\texplore: initialExplore,\n\t\t\t\t\treturnStack: pushReturn(get().returnStack, from)\n\t\t\t\t});',
+    to: '\t\t\t\tcommitTransition("explore", {\n\t\t\t\t\texplore: initialExplore,\n\t\t\t\t\treturnStack: []\n\t\t\t\t});' },
   // 空栈兜底目标改成别的视图：返回栈空了以后 Esc / 返回按钮会落到一个没有来源的页面，
-  // 「列表 → 订阅 → 返回 → 返回」的终点就不再是列表。纯函数用例直接断言 popReturn([]) 的形状。
+  // 「列表 → 订阅 → 返回 → 返回」的终点就不再是列表。
   { id: 'return-stack-空栈兜底不回列表', file: 'lib/client.js',
     judges: ['return-stack.test.mjs'],
-    judgeTests: ['return-stack：空栈兜底回列表，且不把 list 压回栈里'],
+    judgeTests: ['return-stack 接线：空栈兜底回列表，且不把 list 压回栈里'],
     from: 'if (view === void 0) return {\n\t\t\t\tview: "list",\n\t\t\t\tstack: []\n\t\t\t};',
     to: 'if (view === void 0) return {\n\t\t\t\tview: "settings",\n\t\t\t\tstack: []\n\t\t\t};' },
   // 去掉「已在该视图时再按同一入口 = 弹栈」：入口按钮退化成「重复压同一个视图」，
@@ -4062,8 +4065,14 @@ export const MUTATIONS = [
   { id: 'return-stack-同视图再按不弹栈', file: 'lib/client.js',
     judges: ['return-stack.test.mjs'],
     judgeTests: ['return-stack 接线：列表 → 订阅 → 再按入口 = 回列表'],
-    from: '\t\t\t\tif (state.view === target) {\n\t\t\t\t\tgoBack();\n\t\t\t\t\treturn false;\n\t\t\t\t}',
+    from: '\t\t\t\tif (current.view === target) {\n\t\t\t\t\tgoBack();\n\t\t\t\t\treturn false;\n\t\t\t\t}',
     to: '\t\t\t\tif (false) {' },
+  // #c3：离开 explore 必须清空 explore（D14）。全局 set() 钩子已删，唯一防线在 commitTransition。
+  { id: 'view-nav-离开探索不清空探索状态', file: 'lib/client.js',
+    judges: ['return-stack.test.mjs'],
+    judgeTests: ['return-stack 接线：探索压来源视图、自身永不入栈，且所有离开路径都清空 explore'],
+    from: 'const leavingExplore = get().view === "explore" && nextView !== "explore";',
+    to: 'const leavingExplore = false;' },
 
   // ── R16 04：正文滚动记忆（spec §4.2）────────────────────────────────────────
   // 内存位置命中（itemId + contentVersion 相同）时必须**跳过**旧的阅读进度分支：去掉这个

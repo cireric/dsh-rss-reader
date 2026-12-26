@@ -111,7 +111,7 @@ function fakeStore(state = {}) {
   // routeKey 会碰到的全部动作（源码核对 `src/client/list-actions.ts` 与 `index.tsx`）
   for (const name of [
     'selectRelative', 'stepArticle', 'moveNavCursor', 'openNavCursor', 'toggleNav', 'openSelected',
-    'openArticle', 'closeArticle', 'toggleFeeds', 'refreshCount', 'setLayout', 'toggleStar',
+    'openArticle', 'closeArticle', 'goBack', 'toggleFeeds', 'refreshCount', 'setLayout', 'toggleStar',
     'toggleRead', 'markAllRead', 'markRead', 'activate',
   ]) store[name] = record(name)
   return store
@@ -383,9 +383,22 @@ test('C4-b 判定：订阅管理页按 Esc 不得穿透成 toggleFeeds', { skip 
   const h = makeCtx({ state: { view: 'feeds' } })
   if (h === undefined) return
   routeKeyOf('Escape', h)
-  // 2026-10-10 裁决后的契约：订阅页按 Esc 是**显式动作**（toggleFeeds 收订阅页），
-  // 不是 no-op —— 判据钉「它必须发生」；probe-Esc 订阅页 把该分支删掉时这条红。
-  assert.ok(h.store.calls.some(([name]) => name === 'toggleFeeds'), '订阅页 Esc 必须收订阅页（分支删除时红）')
+  // #c3 后订阅 / 设置 / 探索 / 精选源的 Esc 统一走 store.goBack() 弹栈，不再调用 toggleFeeds。
+  assert.ok(h.store.calls.some(([name]) => name === 'goBack'), '订阅页 Esc 必须走 goBack 弹栈（分支删除时红）')
+  assert.ok(!h.store.calls.some(([name]) => name === 'toggleFeeds'), '订阅页 Esc 不应再调用 toggleFeeds')
+
+  for (const view of ['explore', 'settings', 'sourcePack']) {
+    const other = makeCtx({ state: { view } })
+    routeKeyOf('Escape', other)
+    assert.deepEqual(other.store.calls, [['goBack']], `${view} 页 Esc 必须统一走 goBack`)
+  }
+  const exploreB = makeCtx({ state: { view: 'explore' } })
+  routeKeyOf('b', exploreB)
+  assert.deepEqual(exploreB.store.calls, [['goBack']], '探索页 b 键必须走 goBack')
+
+  const list = makeCtx({ state: { view: 'list' } })
+  routeKeyOf('Escape', list)
+  assert.deepEqual(list.store.calls, [], '列表页 Esc 不拦截')
 })
 
 test('C4-b 判定：s 键星标动作真实接线（star 分支删除时整条红）', { skip }, () => {

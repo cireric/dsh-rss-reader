@@ -54,9 +54,8 @@ export type ResetSettingsResult =
   | { readonly ok: false; readonly message: string }
 
 export interface SettingsActionHost {
-  // 跨域登记：view（打开 / 关闭设置页）。
-  get: () => StateSlice<'rsshubSettings' | 'settings' | 'view'>
-  set: (patch: Partial<StateSlice<'rsshubSettings' | 'rsshubSettingsError' | 'settings' | 'settingsError' | 'settingsWarningDismissed' | 'view'>>) => void
+  get: () => StateSlice<'rsshubSettings' | 'settings'>
+  set: (patch: Partial<StateSlice<'rsshubSettings' | 'rsshubSettingsError' | 'settings' | 'settingsError' | 'settingsWarningDismissed'>>) => void
   rpc: ReaderStoreDeps['rpc']
   log: ReaderStoreDeps['log']
   /** 统一通知队列（FR-03 02）：恢复默认成功不再写 `state.notice`。 */
@@ -65,13 +64,11 @@ export interface SettingsActionHost {
    * 进入管理页的统一入口（R16 03 / ADR-0013）：压栈 + 已在该视图 = 弹栈。
    * 返回值 false 表示这一下其实是弹栈，调用方别再触发一次取数。
    */
-  enterManagementView: (view: 'settings') => boolean
-  /** 所有返回入口共用的弹栈（空栈兜底回列表）。 */
-  goBack: () => void
+  enterManagement: (view: 'settings') => boolean
 }
 
 export function createSettingsActions(host: SettingsActionHost) {
-  const { get, set, rpc, log, notify, enterManagementView, goBack } = host
+  const { get, set, rpc, log, notify, enterManagement } = host
 
   /**
    * 正在飞的取数。设置页每次进入都重取（值可能被另一个入口或直接改文件变过），
@@ -318,26 +315,20 @@ export function createSettingsActions(host: SettingsActionHost) {
    * 于是从正文 / 订阅页 / 精选源进来都能回到原处。
    */
   const openSettings = (): void => {
-    if (!enterManagementView('settings')) return
+    if (!enterManagement('settings')) return
     void loadSettings()
     // 池子与 settings 是两处数据：进设置页时一并取，别让 RSSHub 分区先闪一屏空值。
     void loadRsshubSettings()
   }
 
-  /** 关闭设置页 = 弹返回栈（空栈兜底回列表，不再是固定回列表）。 */
-  const closeSettings = (): void => { goBack() }
-
-  /** 工具栏按钮与既有「订阅」按钮同型：再点一次 = 弹栈。 */
-  const toggleSettings = (): void => {
-    if (get().view === 'settings') closeSettings()
-    else openSettings()
-  }
+  /** 工具栏按钮与既有「订阅」按钮同型：enterManagement 已负责「再按一次 = 弹栈」。 */
+  const toggleSettings = (): void => { openSettings() }
 
   /** 关闭警示条只影响本次会话的显示（D17：警示不阻断任何功能）。 */
   const dismissSettingsWarning = (): void => { set({ settingsWarningDismissed: true }) }
 
   return {
-    loadSettings, loadRsshubSettings, openSettings, closeSettings, toggleSettings, dismissSettingsWarning,
+    loadSettings, loadRsshubSettings, openSettings, toggleSettings, dismissSettingsWarning,
     saveSetting, saveRsshubInstances, saveRsshubHideNsfw,
     hideRsshubNamespace, restoreHiddenNamespaces,
     saveTranslateRoute, resetSettings, testRsshub,
