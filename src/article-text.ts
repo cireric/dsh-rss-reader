@@ -35,6 +35,33 @@ export type InlineRun =
   | { readonly kind: 'code'; readonly text: string }
   | { readonly kind: 'link'; readonly text: string; readonly href: string }
 
+/** 列对齐：只认 `align` 属性的这三个值（`justify` 等一律忽略，见 article.ts 的 parseTable）。 */
+export type CellAlign = 'left' | 'center' | 'right'
+
+/**
+ * 结构化正文块。
+ *
+ * 为什么要分种类：用户要求「阅读视图尽量与原站一致」。纯文本段落无法表达「这是标题/这是图/
+ * 这是列表」，样式必然变形——图片更是被直接丢弃。
+ *
+ * 住在零 node 依赖的本模块（而非 host-only 的 `article.ts`）：纯文本投影、Markdown 投影、
+ * 翻译分块等纯模块都能直接引用块类型，不必各自重复写 `Record<string, unknown>`。
+ */
+export type ArticleBlock =
+  | { readonly kind: 'p'; readonly text: string; readonly runs?: readonly InlineRun[] }
+  | { readonly kind: 'h'; readonly level: number; readonly text: string; readonly runs?: readonly InlineRun[] }
+  | { readonly kind: 'pre'; readonly text: string }
+  | { readonly kind: 'img'; readonly src: string; readonly alt?: string; readonly caption?: string }
+  | { readonly kind: 'list'; readonly ordered: boolean; readonly items: readonly string[]; readonly itemRuns?: readonly (readonly InlineRun[])[] }
+  | { readonly kind: 'quote'; readonly text: string; readonly runs?: readonly InlineRun[] }
+  // align 的元素类型带 `undefined`：spec 决策 19a 要求「某列没声明 ⇒ 该位是 undefined」，
+  // 而决策 4 的字面写法是 Array<'left'|'center'|'right'> —— 两者只能取其一，这里取 19a
+  // （19a 是第二轮补的、且带明确判据）。整体都没声明时字段缺席，所以不会是「全 undefined 数组」。
+  | { readonly kind: 'table'; readonly header?: readonly string[]; readonly rows: readonly (readonly string[])[]; readonly align?: ReadonlyArray<CellAlign | undefined> }
+
+/** 投影函数接受的块入参：强类型 `ArticleBlock` 与存储 JSON 读回来的宽松记录均可传入。 */
+export type ArticleBlockInput = ArticleBlock | Record<string, unknown>
+
 /**
  * 一份 run 流 → 纯文本。
  *
@@ -98,11 +125,12 @@ function cellToText(value: unknown): string {
  * 入参是**块记录**而不是拆开的 `header` / `rows`：调用方手上从来只有一个块，拆开只会让每个调用点
  * 各写一遍取字段的代码（那正是本项要收口的东西）。
  */
-export function tableToText(block: Record<string, unknown>): string {
+export function tableToText(block: ArticleBlockInput): string {
+  const record: Record<string, unknown> = block
   const lines: string[] = []
-  const header = block['header']
+  const header = record['header']
   if (Array.isArray(header) && header.length > 0) lines.push(header.map(cellToText).join(' '))
-  const rows = block['rows']
+  const rows = record['rows']
   if (Array.isArray(rows)) {
     for (const row of rows) {
       if (Array.isArray(row)) lines.push(row.map(cellToText).join(' '))
@@ -114,21 +142,20 @@ export function tableToText(block: Record<string, unknown>): string {
 /**
  * 单个块 → 纯文本。
  *
- * 入参用 `Record<string, unknown>` 而不是 `ArticleBlock`：**依赖方向不能反向**——块类型住在
- * host-only 的 `article.ts`，本模块若 import 它就把 `node:crypto` 拉回来。宽松入参让
- * `readonly ArticleBlock[]` 能直接传进来（`tsc --strict` 下成立），也让搜索 worker / 存储层
- * 手上那份「从 JSON 读回来的块」不必先声明成宿主类型。
+ * 入参接受 `ArticleBlockInput`：既能直接收强类型 `ArticleBlock`，也让搜索 worker / 存储层
+ * 手上那份「从 JSON 读回来的块」不必先窄化成完整联合类型。
  */
-export function blockToText(block: Record<string, unknown>): string {
-  const kind = block['kind']
+export function blockToText(block: ArticleBlockInput): string {
+  const record: Record<string, unknown> = block
+  const kind = record['kind']
   // 图片没有正文可读，alt 是它唯一可能携带的文字（缺席即空串，不编造占位文字）
-  if (kind === 'img') return String(block['alt'] ?? '')
+  if (kind === 'img') return String(record['alt'] ?? '')
   if (kind === 'list') {
-    const items = block['items']
+    const items = record['items']
     return Array.isArray(items) ? items.map(cellToText).join(' ') : ''
   }
-  if (kind === 'table') return tableToText(block)
-  return String(block['text'] ?? '')
+  if (kind === 'table') return tableToText(record)
+  return String(record['text'] ?? '')
 }
 
 /**
@@ -139,9 +166,9 @@ export function blockToText(block: Record<string, unknown>): string {
  * 或表格的行列**：它们分布在不同的进程（搜索在 worker 线程）与不同的层（存储淘汰、Agent 工具），
  * 下次改这条规则时漏一处不会有任何断言翻红。
  *
- * 注意 `tools.ts` 里另有一个**输出 Markdown** 的 `blocksToMarkdown`：它服务「模型读 Markdown」，
+ * 注意 `article-markdown.ts` 的 `renderArticleMarkdown` 输出的是 **Markdown**（导出 / 模型工具共用）：
  * 与本函数的「统计读纯文本」是两个口径，**不许合并**。
  */
-export function blocksToText(blocks: readonly Record<string, unknown>[]): string {
+export function blocksToText(blocks: readonly ArticleBlockInput[]): string {
   return blocks.map(blockToText).join('\n')
 }

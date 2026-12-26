@@ -602,6 +602,7 @@ test('rss_read_article：表格摊成 Markdown 表格，带 runs 的块按 runs 
           ],
         },
         { kind: 'p', text: '纯文本段落', runs: [{ kind: 'strong', text: '纯文本段落' }] },
+        { kind: 'quote', text: '引用甲\n引用乙' },
       ],
     },
   })
@@ -614,6 +615,8 @@ test('rss_read_article：表格摊成 Markdown 表格，带 runs 的块按 runs 
   assert.ok(page.text.includes('| --- | --- |'), 'Markdown 表格必须有分隔行（否则渲染不成表格），实际：' + page.text)
   assert.ok(page.text.includes('[官方文档](https://ex.test/docs)'), '链接必须渲染成 [文字](href)，实际：' + page.text)
   assert.ok(page.text.includes('纯文本段落'), 'strong run 的文字必须保留（模型读不了加粗，但文字不能丢）')
+  assert.ok(!page.text.includes('**纯文本段落**'), 'agent 模式不还原 strong 样式标记（spec 决策 11）')
+  assert.ok(page.text.includes('> 引用甲\n> 引用乙'), '引用块必须保留逐行 > 前缀，实际：' + page.text)
   assert.ok(!page.text.includes('{'), '正文里不许出现 JSON 形状的 runs 残留')
 })
 

@@ -55,18 +55,18 @@ export const MUTATIONS = [
     judgeTests: ['article 端点：旧修订号的缓存被判过期 —— 回 cached:false 并重抓（不许静默给旧块）'],
     from: 'existing.article.revision === deps.revision',
     to: 'existing.article.revision !== deps.revision' },
-  // 列表项链接没进模型正文：段落能带地址、列表只剩文字（审查实测抓到的缺口）。
-  { id: 'tools-列表项链接丢失', file: 'lib/tools.js',
-    judges: ['tools.test.mjs'],
-    judgeTests: ['rss_read_article：列表项里的链接也摊成 [文字](地址)（不只是段落）'],
-    from: "const itemGroups = markdownItemRunsOf(block['itemRuns'], listItems.length);",
-    to: 'const itemGroups = undefined;' },
+  // 列表项链接没进模型正文 / 导出 Markdown：段落能带地址、列表只剩文字（#c4 已收口到 article-markdown.ts）。
+  { id: 'tools-列表项链接丢失', file: 'lib/article-markdown.js',
+    judges: ['article-markdown.test.mjs', 'tools.test.mjs'],
+    judgeTests: ['无序列表：itemRuns 里的链接进入列表项', 'rss_read_article：列表项里的链接也摊成 [文字](地址)（不只是段落）'],
+    from: "const bodies = listItemBodies(items, block['itemRuns'], mode);",
+    to: 'const bodies = undefined;' },
   // 列表 itemRuns 长度不校验：会把一组 run 硬套到第一项上（与客户端判据分家）。
-  { id: 'tools-列表项 run 长度不校验', file: 'lib/tools.js',
-    judges: ['tools.test.mjs'],
-    judgeTests: ['rss_read_article：itemRuns 与 items 长度对不上时整份退回纯文本'],
-    from: 'if (!Array.isArray(value) || value.length !== expectedLength)',
-    to: 'if (!Array.isArray(value))' },
+  { id: 'tools-列表项 run 长度不校验', file: 'lib/article-markdown.js',
+    judges: ['article-markdown.test.mjs', 'tools.test.mjs'],
+    judgeTests: ['列表：itemRuns 长度与 items 不一致时整份回落 items 纯文本', 'rss_read_article：itemRuns 与 items 长度对不上时整份退回纯文本'],
+    from: 'if (!Array.isArray(itemRuns) || itemRuns.length !== items.length)',
+    to: 'if (!Array.isArray(itemRuns))' },
   // 抽取器版本退回 4（= 不抬版本）：旧缓存永远不重抓，R5 的核心承诺落空。
   { id: 'extract-版本不抬', file: 'lib/article.js',
     judges: ['article.test.mjs'],
@@ -2516,22 +2516,27 @@ export const MUTATIONS = [
   // ⚠️ 这三条的失效是**静默**的：不会抛错、不会少一条结果，只是内容变少/数字变小。所以判据必须
   // 断言**字面输出**（`| 参数 | 标称值 |`、`[官方文档](https://…)`、具体分钟数），
   // 只断言「有输出」的用例三条全都放走。
-  { id: 'tools-模型正文忽略表格', file: 'lib/tools.js',
-    judges: ['tools.test.mjs'],
-    judgeTests: ['rss_read_article：表格摊成 Markdown 表格，带 runs 的块按 runs 摊平且链接成 [文字](href)'],
-    // 去掉 table 分支：表格块落到末尾的默认分支，`String(block.text ?? '')` 是空串，
-    // 再被 `lines.filter(line => line !== '')` 滤掉 —— 整张表从模型可见正文里消失。
-    // lib/tools.js 实测 OCCURRENCES=1（带上下文锚定，`lines.push(tableToMarkdown(block));` 只此一处）。
-    from: "        if (kind === 'table') {\n            lines.push(tableToMarkdown(block));\n            continue;\n        }",
-    to: "        if (false) {\n            lines.push(tableToMarkdown(block));\n            continue;\n        }" },
-  { id: 'tools-模型正文忽略 runs', file: 'lib/tools.js',
-    judges: ['tools.test.mjs'],
-    judgeTests: ['rss_read_article：表格摊成 Markdown 表格，带 runs 的块按 runs 摊平且链接成 [文字](href)'],
-    // 让 link 不再渲染成 `[文字](href)`：链接文字还在（所以「正文里有没有这个词」的用例放走它），
-    // 丢的是**地址** —— 模型从此拿不到原文链接，而这正是 spec 决策 11 要求补的那条分支。
-    // lib/tools.js 实测 OCCURRENCES=1。
-    from: "        if (run['kind'] === 'link' && typeof href === 'string' && href !== '') {\n            parts.push('[' + text + '](' + href + ')');\n            continue;\n        }",
-    to: "        if (false) {\n            parts.push('[' + text + '](' + href + ')');\n            continue;\n        }" },
+  { id: 'tools-模型正文忽略表格', file: 'lib/article-markdown.js',
+    judges: ['article-markdown.test.mjs', 'tools.test.mjs'],
+    judgeTests: ['表格：三列按 align 整列对齐，单元格里的 | 被转义', 'rss_read_article：表格摊成 Markdown 表格，带 runs 的块按 runs 摊平且链接成 [文字](href)'],
+    // #c4：两套 Markdown 实现收口到 article-markdown.ts，锚点迁至 blockToMarkdown 的 table 分支。
+    from: "        case 'table':\n            return tableOf(block);",
+    to: "        case 'table':\n            return '';" },
+  { id: 'tools-模型正文忽略 runs', file: 'lib/article-markdown.js',
+    judges: ['article-markdown.test.mjs', 'tools.test.mjs'],
+    judgeTests: ['段落内联：链接与粗体按 run 映射，text 原样拼接', 'rss_read_article：表格摊成 Markdown 表格，带 runs 的块按 runs 摊平且链接成 [文字](href)'],
+    // #c4：让 link 不再渲染成 `[文字](href)`，导出与模型工具会同时丢掉原文地址。
+    from: "    if (record['kind'] === 'link') {",
+    to: "    if (false) {" },
+  // #c4：agent 模式除链接外不得还原 strong / em / code 样式标记（spec 决策 11）。
+  { id: 'article-markdown-agent 模式输出样式标记', file: 'lib/article-markdown.js',
+    judges: ['article-markdown.test.mjs', 'tools.test.mjs'],
+    judgeTests: [
+      'agent 模式：仅保留链接地址、不还原样式、图片输出 [图片] 占位且共享其余块逻辑',
+      'rss_read_article：表格摊成 Markdown 表格，带 runs 的块按 runs 摊平且链接成 [文字](href)',
+    ],
+    from: "    // 模型工具按 spec 决策 11 只还原链接地址，其余样式只保留文字。\n    if (mode === 'agent')\n        return text;",
+    to: "    // 模型工具按 spec 决策 11 只还原链接地址，其余样式只保留文字。\n    if (false)\n        return text;" },
   // 纯文本投影忽略表格：票据 05 字面列的 `blocksToText-忽略表格`。代码是 04 加的（`blockToText`
   // 的 table 分支），但**判据是 05 补的** —— 04 那轮没有任何用例断言 `blocksToText` 见过表格
   // （实测 grep 为空），所以这条此前无处可挂。去掉分支后表格块落到 `String(block['text'] ?? '')`
@@ -2540,8 +2545,8 @@ export const MUTATIONS = [
   { id: 'blocksToText-忽略表格', file: 'lib/article-text.js',
     judges: ['article.test.mjs'],
     judgeTests: ['纯文本投影：表格块摊成「表头一行 + 每行一行」，不许算成空'],
-    from: "    if (kind === 'table')\n        return tableToText(block);",
-    to: "    if (false)\n        return tableToText(block);" },
+    from: "    if (kind === 'table')\n        return tableToText(record);",
+    to: "    if (false)\n        return tableToText(record);" },
   // 搜索投影忽略表格：票据 05 字面列的 `search-正文投影忽略 runs/table`。同样地，代码是 04 加的、
   // 判据在 04 的 search.test.mjs（表头词与单元格词各一条命中断言）。这里把它钉进门槛：去掉分支后
   // 表里的词一条都搜不到，而界面只表现为「搜不出东西」——没有报错、没有空状态差异。

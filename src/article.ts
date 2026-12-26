@@ -16,7 +16,7 @@ import { articleDateOf } from './article-date.js'
 import { fetchFeed, type FetchLimits } from './feed/fetch.js'
 import { MIN_CONTENT_CHARS } from './shared.js'
 import { decodeEntities, htmlToText, preToText } from './html-text.js'
-import { blocksToText, collapseWhitespace, runsToText, safeUrl, type InlineRun } from './article-text.js'
+import { blocksToText, collapseWhitespace, runsToText, safeUrl, type ArticleBlock, type CellAlign, type InlineRun } from './article-text.js'
 
 /**
  * 纯文本投影住在零 node 依赖的 `article-text.ts`（2026-11-21，R5 01），本文件只做 re-export。
@@ -35,7 +35,7 @@ import { blocksToText, collapseWhitespace, runsToText, safeUrl, type InlineRun }
 // 一律从 `article-text.js` 取。多导一份只是让「这个模块的公开面」比事实更宽，
 // 下一个人会以为它是 API 而不敢动。
 export { blocksToText } from './article-text.js'
-export type { InlineRun } from './article-text.js'
+export type { ArticleBlock, InlineRun } from './article-text.js'
 
 /**
  * 抽取器的**内容版本**：抽取行为一变就要 +1。
@@ -87,24 +87,6 @@ const DECORATIVE_IMAGE_MAX = 200
 /** 同一个 src 在正文里出现到这个次数以上就只留第一张（卡片区会把同一张图重复塞进来）。 */
 const MAX_SAME_IMAGE = 2
 
-
-/**
- * 结构化正文块。
- *
- * 为什么要分种类：用户要求「阅读视图尽量与原站一致」。纯文本段落无法表达「这是标题/这是图/
- * 这是列表」，样式必然变形——图片更是被直接丢弃。
- */
-export type ArticleBlock =
-  | { readonly kind: 'p'; readonly text: string; readonly runs?: readonly InlineRun[] }
-  | { readonly kind: 'h'; readonly level: number; readonly text: string; readonly runs?: readonly InlineRun[] }
-  | { readonly kind: 'pre'; readonly text: string }
-  | { readonly kind: 'img'; readonly src: string; readonly alt?: string; readonly caption?: string }
-  | { readonly kind: 'list'; readonly ordered: boolean; readonly items: readonly string[]; readonly itemRuns?: readonly (readonly InlineRun[])[] }
-  | { readonly kind: 'quote'; readonly text: string; readonly runs?: readonly InlineRun[] }
-  // align 的元素类型带 `undefined`：spec 决策 19a 要求「某列没声明 ⇒ 该位是 undefined」，
-  // 而决策 4 的字面写法是 Array<'left'|'center'|'right'> —— 两者只能取其一，这里取 19a
-  // （19a 是第二轮补的、且带明确判据）。整体都没声明时字段缺席，所以不会是「全 undefined 数组」。
-  | { readonly kind: 'table'; readonly header?: readonly string[]; readonly rows: readonly (readonly string[])[]; readonly align?: ReadonlyArray<CellAlign | undefined> }
 
 /** 抽取结果：标题 + 结构化块。 */
 export interface ExtractedArticle {
@@ -858,9 +840,6 @@ function placeholdersOf(ids: readonly number[]): string {
 function runsFieldOf(runs: readonly InlineRun[]): { runs?: readonly InlineRun[] } {
   return runs.some((run) => run.kind !== 'text') ? { runs } : {}
 }
-
-/** 列对齐：只认 `align` 属性的这三个值（`justify` 等一律忽略，见 parseTable 的注释）。 */
-type CellAlign = 'left' | 'center' | 'right'
 
 const ALIGN_VALUES: ReadonlySet<string> = new Set<string>(['left', 'center', 'right'])
 

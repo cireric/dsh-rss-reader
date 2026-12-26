@@ -87,7 +87,7 @@
 | 一页条目（排序、续页、栅栏、孤儿） | `src/item-page.ts:buildItemPage` / `afterCursor` / `encodePageCursor` | `tests/item-page.test.mjs` + `tests/overview-paging.test.mjs` | `page-孤儿行照发（不按源集合过滤）` / `paging-续页谓词的 id 方向写反` | 重复行、漏行、跨范围翻页 | 游标失配只回 `bad-request`，不会自动回第一页 |
 | 显示窗按发布时间与读者本地日 | `src/display-window.ts:displayWindowBoundsOf` / `inDisplayWindow` | `tests/display-window.test.mjs` + `tests/time-window-endpoints.test.mjs` | `显示窗-账目忽略窗口` / `显示窗-日界用毫秒减法` | 没有发布日期的老文章被算成「今天」 | 日界用读者本地时区，宿主不重算 |
 | 清理判据（星标永不自动删） | `src/retention.ts:selectCleanup`；SQL 只做成本筛选 | `tests/retention.test.mjs` | `retention-星标保护` / `cleanup-端点不复跑判据` | 星标条目被删，且不可恢复 | 候选集与判定集必须分开取 |
-| 正文 `text` 是 `runs` 的投影 | `src/article-text.ts` + `src/article.ts:ArticleBlock` | `tests/article.test.mjs` | `inline-text 仍走 htmlToText` | 正文里看得见链接，搜不到那个词 | 新增块类型必须同时定义投影 |
+| 正文 `text` 是 `runs` 的投影 | `src/article-text.ts` + `src/article-text.ts:ArticleBlock` | `tests/article.test.mjs` | `inline-text 仍走 htmlToText` | 正文里看得见链接，搜不到那个词 | 新增块类型必须同时定义投影 |
 | 正文缓存版本 | `src/article.ts:EXTRACTOR_REVISION` / `contentVersionOf` | `tests/reading-progress.test.mjs` | `endpoint-旧修订号缓存当命中` | 升级后仍看到旧块；进度错位 | 版本变化即视为没读过 |
 | 并发写合并，不用旧快照整体写回 | `src/store.ts:updateItem` | `tests/article-markread-race.test.mjs` | `article-用旧快照整体写回覆盖并发写入` / `store-updateItem 抹掉并发已读态` | 点开文章后未读又变回未读 | 只覆盖已知四处写入点 |
 | apply 同步登记全部 effect | `src/index.ts:apply` | `tests/apply-sync.test.mjs` | 无变异条目（判据是调用顺序，变异不改行为） | 热重载时插件静默不可用（fiber 已 dispose） | 只在假 ctx 上验证 |
@@ -240,7 +240,7 @@
 |---|---|---|
 | 加一个端点 | `src/shared.ts:ENDPOINT_NAMES` → `src/endpoint-payloads.ts` → `src/endpoints*.ts` 表项 → `src/endpoint-contract.ts` → 客户端动作 | 漏任何一处都是编译错误（`EndpointPayloads` / `EndpointReplies` / `AccountEndpoint` 穷尽性）；`tests/endpoint-registry.test.mjs` |
 | 加条目字段 | `src/domain.ts` schema（`rebuildItem` 自动覆盖）→ `src/storage/db.ts` 升版本 + 加列 → `store-sqlite.ts` 的 `ITEM_SELECT` / `UPSERT_ITEM` / `toItemRecord` → `src/item-view.ts` → 客户端 | 漏 schema ⇒ zod `.strict()` 拒读整条记录（不是静默丢字段）；漏列 ⇒ `no such column`；漏 view ⇒ 界面看不到；回填通则：**能算的才回填**（v4 `link_key`），只能猜的不回填（v5 `author`，改为刷新时机会式补全）；`tests/migration-author.test.mjs` + `tests/domain.test.mjs` |
-| 加正文块类型 | `src/article.ts:ArticleBlock` + 抽取 → `src/article-text.ts` 纯文本投影 → `src/client/article-pane.tsx` 渲染 → `search-worker.ts` / `tools.ts` 命中面 | `runs` 与 `text` 必须同一规则；`inline-text 仍走 htmlToText` 会翻红 |
+| 加正文块类型 | `src/article-text.ts:ArticleBlock` + `src/article.ts` 抽取 → `src/article-text.ts` 纯文本投影 → `src/article-markdown.ts` Markdown 投影 → `src/client/article-pane.tsx` 渲染 → `search-worker.ts` / `tools.ts` 命中面 | `runs` 与 `text` 必须同一规则；`inline-text 仍走 htmlToText` 会翻红 |
 | 加客户端视图 | `ReaderState.view` 联合 → 动作工厂（`StateSlice` 登记）→ `*-view.tsx` → `src/client/index.tsx` 分流 | 跨域写入必须登记进 `store.ts` 的「四块的分界」表；`tests/nav-persistence.test.mjs` |
 | 改显示窗判据 | `src/display-window.ts` → `src/item-page.ts:fenceKeyOf`（窗口进游标栅栏）→ `src/unread.ts` 的窗口账 → `src/client/window-control.ts` | 游标栅栏、列表、账目、客户端档位四处必须同改；**不碰清理**（清理按 `recency` + `cleanupAfterDays`）；`tests/display-window.test.mjs` + `tests/time-window-endpoints.test.mjs` + `显示窗-*` |
 | 改刷新调度 | `src/refresh.ts:selectStalestFeeds` / `src/feed-intent.ts` / `src/config.ts` 默认值 | 改 `lastAttemptedAt` 语义会让失败的源饿死或反复重试；`tests/refresh.test.mjs` 的饥饿不变式 |

@@ -295,3 +295,59 @@ test('未知 run：保留文字，不丢内容也不加标记', () => {
     '前中后',
   )
 })
+
+test('畸形 runs 整份回落 block.text；空 href 链接退回纯文本不拼空链接', () => {
+  assert.equal(
+    renderArticleMarkdown([{ kind: 'p', text: '回落文字', runs: [] }]),
+    '回落文字',
+  )
+  assert.equal(
+    renderArticleMarkdown([{ kind: 'p', text: '回落文字', runs: [null, { kind: 'text', text: '半截' }] }]),
+    '回落文字',
+  )
+  assert.equal(
+    renderArticleMarkdown([{ kind: 'p', text: '回落文字', runs: [{ kind: 'text', text: 42 }] }]),
+    '回落文字',
+  )
+  assert.equal(
+    renderArticleMarkdown([{
+      kind: 'p',
+      runs: [
+        { kind: 'link', text: '缺地址' },
+        { kind: 'text', text: '与' },
+        { kind: 'link', text: '空地址', href: '' },
+      ],
+    }]),
+    '缺地址与空地址',
+  )
+})
+
+test('agent 模式：仅保留链接地址、不还原样式、图片输出 [图片] 占位且共享其余块逻辑', () => {
+  assert.equal(
+    renderArticleMarkdown([
+      {
+        kind: 'p',
+        runs: [
+          { kind: 'text', text: '详见' },
+          { kind: 'link', text: '文档', href: 'https://ex.test/doc' },
+          { kind: 'strong', text: '粗体' },
+          { kind: 'em', text: '斜体' },
+          { kind: 'code', text: 'cmd' },
+        ],
+      },
+      { kind: 'p', text: '# 不转义的段落' },
+      { kind: 'img', alt: '示意图' },
+      { kind: 'img', src: 'https://ex.test/pic.png' },
+      { kind: 'quote', text: '引用第一行\n引用第二行' },
+      { kind: 'pre', text: '```\ninner\n```' },
+    ], 'agent'),
+    [
+      '详见[文档](https://ex.test/doc)粗体斜体cmd',
+      '# 不转义的段落',
+      '[图片] 示意图',
+      '[图片] https://ex.test/pic.png',
+      '> 引用第一行\n> 引用第二行',
+      '````\n```\ninner\n```\n````',
+    ].join('\n\n'),
+  )
+})
