@@ -26,7 +26,7 @@ import { recencyOf } from '../cursor.js'
 import { localDayOf, type DisplayWindowRange } from '../display-window.js'
 import { createAccountMirror } from './account-mirror.js'
 import { errorMessageOf, RpcError, rpcMessageOf } from './rpc-error.js'
-import { selectionExists } from './nav-model.js'
+import { reconcileNavWithCatalog } from './nav-model.js'
 import { relativeTime } from './relative-time.js'
 import { displayWindowRequestOf, type DisplayWindowRequest } from './window-control.js'
 import type { NoticeLevel } from './notices.js'
@@ -46,7 +46,7 @@ export interface ListActionHost {
   //   跨域呈现（view / article，切过滤 / 切档退出正文与设置页）。
   get: () => StateSlice<
     | 'article' | 'displayWindow' | 'feedRefreshBusy' | 'feedRefreshNextAt' | 'feeds' | 'filter'
-    | 'items' | 'loading' | 'loadingMore' | 'markAllRange' | 'navSelection' | 'nextCursor'
+    | 'items' | 'loading' | 'loadingMore' | 'markAllRange' | 'navCursor' | 'navSelection' | 'nextCursor'
     | 'perFeedUnread' | 'returnStack' | 'search' | 'selectedId' | 'undo' | 'unread' | 'view'
   >
   /** 与宿主的唯一通道（账目动作、取数与正文都走它）。 */
@@ -54,7 +54,7 @@ export interface ListActionHost {
   set: (patch: Partial<StateSlice<
     | 'accountWindow' | 'article' | 'displayWindow' | 'explore' | 'feedRefreshBusy' | 'feedRefreshNextAt'
     | 'feeds' | 'filter' | 'folders' | 'items' | 'layout' | 'loadError' | 'loading' | 'loadingMore'
-    | 'markAllRange' | 'navCursor' | 'nextCursor' | 'perFeedUnread' | 'returnStack' | 'selectedId'
+    | 'markAllRange' | 'navCursor' | 'navSelection' | 'nextCursor' | 'perFeedUnread' | 'returnStack' | 'selectedId'
     | 'showUnread' | 'tags' | 'undo' | 'unread' | 'unreadSplit' | 'view'
   >>) => void
   /** 切过滤是「关键动作」：要写视图记忆（persistView 的归属仍按票据 05 的裁定留在 store）。 */
@@ -690,9 +690,9 @@ export function createListActions(host: ListActionHost) {
     const state = get()
     const selected = state.selectedId
     const stillThere = selected !== undefined && overview.items.some((item) => item.id === selected)
-    // 文件夹可能在别的面板里被删/改名；选中项失效时回落虚拟视图，与「源被退订」同一条规则。
+    // 源/文件夹/标签可能在别的面板里被删或改名；选中与光标统一走导航裁决者一次并入 set。
     const tags = overview.tags ?? []
-    const missing = !selectionExists(state.navSelection, overview.feeds, overview.folders, tags)
+    const navReconciled = reconcileNavWithCatalog(state, overview.feeds, overview.folders, tags)
     set({
       items: overview.items,
       feeds: overview.feeds,
@@ -712,11 +712,9 @@ export function createListActions(host: ListActionHost) {
       // （2026-11-29 审查）。纯动作成功没有 overview 落地，不会走到这里。
       loadError: undefined,
       selectedId: stillThere ? selected : undefined,
-      ...(missing
-        ? { navSelection: { kind: 'virtual' }, filter: 'all', navCursor: { kind: 'filter', filter: 'all' } }
-        : {}),
+      ...navReconciled.patch,
     })
-    if (missing) persistView()
+    if (navReconciled.selectionChanged) persistView()
     refreshDuplicateHints()
     // 兜底走 relocateSelection 而不是「取 items[0]」：后者不含源条件，选源状态下按 r 刷新
     // 会把选中项送到源外（那一刻 visible() 里没有它，j/k 直接失灵）。
@@ -875,17 +873,16 @@ export function createListActions(host: ListActionHost) {
       const searching = get().search
       if (searching) {
         const tags = overview.tags ?? []
-        const nav = get().navSelection
-        const missing = !selectionExists(nav, overview.feeds, overview.folders, tags)
+        const navReconciled = reconcileNavWithCatalog(get(), overview.feeds, overview.folders, tags)
         set({
           feeds: overview.feeds, folders: overview.folders, tags,
           unread: overview.unread, perFeedUnread: overview.perFeedUnread, unreadSplit: overview.unreadSplit,
           // 搜索分支同样整份落地账目：标记必须与这份账的请求档位一致（搜索期间控件禁用，
           // 但 refresh / 挂载仍可能走这里，不能用回包后的 state 去猜）。
           accountWindow: request.window,
-          ...(missing ? { navSelection: { kind: 'virtual' }, filter: 'all', navCursor: { kind: 'filter', filter: 'all' } } : {}),
+          ...navReconciled.patch,
         })
-        if (missing) persistView()
+        if (navReconciled.selectionChanged) persistView()
       } else {
         applyOverview(overview, request.window)
       }

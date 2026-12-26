@@ -110,3 +110,158 @@ export function selectionExists(
   if (selection.kind === 'tag') return tags.some((tag) => tag.id === selection.tagId)
   return folders.some((folder) => folder.name === selection.folder)
 }
+
+/** 键盘光标所在行是否还在刚下发的目录里；virtual filter 行永远在。 */
+export function cursorExists(
+  cursor: NavCursor,
+  feeds: ReadonlyArray<Pick<FeedView, 'id'>>,
+  folders: ReadonlyArray<Pick<FolderView, 'name'>>,
+  tags: ReadonlyArray<Pick<TagView, 'id'>> = [],
+): boolean {
+  if (cursor.kind === 'filter') return true
+  if (cursor.kind === 'feed') return feeds.some((feed) => feed.id === cursor.feedId)
+  if (cursor.kind === 'tag') return tags.some((tag) => tag.id === cursor.tagId)
+  return folders.some((folder) => folder.name === cursor.folder)
+}
+
+/** 被删除的导航实体（退订 / 删文件夹 / 删标签统一走这一套对齐规则）。 */
+export type RemovedNavEntity =
+  | { readonly kind: 'feed'; readonly feedId: string }
+  | { readonly kind: 'folder'; readonly folder: string }
+  | { readonly kind: 'tag'; readonly tagId: string }
+
+export interface NavReconcileState {
+  readonly navSelection: NavSelection
+  readonly navCursor: NavCursor
+  readonly filter: Filter
+  readonly foldedFolders: ReadonlySet<string>
+}
+
+export interface NavReconcilePatch {
+  readonly navSelection?: NavSelection
+  readonly navCursor?: NavCursor
+  readonly filter?: Filter
+  readonly foldedFolders?: Set<string>
+}
+
+/**
+ * 导航对齐结果：`selectionChanged` 为 true 时才需要写盘（`persistView`）——
+ * 光标与折叠态只是内存焦点/展示状态，不应产生多余写请求。
+ */
+export interface NavReconcileResult {
+  readonly patch: NavReconcilePatch
+  readonly selectionChanged: boolean
+}
+
+function matchesSelection(selection: NavSelection, target: RemovedNavEntity): boolean {
+  if (selection.kind === 'virtual') return false
+  if (target.kind === 'feed') return selection.kind === 'feed' && selection.feedId === target.feedId
+  if (target.kind === 'folder') return selection.kind === 'folder' && selection.folder === target.folder
+  return selection.kind === 'tag' && selection.tagId === target.tagId
+}
+
+function matchesCursor(cursor: NavCursor, target: RemovedNavEntity): boolean {
+  if (cursor.kind === 'filter') return false
+  if (target.kind === 'feed') return cursor.kind === 'feed' && cursor.feedId === target.feedId
+  if (target.kind === 'folder') return cursor.kind === 'folder' && cursor.folder === target.folder
+  return cursor.kind === 'tag' && cursor.tagId === target.tagId
+}
+
+/**
+ * 删除订阅 / 文件夹 / 标签后的导航对齐（单一裁决者）。
+ *
+ * 选中项正好是被删实体 ⇒ 回落跨源 virtual + filter='all' + 光标 'all'（标记 selectionChanged）；
+ * 仅键盘光标停在被删实体上 ⇒ 光标回落当前 filter 行（不触发写盘）；
+ * 删文件夹时一并清掉 `foldedFolders` 里的旧键，避免以后重建同名文件夹莫名保持折叠。
+ */
+export function reconcileNavOnRemove(state: NavReconcileState, removed: RemovedNavEntity): NavReconcileResult {
+  const selected = matchesSelection(state.navSelection, removed)
+  const cursorOnIt = matchesCursor(state.navCursor, removed)
+  let nextFolded: Set<string> | undefined
+  if (removed.kind === 'folder' && state.foldedFolders.has(removed.folder)) {
+    nextFolded = new Set(state.foldedFolders)
+    nextFolded.delete(removed.folder)
+  }
+  const foldedPatch = nextFolded === undefined ? {} : { foldedFolders: nextFolded }
+  if (selected) {
+    return {
+      patch: {
+        navSelection: { kind: 'virtual' },
+        filter: 'all',
+        navCursor: { kind: 'filter', filter: 'all' },
+        ...foldedPatch,
+      },
+      selectionChanged: true,
+    }
+  }
+  if (cursorOnIt) {
+    return {
+      patch: { navCursor: { kind: 'filter', filter: state.filter }, ...foldedPatch },
+      selectionChanged: false,
+    }
+  }
+  return { patch: foldedPatch, selectionChanged: false }
+}
+
+/**
+ * 文件夹改名后的导航对齐（单一裁决者）：同步迁移选中、光标与折叠集合。
+ */
+export function reconcileNavOnFolderRename(state: NavReconcileState, from: string, to: string): NavReconcileResult {
+  const nextName = to.trim()
+  const selected = state.navSelection.kind === 'folder' && state.navSelection.folder === from
+  const cursorOnIt = state.navCursor.kind === 'folder' && state.navCursor.folder === from
+  let nextFolded: Set<string> | undefined
+  if (state.foldedFolders.has(from) && from !== nextName) {
+    nextFolded = new Set(state.foldedFolders)
+    nextFolded.delete(from)
+    nextFolded.add(nextName)
+  }
+  const foldedPatch = nextFolded === undefined ? {} : { foldedFolders: nextFolded }
+  if (selected) {
+    return {
+      patch: {
+        navSelection: { kind: 'folder', folder: nextName },
+        navCursor: { kind: 'folder', folder: nextName },
+        ...foldedPatch,
+      },
+      selectionChanged: true,
+    }
+  }
+  if (cursorOnIt) {
+    return {
+      patch: { navCursor: { kind: 'folder', folder: nextName }, ...foldedPatch },
+      selectionChanged: false,
+    }
+  }
+  return { patch: foldedPatch, selectionChanged: false }
+}
+
+/**
+ * 目录快照刷新（overview / search）后的导航对齐（单一裁决者）：
+ * 选中失效 ⇒ 回落 virtual + filter='all' + 光标 'all'（需要写盘）；
+ * 仅光标失效 ⇒ 光标回落当前 filter 行（不触发写盘）。
+ */
+export function reconcileNavWithCatalog(
+  state: Pick<NavReconcileState, 'navSelection' | 'navCursor' | 'filter'>,
+  feeds: ReadonlyArray<Pick<FeedView, 'id'>>,
+  folders: ReadonlyArray<Pick<FolderView, 'name'>>,
+  tags: ReadonlyArray<Pick<TagView, 'id'>> = [],
+): NavReconcileResult {
+  if (!selectionExists(state.navSelection, feeds, folders, tags)) {
+    return {
+      patch: {
+        navSelection: { kind: 'virtual' },
+        filter: 'all',
+        navCursor: { kind: 'filter', filter: 'all' },
+      },
+      selectionChanged: true,
+    }
+  }
+  if (!cursorExists(state.navCursor, feeds, folders, tags)) {
+    return {
+      patch: { navCursor: { kind: 'filter', filter: state.filter } },
+      selectionChanged: false,
+    }
+  }
+  return { patch: {}, selectionChanged: false }
+}

@@ -68,7 +68,7 @@ export type NavCursor =
 import { createFolderActions } from './folder-actions.js'
 import { createFeedActions } from './feed-actions.js'
 import { createListActions } from './list-actions.js'
-import { createNavActions } from './nav-actions.js'
+import { createNavActions, createNavReconciler } from './nav-actions.js'
 import { createOpmlActions } from './opml-actions.js'
 import { createSearchActions } from './search-actions.js'
 import { createSettingsActions, type TranslateRouteSettingsPatch } from './settings-actions.js'
@@ -489,10 +489,10 @@ const browserDeps: ReaderStoreDeps = {
  *
  * | 域 | 拥有的 state | 动作 | 允许改别人的什么 |
  * |---|---|---|---|
- * | 列表 | `items` / `selectedId` / `nextCursor` / `loadingMore` / `filter` / `layout` / `markAllRange` / `displayWindow` / `accountWindow` / `undo`（账目 `unread` / `perFeedUnread` 由 account-mirror 的回包整体覆盖；`accountWindow` 标记这份账属于哪个档位）/ `feedRefreshBusy`（按源）/ `feedRefreshNextAt`（FR-02 单源行内刷新） | load / refreshFeed / loadMore / visible / setFilter / setWindow / setLayout / activate / selectRelative / markRead / toggleStar / toggleKeepUnread / toggleRead / markAllRead / undoMarkAll / cleanup / stepArticle / openArticle / retryArticle / rememberListScrollTop / takeListScrollTop | 只**读** feeds / tags；改账目一律经 account-mirror（回包整体覆盖）。**跨域写入逐条登记在此**：① setFilter 同步 `navCursor`（光标跟着过滤走，2026-10-10 的既有规则）；② overview 整份落地（applyOverview 与 load 的搜索分支）把 feeds / folders / tags 按宿主快照原样写回；③ 选中项失效时 applyOverview / load 把 navSelection + navCursor 回落虚拟视图（与「源被退订」同一条规则）；④ 正文动作（openArticle / retryArticle / stepArticle）写 `view` / `article` —— 这两份是跨域呈现状态，不归任何一块私有；⑤ setFilter / setWindow 经 leaveTransientViews 写 `view` / `article`（切过滤 / 切档退出正文与设置页） |
+ * | 列表 | `items` / `selectedId` / `nextCursor` / `loadingMore` / `filter` / `layout` / `markAllRange` / `displayWindow` / `accountWindow` / `undo`（账目 `unread` / `perFeedUnread` 由 account-mirror 的回包整体覆盖；`accountWindow` 标记这份账属于哪个档位）/ `feedRefreshBusy`（按源）/ `feedRefreshNextAt`（FR-02 单源行内刷新） | load / refreshFeed / loadMore / visible / setFilter / setWindow / setLayout / activate / selectRelative / markRead / toggleStar / toggleKeepUnread / toggleRead / markAllRead / undoMarkAll / cleanup / stepArticle / openArticle / retryArticle / rememberListScrollTop / takeListScrollTop | 只**读** feeds / tags；改账目一律经 account-mirror（回包整体覆盖）。**跨域写入逐条登记在此**：① setFilter 同步 `navCursor`（光标跟着过滤走，2026-10-10 的既有规则）；② overview 整份落地（applyOverview 与 load 的搜索分支）把 feeds / folders / tags 按宿主快照原样写回；③ 选中项或光标在快照中失效时经 `reconcileNavWithCatalog` 一次并入 set（仅选中失效时写盘）；④ 正文动作（openArticle / retryArticle / stepArticle）写 `view` / `article` —— 这两份是跨域呈现状态，不归任何一块私有；⑤ setFilter / setWindow 经 leaveTransientViews 写 `view` / `article`（切过滤 / 切档退出正文与设置页） |
  * | 搜索 | `search` / `searchRevision` / `searchRequest` / `searchPages` | submitSearch / loadSearch / resetSearchPage | 借列表的 items / selectedId / nextCursor / loading 展示；**不许**改 filter |
- * | 订阅 | `feeds` / `folders` / `discovery` / `feedsBusy` / `importReport` / `navSelection` / `navCursor` / `navVisible` / `foldedFolders` / `viewPreferences`（**deleteFolder 例外**：删掉当前所在文件夹时会把 `filter` 回落成 `all`，这条跨域写入登记在此） | addFeed / removeFeed / moveFeedOrder / importOpml / exportOpml / discover / createFolder / renameFolder / deleteFolder / moveFeedToFolder / selectNav / moveNavCursor / openNavCursor / toggleNav / toggleFolder / flushViewMemory | 改 navSelection 后必须走 persistView；**整份覆盖写必须带上当下的 selectedId**（否则一次普通导航就抹掉阅读位置）；选中 / j/k / 打开条目经 300ms 去抖写手记 lastItemId，面板卸载时 flush；退订只能经 `deleteSubscription`；selectNav 经列表域的 leaveTransientViews 写 `view` / `article`（切作用域退出正文与设置页） |
- * | 标签 | `tags` / 条目的 `tagIds` | createTag / renameTag / deleteTag / toggleItemTag | 乐观改 tagIds，失败回取当前页拉回真相（tagWrite 串行化 + tagEpoch 身份） |
+ * | 订阅 | `feeds` / `folders` / `discovery` / `feedsBusy` / `importReport` / `navSelection` / `navCursor` / `navVisible` / `foldedFolders` / `viewPreferences` | addFeed / removeFeed / moveFeedOrder / importOpml / exportOpml / discover / createFolder / renameFolder / deleteFolder / moveFeedToFolder / selectNav / moveNavCursor / openNavCursor / toggleNav / toggleFolder / flushViewMemory | 改 navSelection 后必须走 persistView；**删除与文件夹改名后的选中 / 光标 / 折叠态对齐统一走 navReconciler**（feed-actions / folder-actions / tag-actions 不再越界写导航字段或直调 persistView）；**整份覆盖写必须带上当下的 selectedId**（否则一次普通导航就抹掉阅读位置）；选中 / j/k / 打开条目经 300ms 去抖写手记 lastItemId，面板卸载时 flush；退订只能经 `deleteSubscription`；selectNav 经列表域的 leaveTransientViews 写 `view` / `article`（切作用域退出正文与设置页） |
+ * | 标签 | `tags` / 条目的 `tagIds` | createTag / renameTag / deleteTag / toggleItemTag | 乐观改 tagIds，失败回取当前页拉回真相（tagWrite 串行化 + tagEpoch 身份）；删标签后的导航对齐经 `navReconciler` |
 | 设置 | `settings` / `settingsError` / `settingsWarningDismissed` / `rsshubSettings` / `rsshubSettingsError` | loadSettings / loadRsshubSettings / openSettings / closeSettings / toggleSettings / dismissSettingsWarning | 只调 `settings` / `rsshubSettings` 两个端点取快照；**hideNamespace 例外**：同时剪掉订阅域的 `discovery.candidates`（R15 07，根上组合的动作）；`view: 'settings'` 是跨域呈现状态，与列表 / 订阅域同一条规则（左栏导航 / 切过滤 / 切档经列表域入口退出） |
 | 探索 | `explore`（目录页累计行 / q + category + namespace / loading / loadError / 表单草稿 / 回执 / 拼好的地址） | openExplore / closeExplore / setExploreQuery / hideExploreNamespace / loadMoreExplore / selectExploreRoute / setExploreDraftValue / buildExploreAddress / addExploreSubscription | 订阅只经 `addFeed`（订阅域入口），自己只写 `explore`；`view: 'explore'` 与设置页同一条跨域规则（左栏导航 / 切过滤 / 切档经列表域入口退出）；拼地址只调宿主端点，模板判据读 `explore-template.ts` |
 | 精选源 | `sourcePack`（清单 / 搜索词 / 分类 / 加源表单与校验结果 / 勾选 / 行内编辑草稿 / 导入结果 / saving / importing / loadError / 告警） | openSourcePack / closeSourcePack / loadSourcePack / setSourcePackQuery / setSourcePackCategory / toggleSourcePackSelection / importSelectedSourcePack / openSourcePackForm / closeSourcePackForm / setSourcePackDraft / probeSourcePackUrl / saveSourcePackDraft / removeSourcePackEntry / openSourcePackEditor / setSourcePackEditDraft / cancelSourcePackEdit / saveSourcePackEdit / restoreSourcePackSeed | 只调 `sourcePack` / `saveSourcePack` / `opmlImport` 三个端点；加源解析借 `discoverFeeds`（不新造校验引擎）；导入所选走现有 `opmlImport`（不新增导入端点、不跳过校验，30 条上限只在客户端拦）。删条目 / 改分类备注 / 导入**都不**新开写路径：只有 `saveSourcePack` 整份替换 —— 清单不是订阅是这一域的核心不变量。`view: 'sourcePack'` 与设置页同一条跨域规则 |
@@ -1093,11 +1093,14 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
   /** 把宿主回包的目录落到 state（文件夹四动作已搬进 src/client/folder-actions.ts，仍共用这里）。 */
   const applyFolders = (folders: FolderView[]): void => { set({ folders }) }
 
+  // 导航对齐的唯一写口：供标签 / 文件夹 / 订阅三个动作域共用，避免各处越界写导航字段或漏处理光标。
+  const navReconciler = createNavReconciler({ get, set, persistView })
+
   // 文件夹四动作已搬进 src/client/folder-actions.ts。
   // 标签域（四个动作 + 写盘队列 + 失败代数）已搬进 src/client/tag-actions.ts ——
   // 按边界表，它们只碰 tags 与条目的 tagIds，共享 get / set / rpc 三样。
   const tagActions = createTagActions({
-    get, set, rpc: deps.rpc, log: deps.log, persistView,
+    get, set, rpc: deps.rpc, log: deps.log, reconcileNav: navReconciler,
     // 动作尾巴上的重取与用户发起的取数同一个落点：成功落地即清 loadError（见 applyOverview）。
     reload: () => listActions.load('overview'), notify,
   })
@@ -1137,9 +1140,9 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
   })
 
   const folderActions = createFolderActions({
-    get, set, rpc: deps.rpc, applyFolders,
+    rpc: deps.rpc, applyFolders,
     reload: () => listActions.load('overview'),
-    persistView,
+    reconcileNav: navReconciler,
     notify,
   })
 
@@ -1151,7 +1154,7 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
   })
 
   const feedActions = createFeedActions({
-    get, set, rpc: deps.rpc, reload: () => listActions.load('overview'), persistView, notify,
+    get, set, rpc: deps.rpc, reload: () => listActions.load('overview'), reconcileNav: navReconciler, notify,
   })
 
   // 设置域（R11 01）：只读快照 + 视图开关。写路径是 02 票的 saveSettings。

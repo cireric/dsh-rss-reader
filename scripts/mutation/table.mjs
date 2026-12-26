@@ -737,8 +737,9 @@ export const MUTATIONS = [
   { id: 'client-virtual 不归位 filter', file: 'lib/client.js',
     judges: ['nav-selection.test.mjs'],
     judgeTests: ['虚拟视图与既有 setFilter 等价，不留两套状态'],
-    from: 'navSelection: { kind: "virtual" },\n\t\t\t\t\tfilter: "all"',
-    to: 'navSelection: { kind: "virtual" }' },
+    // 2026-12-26 重锚（#c2）：nav-model 也有同名回落对象，带上 selectNav 分支条件保持唯一。
+    from: 'if (sameNavSelection(current, next) || next.kind === "virtual") set({\n\t\t\t\t\tnavSelection: { kind: "virtual" },\n\t\t\t\t\tfilter: "all"',
+    to: 'if (sameNavSelection(current, next) || next.kind === "virtual") set({\n\t\t\t\t\tnavSelection: { kind: "virtual" }' },
   // 切作用域必须退出正文（R2 票 03，2026-11-19）：selectNav（源/文件夹/标签，含「再选同一个 = 取消」）
   // 与 setFilter（未读/星标/全部）共用这一个入口。去掉它，正文里切作用域会继续显示作用域外的旧文章。
   // 判据是 scroll-dom 的四条「正文视图下…」用例；搜索提交自己回列表，不由本条承担（也不重复实现）。
@@ -2071,16 +2072,25 @@ export const MUTATIONS = [
   { id: 'folder-改名不迁移选中', file: 'lib/client.js',
     judges: ['scroll-dom.test.mjs'],
     judgeTests: ['当前浏览文件夹：改名迁移范围，删除回到跨源列表'],
-    // 2026-11-15 重锚：文件夹四动作搬进 src/client/folder-actions.ts 后，编译产物里先取 nav 快照再收窄。
-    from: 'const selected = nav.kind === "folder" && nav.folder === from;',
-    to: 'const selected = false;' },
+    // 2026-12-26 重锚（#c2）：统一收进 reconcileNavOnFolderRename。
+    from: 'function reconcileNavOnFolderRename(state, from, to) {\n\t\t\tconst nextName = to.trim();\n\t\t\tconst selected = state.navSelection.kind === "folder" && state.navSelection.folder === from;',
+    to: 'function reconcileNavOnFolderRename(state, from, to) {\n\t\t\tconst nextName = to.trim();\n\t\t\tconst selected = false;' },
   { id: 'folder-删除当前不回落', file: 'lib/client.js',
     judges: ['scroll-dom.test.mjs'],
     judgeTests: ['当前浏览文件夹：改名迁移范围，删除回到跨源列表'],
-    // 2026-11-28 重锚：退订也补上了同一条回落规则，同一段 `if (selected) { set({ navSelection…
-    // }` 在 bundle 里出现了两次；锚点改钉文件夹独有的判据行（行为等价，命中唯一）。
-    from: 'const selected = nav.kind === "folder" && nav.folder === name;',
-    to: 'const selected = false;' },
+    // 2026-12-26 重锚（#c2）：统一收进 reconcileNavOnRemove。
+    from: 'function reconcileNavOnRemove(state, removed) {\n\t\t\tconst selected = matchesSelection(state.navSelection, removed);',
+    to: 'function reconcileNavOnRemove(state, removed) {\n\t\t\tconst selected = false;' },
+  { id: 'nav-删除实体不回落悬空光标', file: 'lib/client.js',
+    judges: ['nav-selection.test.mjs'],
+    judgeTests: ['deleteTag：仅光标停在被删标签上时回落当前 filter，不写盘也不重取；选中它时回落并写盘重取'],
+    from: 'const cursorOnIt = matchesCursor(state.navCursor, removed);',
+    to: 'const cursorOnIt = false;' },
+  { id: 'nav-快照刷新不校验悬空光标', file: 'lib/client.js',
+    judges: ['nav-selection.test.mjs'],
+    judgeTests: ['快照刷新（普通与搜索）：选中仍在但 navCursor 失效时回落当前 filter，不触发写盘'],
+    from: 'if (!cursorExists(state.navCursor, feeds, folders, tags)) return {',
+    to: 'if (false) return {' },
   { id: 'folder-搜索不按成员收窄', file: 'lib/client.js',
     judges: ['scroll-dom.test.mjs'],
     judgeTests: ['文件夹搜索：范围取成员交集，续页回带查询绑定游标'],
@@ -3656,8 +3666,9 @@ export const MUTATIONS = [
   { id: 'client-退订不回落当前范围', file: 'lib/client.js',
     judges: ['nav-selection.test.mjs'],
     judgeTests: ['退订当前选中的源：重取不带已删的 feedId（真机 2026-11-28 的 not-found 报错）'],
-    from: 'const selected = nav.kind === "feed" && nav.feedId === url;',
-    to: 'const selected = false;' },
+    // 2026-12-26 重锚（#c2）：removeFeed 改为委托给导航裁决者。
+    from: 'reconcileNav.onRemoved({\n\t\t\t\t\t\tkind: "feed",\n\t\t\t\t\t\tfeedId: url\n\t\t\t\t\t});',
+    to: 'void 0;' },
 
   // 冷却永不恢复：把「冷却截止时间」判据改成「只要失败过就永远冷却」。10 分钟是一句承诺，
   // 永远冷却等于把实例拉黑 —— 实例恢复健康后也永远排最后（配 3 个以上时直接轮不到它）。

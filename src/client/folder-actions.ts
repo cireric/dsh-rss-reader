@@ -11,25 +11,23 @@
 import type { FolderView } from '../shared.js'
 import { errorMessageOf } from './rpc-error.js'
 import type { NoticeLevel } from './notices.js'
-import type { ReaderStoreDeps, StateSlice } from './store.js'
+import type { NavReconciler } from './nav-actions.js'
+import type { ReaderStoreDeps } from './store.js'
 
 export interface FolderActionHost {
-  // 跨域登记：filter / navCursor / navSelection（删掉当前文件夹后回落）。
-  get: () => StateSlice<'filter' | 'navCursor' | 'navSelection'>
-  set: (patch: Partial<StateSlice<'filter' | 'navCursor' | 'navSelection'>>) => void
   rpc: ReaderStoreDeps['rpc']
   /** 把宿主回包的目录落到 state（store 里的既有实现）。 */
   applyFolders: (folders: FolderView[]) => void
   /** 重取当前页。 */
   reload: () => Promise<void>
-  /** 改完导航状态后记住它。 */
-  persistView: () => void
+  /** 文件夹改名 / 删除后统一交给导航裁决者迁移或回落选中、光标与折叠态。 */
+  reconcileNav: NavReconciler
   /** 统一通知队列（FR-03 02）：四个成功事件全部走这里，旧 `state.notice` 不再存在。 */
   notify: (level: NoticeLevel, message: string) => void
 }
 
 export function createFolderActions(host: FolderActionHost) {
-  const { get, set, rpc, applyFolders, reload, persistView, notify } = host
+  const { rpc, applyFolders, reload, reconcileNav, notify } = host
   const createFolder = async (name: string): Promise<void> => {
     try {
       const result = await rpc('createFolder', { name })
@@ -45,14 +43,9 @@ export function createFolderActions(host: FolderActionHost) {
   const renameFolder = async (from: string, to: string): Promise<void> => {
     try {
       const result = await rpc('renameFolder', { from, to })
-      // 当前正在浏览这个文件夹：范围必须跟着迁移，否则右栏会变成一个不存在的名字。
-      const nav = get().navSelection
-      const selected = nav.kind === 'folder' && nav.folder === from
       applyFolders(result.folders)
-      if (selected) {
-        set({ navSelection: { kind: 'folder', folder: to.trim() }, navCursor: { kind: 'folder', folder: to.trim() } })
-        persistView()
-      }
+      // 当前正在浏览 / 光标停在 / 折叠着这个文件夹：统一由导航裁决者迁移。
+      reconcileNav.onFolderRenamed(from, to)
       notify('success', '已把文件夹「' + from + '」改名为「' + to.trim() + '」')
       await reload()
     } catch (failure) {
@@ -63,18 +56,8 @@ export function createFolderActions(host: FolderActionHost) {
   const deleteFolder = async (name: string): Promise<void> => {
     try {
       const result = await rpc('deleteFolder', { name })
-      const nav = get().navSelection
-      const selected = nav.kind === 'folder' && nav.folder === name
-      const cursor = get().navCursor
-      const cursorOnIt = cursor.kind === 'folder' && cursor.folder === name
       applyFolders(result.folders)
-      if (selected) {
-        // 删除当前文件夹：回到跨源列表（与「源被退订」同一条回落规则）。
-        set({ navSelection: { kind: 'virtual' }, filter: 'all', navCursor: { kind: 'filter', filter: 'all' } })
-        persistView()
-      } else if (cursorOnIt) {
-        set({ navCursor: { kind: 'filter', filter: get().filter } })
-      }
+      reconcileNav.onRemoved({ kind: 'folder', folder: name })
       notify('success', '已删除文件夹「' + name + '」，' + result.detached + ' 个订阅变为未分类')
       await reload()
     } catch (failure) {

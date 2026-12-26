@@ -655,3 +655,142 @@ test('退订当前选中的源：重取不带已删的 feedId（真机 2026-11-2
   assert.equal(store.get().notices.filter((notice) => notice.level === 'error').length, 0, '退订成功不该留错误')
   assert.equal(store.get().loadError, undefined, '退订成功不动取数失败通道')
 })
+
+test('deleteTag：仅光标停在被删标签上时回落当前 filter，不写盘也不重取；选中它时回落并写盘重取', async () => {
+  const initial = overviewStub({
+    items: [item('a1', { tagIds: ['t1'] })],
+    tags: [{ id: 't1', name: '技术', createdAt: '2026-10-06T00:00:00.000Z', itemCount: 1 }],
+  })
+  const exports = loadExports(initial, (endpoint) => {
+    if (endpoint === 'deleteTag') return { deleted: true }
+    return undefined
+  })
+  const store = exports.createReaderStore()
+  const calls = exports.__calls()
+  const countOf = (name) => calls.filter(([endpoint]) => endpoint === name).length
+  await store.load('overview')
+  store.setFilter('unread')
+  await new Promise((resolve) => setImmediate(resolve))
+  // 移动光标到标签行（filter:all/unread/starred → feedA → tag:t1）
+  store.moveNavCursor(1)
+  store.moveNavCursor(1)
+  store.moveNavCursor(1)
+  assert.deepEqual({ ...store.get().navCursor }, { kind: 'tag', tagId: 't1' }, '前提：光标停在标签行')
+  const savesBefore = countOf('saveViewPreferences')
+  const loadsBefore = countOf('overview')
+
+  await store.deleteTag('t1')
+  assert.deepEqual({ ...store.get().navSelection }, { kind: 'virtual' }, '未选中该标签时作用域不动')
+  assert.deepEqual({ ...store.get().navCursor }, { kind: 'filter', filter: 'unread' }, '悬空光标回落当前 filter')
+  assert.equal(countOf('saveViewPreferences'), savesBefore, '仅光标回落不触发写盘')
+  assert.equal(countOf('overview'), loadsBefore, '未选中被删标签时不重取 overview')
+
+  // 再测「选中该标签时删掉」：回落 virtual + all + 光标 all + 写盘 + 重取
+  const exports2 = loadExports(initial, (endpoint) => {
+    if (endpoint === 'deleteTag') return { deleted: true }
+    return undefined
+  })
+  const store2 = exports2.createReaderStore()
+  const calls2 = exports2.__calls()
+  await store2.load('overview')
+  store2.selectNav({ kind: 'tag', tagId: 't1' })
+  await new Promise((resolve) => setImmediate(resolve))
+  const saves2 = calls2.filter(([endpoint]) => endpoint === 'saveViewPreferences').length
+  const loads2 = calls2.filter(([endpoint]) => endpoint === 'overview').length
+
+  await store2.deleteTag('t1')
+  assert.deepEqual({ ...store2.get().navSelection }, { kind: 'virtual' })
+  assert.equal(store2.get().filter, 'all')
+  assert.deepEqual({ ...store2.get().navCursor }, { kind: 'filter', filter: 'all' })
+  assert.equal(calls2.filter(([endpoint]) => endpoint === 'saveViewPreferences').length, saves2 + 1, '选中被删必须写盘')
+  assert.equal(calls2.filter(([endpoint]) => endpoint === 'overview').length, loads2 + 1, '选中被删必须重取')
+})
+
+test('renameFolder / deleteFolder：同步迁移或清理 navCursor 与 foldedFolders（仅光标/折叠变化不写盘）', async () => {
+  let current = overviewStub({
+    items: [item('a1')],
+    feeds: [{ id: 'feedA', title: '源 A', folder: '旧名' }],
+    folders: [{ name: '旧名', feedIds: ['feedA'] }],
+  })
+  const exports = loadExports(current, (endpoint, payload) => {
+    if (endpoint === 'overview') return current
+    if (endpoint === 'renameFolder') {
+      const next = payload.to.trim()
+      current = overviewStub({
+        items: [item('a1')],
+        feeds: [{ id: 'feedA', title: '源 A', folder: next }],
+        folders: [{ name: next, feedIds: ['feedA'] }],
+      })
+      return { folders: current.folders }
+    }
+    if (endpoint === 'deleteFolder') {
+      current = overviewStub({
+        items: [item('a1')],
+        feeds: [{ id: 'feedA', title: '源 A' }],
+        folders: [],
+      })
+      return { folders: [], detached: 1 }
+    }
+    return undefined
+  })
+  const store = exports.createReaderStore()
+  const calls = exports.__calls()
+  const savesCount = () => calls.filter(([endpoint]) => endpoint === 'saveViewPreferences').length
+  await store.load('overview')
+  store.toggleFolder('旧名')
+  assert.equal(store.get().foldedFolders.has('旧名'), true, '前提：旧名已折叠')
+  assert.deepEqual({ ...store.get().navCursor }, { kind: 'folder', folder: '旧名' }, '前提：仅光标停在旧名')
+  const savesBefore = savesCount()
+
+  await store.renameFolder('旧名', ' 新名 ')
+  assert.deepEqual({ ...store.get().navSelection }, { kind: 'virtual' }, '未选中文件夹时作用域不动')
+  assert.deepEqual({ ...store.get().navCursor }, { kind: 'folder', folder: '新名' }, '光标必须随改名迁移')
+  assert.equal(store.get().foldedFolders.has('旧名'), false, '折叠集合不得残留旧名')
+  assert.equal(store.get().foldedFolders.has('新名'), true, '折叠集合必须迁到新名')
+  assert.equal(savesCount(), savesBefore, '仅光标/折叠迁移不触发写盘')
+
+  await store.deleteFolder('新名')
+  assert.deepEqual({ ...store.get().navCursor }, { kind: 'filter', filter: 'all' }, '删除后悬空光标回落')
+  assert.equal(store.get().foldedFolders.has('新名'), false, '删除后折叠集合剔除旧键')
+})
+
+test('快照刷新（普通与搜索）：选中仍在但 navCursor 失效时回落当前 filter，不触发写盘', async () => {
+  let current = overviewStub({
+    items: [item('a1'), item('b1', { feedId: 'feedB', feedTitle: '源 B' })],
+    tags: [{ id: 't1', name: '技术', createdAt: '2026-10-06T00:00:00.000Z', itemCount: 1 }],
+  })
+  const exports = loadExports(current, (endpoint) => {
+    if (endpoint === 'overview') return current
+    if (endpoint === 'searchItems') return { items: [item('a1')] }
+    return undefined
+  })
+  const store = exports.createReaderStore()
+  const calls = exports.__calls()
+  const savesCount = () => calls.filter(([endpoint]) => endpoint === 'saveViewPreferences').length
+  await store.load('overview')
+  store.setFilter('starred')
+  await new Promise((resolve) => setImmediate(resolve))
+  // setFilter('starred') 已把光标带到 starred，再下移 1 格即 feedA
+  store.moveNavCursor(1)
+  assert.deepEqual({ ...store.get().navCursor }, { kind: 'feed', feedId: 'feedA' })
+  const savesBefore = savesCount()
+
+  // 快照里 feedA 消失（但 navSelection 仍是 virtual）
+  current = overviewStub({ items: [item('b1', { feedId: 'feedB', feedTitle: '源 B' })] })
+  await store.load('overview')
+  assert.deepEqual({ ...store.get().navSelection }, { kind: 'virtual' })
+  assert.equal(store.get().filter, 'starred', '选中未失效时不得重置 filter')
+  assert.deepEqual({ ...store.get().navCursor }, { kind: 'filter', filter: 'starred' }, '普通刷新：悬空光标回落当前 filter')
+  assert.equal(savesCount(), savesBefore, '仅光标回落不触发写盘')
+
+  // 搜索分支：feedA 已消失，从 starred 下移 1 格即 feedB，再让刷新快照移除 feedB
+  store.submitSearch({ text: 'a1' })
+  await new Promise((resolve) => setImmediate(resolve))
+  store.moveNavCursor(1)
+  assert.deepEqual({ ...store.get().navCursor }, { kind: 'feed', feedId: 'feedB' })
+  const savesBeforeSearch = savesCount()
+  current = overviewStub({ items: [] })
+  await store.load('overview')
+  assert.deepEqual({ ...store.get().navCursor }, { kind: 'filter', filter: 'starred' }, '搜索分支：悬空光标回落当前 filter')
+  assert.equal(savesCount(), savesBeforeSearch, '搜索分支仅光标回落不触发写盘')
+})

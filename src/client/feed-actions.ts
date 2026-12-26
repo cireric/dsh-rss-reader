@@ -12,16 +12,16 @@ import type { BackfillReport, DiscoveryResult, OpmlImportResult, ProbeResult } f
 import { rsshubNamespaceOf } from '../rsshub-source.js'
 import { errorMessageOf } from './rpc-error.js'
 import type { NoticeLevel } from './notices.js'
+import type { NavReconciler } from './nav-actions.js'
 import type { ReaderStoreDeps, StateSlice } from './store.js'
 
 export interface FeedActionHost {
-  // 跨域登记：filter / navCursor / navSelection（退订后把当前范围回落）。
-  get: () => StateSlice<'discovery' | 'feeds' | 'filter' | 'navCursor' | 'navSelection'>
-  set: (patch: Partial<StateSlice<'discovery' | 'feedsBusy' | 'filter' | 'importReport' | 'navCursor' | 'navSelection'>>) => void
+  get: () => StateSlice<'discovery' | 'feeds'>
+  set: (patch: Partial<StateSlice<'discovery' | 'feedsBusy' | 'importReport'>>) => void
   rpc: ReaderStoreDeps['rpc']
   reload: () => Promise<void>
-  /** 退订掉当前选中的源之后要把回落后的导航记下来（否则重开面板又回到一个已不存在的源）。 */
-  persistView: () => void
+  /** 退订后统一交给导航裁决者回落范围、光标与落盘。 */
+  reconcileNav: Pick<NavReconciler, 'onRemoved'>
   /** 统一通知队列（FR-03 02）：成功/信息事件不再写 `state.notice`。 */
   notify: (level: NoticeLevel, message: string) => void
 }
@@ -47,7 +47,7 @@ export type AddFeedActionResult =
   | { readonly ok: false; readonly message: string }
 
 export function createFeedActions(host: FeedActionHost) {
-  const { get, set, rpc, reload, persistView, notify } = host
+  const { get, set, rpc, reload, reconcileNav, notify } = host
   /**
    * 排序在途标记：**刻意不进 state**。
    *
@@ -145,21 +145,8 @@ export function createFeedActions(host: FeedActionHost) {
   const removeFeed = async (url: string): Promise<void> => {
     try {
       const result = await rpc('removeFeed', { url })
-      // 退掉的正好是**当前范围**时必须先回落虚拟视图：否则 reload() 会带着刚被删掉的 feedId
-      // 去取 overview，宿主如实回 not-found，界面把它画成「退订报错」——而订阅其实已经删掉了
-      // （真机 2026-11-28）。deleteFolder / deleteTag 都有这条回落规则（它们删的也是「当前所在
-      // 范围」），退订是唯一漏掉的一处。
-      const nav = get().navSelection
-      const selected = nav.kind === 'feed' && nav.feedId === url
-      const cursor = get().navCursor
-      const cursorOnIt = cursor.kind === 'feed' && cursor.feedId === url
-      if (selected) {
-        set({ navSelection: { kind: 'virtual' }, filter: 'all', navCursor: { kind: 'filter', filter: 'all' } })
-        persistView()
-      } else if (cursorOnIt) {
-        // 选中项不是它、但键盘光标停在它上面：光标同样不许指着一个已不存在的源。
-        set({ navCursor: { kind: 'filter', filter: get().filter } })
-      }
+      // 退掉的正好是**当前范围**或键盘光标时统一交给导航裁决者回落并落盘，避免 reload 带着已删 feedId 报 not-found。
+      reconcileNav.onRemoved({ kind: 'feed', feedId: url })
       notify('success', '已退订（连带删除 ' + result.items + ' 条条目）')
       await reload()
     } catch (failure) {

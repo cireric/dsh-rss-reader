@@ -7,7 +7,37 @@
  * persistView 记住选中（票据里那条「persistView 归谁」的待定项，按共享模块处理：由 host 注入）。
  */
 import type { NavCursor, NavSelection, ReaderStoreDeps, StateSlice } from './store.js'
-import { navCursorKey, navRowsOf, sameNavSelection } from './nav-model.js'
+import {
+  navCursorKey, navRowsOf, reconcileNavOnFolderRename, reconcileNavOnRemove,
+  sameNavSelection, type RemovedNavEntity,
+} from './nav-model.js'
+
+export interface NavReconcilerHost {
+  get: () => StateSlice<'filter' | 'foldedFolders' | 'navCursor' | 'navSelection'>
+  set: (patch: Partial<StateSlice<'filter' | 'foldedFolders' | 'navCursor' | 'navSelection'>>) => void
+  persistView: () => void
+}
+
+/**
+ * 导航对齐的唯一写口：feed / folder / tag 三个动作域不再各自越界写
+ * `navSelection` / `navCursor` / `filter` / `foldedFolders` 或直调 `persistView`。
+ */
+export interface NavReconciler {
+  onRemoved: (removed: RemovedNavEntity) => { readonly selectionChanged: boolean }
+  onFolderRenamed: (from: string, to: string) => { readonly selectionChanged: boolean }
+}
+
+export function createNavReconciler(host: NavReconcilerHost): NavReconciler {
+  const apply = (result: ReturnType<typeof reconcileNavOnRemove>): { readonly selectionChanged: boolean } => {
+    if (Object.keys(result.patch).length > 0) host.set(result.patch)
+    if (result.selectionChanged) host.persistView()
+    return { selectionChanged: result.selectionChanged }
+  }
+  return {
+    onRemoved: (removed) => apply(reconcileNavOnRemove(host.get(), removed)),
+    onFolderRenamed: (from, to) => apply(reconcileNavOnFolderRename(host.get(), from, to)),
+  }
+}
 
 export interface NavActionHost {
   // 跨域登记：filter（虚拟视图行就是过滤切换）、view（切导航退出正文 / 设置页）。

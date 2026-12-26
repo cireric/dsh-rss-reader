@@ -13,16 +13,17 @@
 import type { TagView } from '../shared.js'
 import { errorMessageOf } from './rpc-error.js'
 import type { NoticeLevel } from './notices.js'
+import type { NavReconciler } from './nav-actions.js'
 import type { ReaderStoreDeps, StateSlice } from './store.js'
 
 export interface TagActionHost {
   // 跨域登记：items（乐观改 tagIds，失败回取当前页）。
-  get: () => StateSlice<'items' | 'navSelection' | 'selectedId' | 'tags'>
+  get: () => StateSlice<'items' | 'selectedId' | 'tags'>
   set: (patch: Partial<StateSlice<'items' | 'tags'>>) => void
   rpc: ReaderStoreDeps['rpc']
   log: ReaderStoreDeps['log']
-  /** 改完标签后要让「上次看到哪儿」跟上（删掉当前标签时回落虚拟视图）。 */
-  persistView: () => void
+  /** 删掉标签后统一交给导航裁决者回落范围、光标与落盘。 */
+  reconcileNav: Pick<NavReconciler, 'onRemoved'>
   /** 重新取当前页：迟到/失败之后靠它把服务端真值拉回来。 */
   reload: () => Promise<void>
   /** 统一通知队列（FR-03 02）：三个成功事件不再写 `state.notice`。 */
@@ -30,7 +31,7 @@ export interface TagActionHost {
 }
 
 export function createTagActions(host: TagActionHost) {
-  const { get, set, rpc, log, persistView, reload, notify } = host
+  const { get, set, rpc, log, reconcileNav, reload, notify } = host
   let tagWrite: Promise<void> = Promise.resolve()
   /** 失败代数：一次失败后，队列里尚未发送的旧快照必须作废，避免它们再把坏状态写一次。 */
   let tagEpoch = 0
@@ -61,16 +62,14 @@ export function createTagActions(host: TagActionHost) {
   const deleteTag = async (id: string): Promise<void> => {
     try {
       await rpc('deleteTag', { id })
-      const nav = get().navSelection
-      const selected = nav.kind === 'tag' && nav.tagId === id
       set({
         tags: get().tags.filter((tag) => tag.id !== id),
         items: get().items.map((item) => ({ ...item, tagIds: (item.tagIds ?? []).filter((tagId) => tagId !== id) })),
-        ...(selected ? { navSelection: { kind: 'virtual' }, filter: 'all', navCursor: { kind: 'filter', filter: 'all' } } : {}),
       })
+      // 导航回落（含悬空光标）与写盘统一交给导航裁决者，不再借条件展开绕过 StateSlice。
+      const { selectionChanged } = reconcileNav.onRemoved({ kind: 'tag', tagId: id })
       notify('success', '已删除标签（文章与阅读状态不受影响）')
-      if (selected) {
-        persistView()
+      if (selectionChanged) {
         await reload()
       }
     } catch (failure) {
