@@ -9,6 +9,7 @@
  *  - refreshDuplicateHints 由 host 注入（它定义在 store 后半，工厂建在它之后）；
  *  - reset 暴露给别的域（setFilter / selectNav / select 都要调），不再各自摸内部状态。
  */
+import { errorMessageOf } from './rpc-error.js'
 import type { ItemView, SearchPage, SearchQuery } from '../shared.js'
 import type { ReaderStoreDeps, StateSlice } from './store.js'
 
@@ -96,7 +97,7 @@ export function createSearchActions(host: SearchActionHost) {
     } catch (error) {
       if (version !== currentListVersion()) return
       // 搜索取数失败是页面状态：写常驻 loadError，不弹通知。
-      set({ loading: false, loadingMore: false, loadError: error instanceof Error ? error.message : String(error) })
+      set({ loading: false, loadingMore: false, loadError: errorMessageOf(error) })
     } finally {
       if (searchRequest === request) searchRequest = undefined
     }

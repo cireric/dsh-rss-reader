@@ -7,6 +7,7 @@
  */
 import type { RsshubSettingsSnapshot, RsshubTestResult, SettingsSnapshot } from '../shared.js'
 import { changedNumberTunableKeys, type TunableKey } from '../settings-schema.js'
+import { errorMessageOf } from './rpc-error.js'
 import type { NoticeLevel } from './notices.js'
 import type { ReaderStoreDeps, StateSlice } from './store.js'
 
@@ -89,7 +90,7 @@ export function createSettingsActions(host: SettingsActionHost) {
         set({ settings: snapshot, settingsError: undefined })
       } catch (failure) {
         log('warn', '[rss-reader] 读取设置失败', failure)
-        set({ settingsError: failure instanceof Error ? failure.message : String(failure) })
+        set({ settingsError: errorMessageOf(failure) })
       } finally {
         inFlight = undefined
       }
@@ -117,7 +118,7 @@ export function createSettingsActions(host: SettingsActionHost) {
    * 的旧回包覆盖（风险 3），而这个 bug 只在连续操作时显形。
    */
   const runSave = (
-    payload: { readonly patch: Record<string, string | number | boolean> },
+    payload: { readonly patch: Partial<Record<TunableKey, string | number | boolean>> },
     currentOf: () => string | number | boolean | undefined,
   ): Promise<SaveSettingResult> => {
     const ticket = ++latestSave
@@ -129,7 +130,7 @@ export function createSettingsActions(host: SettingsActionHost) {
         if (ticket === latestSave) set({ settings: snapshot, settingsError: undefined })
         return { ok: true, settings: snapshot }
       } catch (failure) {
-        const message = failure instanceof Error ? failure.message : String(failure)
+        const message = errorMessageOf(failure)
         // D11：设置页已有逐字段行内错误位，失败只留行内，不再发全局通知。
         log('warn', '[rss-reader] 保存设置失败', failure)
         return { ok: false, message, current: currentOf() }
@@ -156,7 +157,7 @@ export function createSettingsActions(host: SettingsActionHost) {
         if (snapshot === undefined) throw new Error('rsshubSettings 回包缺少 rsshub 字段')
         set({ rsshubSettings: snapshot, rsshubSettingsError: undefined })
       } catch (failure) {
-        const message = failure instanceof Error ? failure.message : String(failure)
+        const message = errorMessageOf(failure)
         set({ rsshubSettingsError: message })
         log('warn', '[rss-reader] 读取 RSSHub 实例池失败', failure)
       } finally {
@@ -183,7 +184,7 @@ export function createSettingsActions(host: SettingsActionHost) {
         if (ticket === latestRsshubSave) set({ rsshubSettings: snapshot, rsshubSettingsError: undefined })
         return { ok: true, rsshub: snapshot }
       } catch (failure) {
-        const message = failure instanceof Error ? failure.message : String(failure)
+        const message = errorMessageOf(failure)
         // 保存失败由分区组件就地红字展示（它知道是哪次动作失败）；`rsshubSettingsError`
         // 只表示「读不出池子」，不能把保存失败写成「读取失败」。
         log('warn', '[rss-reader] 保存 RSSHub 实例池失败', failure)
@@ -280,7 +281,7 @@ export function createSettingsActions(host: SettingsActionHost) {
         }
         return { ok: true, settings: snapshot }
       } catch (failure) {
-        const message = failure instanceof Error ? failure.message : String(failure)
+        const message = errorMessageOf(failure)
         // D11：恢复默认的失败由确认框里的行内红字说明，不再发全局通知。
         log('warn', '[rss-reader] 恢复默认失败', failure)
         return { ok: false, message }
@@ -304,7 +305,7 @@ export function createSettingsActions(host: SettingsActionHost) {
       }
       return { passed: result.passed, message: result.message }
     } catch (failure) {
-      const message = failure instanceof Error ? failure.message : String(failure)
+      const message = errorMessageOf(failure)
       log('warn', '[rss-reader] RSSHub 测试连接失败', failure)
       return { passed: false, message: '测试连接失败：' + message }
     }

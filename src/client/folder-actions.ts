@@ -9,6 +9,7 @@
  * 删掉当前所在文件夹后的回落 —— 两处都按 host 注入借用，归属问题留到订阅域整体搬时再定。
  */
 import type { FolderView } from '../shared.js'
+import { errorMessageOf } from './rpc-error.js'
 import type { NoticeLevel } from './notices.js'
 import type { ReaderStoreDeps, StateSlice } from './store.js'
 
@@ -37,7 +38,7 @@ export function createFolderActions(host: FolderActionHost) {
       notify('success', '已创建文件夹「' + name.trim() + '」')
       await reload()
     } catch (failure) {
-      notify('error', failure instanceof Error ? failure.message : String(failure))
+      notify('error', errorMessageOf(failure))
     }
   }
 
@@ -55,7 +56,7 @@ export function createFolderActions(host: FolderActionHost) {
       notify('success', '已把文件夹「' + from + '」改名为「' + to.trim() + '」')
       await reload()
     } catch (failure) {
-      notify('error', failure instanceof Error ? failure.message : String(failure))
+      notify('error', errorMessageOf(failure))
     }
   }
 
@@ -77,7 +78,7 @@ export function createFolderActions(host: FolderActionHost) {
       notify('success', '已删除文件夹「' + name + '」，' + result.detached + ' 个订阅变为未分类')
       await reload()
     } catch (failure) {
-      notify('error', failure instanceof Error ? failure.message : String(failure))
+      notify('error', errorMessageOf(failure))
     }
   }
 
@@ -92,7 +93,7 @@ export function createFolderActions(host: FolderActionHost) {
       notify('success', folder === undefined ? '已把订阅移出分类' : '已把订阅移到「' + folder + '」')
       await reload()
     } catch (failure) {
-      notify('error', failure instanceof Error ? failure.message : String(failure))
+      notify('error', errorMessageOf(failure))
     }
   }
 

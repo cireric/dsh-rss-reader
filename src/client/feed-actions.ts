@@ -10,6 +10,7 @@
  */
 import type { BackfillReport, DiscoveryResult, OpmlImportResult, ProbeResult } from '../shared.js'
 import { rsshubNamespaceOf } from '../rsshub-source.js'
+import { errorMessageOf } from './rpc-error.js'
 import type { NoticeLevel } from './notices.js'
 import type { ReaderStoreDeps, StateSlice } from './store.js'
 
@@ -78,7 +79,7 @@ export function createFeedActions(host: FeedActionHost) {
       await rpc('reorderFeeds', { ids })
       await reload()
     } catch (failure) {
-      notify('error', failure instanceof Error ? failure.message : String(failure))
+      notify('error', errorMessageOf(failure))
     } finally {
       reorderInFlight = false
     }
@@ -94,7 +95,7 @@ export function createFeedActions(host: FeedActionHost) {
       set({ feedsBusy: false, discovery: result })
     } catch (failure) {
       set({ feedsBusy: false })
-      notify('error', failure instanceof Error ? failure.message : String(failure))
+      notify('error', errorMessageOf(failure))
     }
   }
 
@@ -133,7 +134,7 @@ export function createFeedActions(host: FeedActionHost) {
       if (failed !== undefined) return { ok: false, message: failed.reason }
       return { ok: true, added: report.added, existed: report.existed }
     } catch (failure) {
-      const message = failure instanceof Error ? failure.message : String(failure)
+      const message = errorMessageOf(failure)
       set({ feedsBusy: false })
       notify('error', message)
       return { ok: false, message }
@@ -162,7 +163,7 @@ export function createFeedActions(host: FeedActionHost) {
       notify('success', '已退订（连带删除 ' + result.items + ' 条条目）')
       await reload()
     } catch (failure) {
-      notify('error', failure instanceof Error ? failure.message : String(failure))
+      notify('error', errorMessageOf(failure))
     }
   }
 
@@ -197,7 +198,7 @@ export function createFeedActions(host: FeedActionHost) {
       await reload()
       return { report }
     } catch (failure) {
-      const reason = failure instanceof Error ? failure.message : String(failure)
+      const reason = errorMessageOf(failure)
       return { error: reason }
     }
   }

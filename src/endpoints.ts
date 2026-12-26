@@ -56,14 +56,13 @@ import { EXTRACTOR_REVISION, contentVersionOf, fetchArticle } from './article.js
 import { loadArticle, type ArticleLoadResult } from './article-load.js'
 import { exportArticle, resolveExportDir, writeExportFile } from './article-export.js'
 import { DEFAULT_HIDE_NSFW } from './rsshub-prefs.js'
-import { BackfillError, backfillHistory } from './backfill.js'
+import { backfillHistory } from './backfill.js'
+import { DomainError } from './domain-error.js'
 import { rebuildItem } from './domain.js'
 import { selectCleanup } from './retention.js'
 import { buildOpml, parseOpml } from './opml.js'
 import { rsshubNamespaceOf, rsshubSourceOf } from './rsshub-source.js'
-import { FolderError } from './folders.js'
 import { duplicateHintsOf, linkKeyOf, type DuplicateRow } from './duplicates.js'
-import { TagError } from './tags.js'
 import { discoverCandidates, validateSubscriptions } from './subscribe.js'
 import { decodeRadarResponse, radarRulesUrl } from './radar.js'
 import { fetchFeed } from './feed/fetch.js'
@@ -152,17 +151,6 @@ const loadArticleOf = (ctx: EndpointCtx) => (itemId: string): Promise<ArticleLoa
 /** 账目的总数：与 buildOverview 一样由每源账目**求和派生**，绝不另数一遍（两处口径必然漂移）。 */
 const sumOf = (perFeedUnread: Record<string, number>): number =>
   Object.values(perFeedUnread).reduce((sum, count) => sum + count, 0)
-
-/**
- * 文件夹操作的可预期失败 → 带 code 的失败信封（bad-request / conflict / not-found）。
- * 其它异常**原样抛出**：读写文件失败是 internal，不能伪装成用户输入错误。
- */
-const folderFailure = (error: unknown): RpcResult<never> | undefined =>
-  error instanceof FolderError ? fail(error.code, error.message) : undefined
-
-/** 标签操作的同一套失败信封转换；其它异常原样抛给 dispatch 的 internal 兜底。 */
-const tagFailure = (error: unknown): RpcResult<never> | undefined =>
-  error instanceof TagError ? fail(error.code, error.message) : undefined
 
 /**
  * 同一订阅源的在途回溯（R9 02，spec §4.1）：第二次运行由**宿主**拒绝，而不是只靠界面禁用。
@@ -673,11 +661,6 @@ const ENDPOINTS_IMPL = {
           log: ctx.log,
         })
         return ok(report)
-      } catch (error) {
-        // 预期失败（源不存在 / 样本不足 / 余量为零 / 归档页读不出来）回带 code 的失败信封；
-        // 其它异常原样抛给 dispatch 的 internal 兜底 —— 存储故障不能伪装成用户输入错误。
-        if (error instanceof BackfillError) return fail(error.code, error.message)
-        throw error
       } finally {
         BACKFILL_IN_FLIGHT.delete(input.feedId)
       }
@@ -1134,47 +1117,20 @@ const ENDPOINTS_IMPL = {
   createFolder: defineEndpoint({
     payload: namePayload,
     invalidMessage: 'createFolder 需要 name（字符串）',
-    to: async (input, ctx) => {
-      const name = input.name
-      try {
-        return ok({ folders: await ctx.store.createFolder(name) })
-      } catch (error) {
-        const failure = folderFailure(error)
-        if (failure !== undefined) return failure
-        throw error
-      }
-    },
+    to: async (input, ctx) => ok({ folders: await ctx.store.createFolder(input.name) }),
   }),
 
   renameFolder: defineEndpoint({
     payload: renameFolderPayload,
     invalidMessage: 'renameFolder 需要 from 与 to（字符串）',
-    to: async (input, ctx) => {
-      const { from, to } = input
-      try {
-        return ok({ folders: await ctx.store.renameFolder(from, to) })
-      } catch (error) {
-        const failure = folderFailure(error)
-        if (failure !== undefined) return failure
-        throw error
-      }
-    },
+    to: async (input, ctx) => ok({ folders: await ctx.store.renameFolder(input.from, input.to) }),
   }),
 
   deleteFolder: defineEndpoint({
     payload: namePayload,
     invalidMessage: 'deleteFolder 需要 name（字符串）',
-    to: async (input, ctx) => {
-      const name = input.name
-      try {
-        // 独立入口：只解除分类，绝不走 removeFeed（那会连带删条目）。判据在 tests/folder-storage。
-        return ok(await ctx.store.deleteFolder(name))
-      } catch (error) {
-        const failure = folderFailure(error)
-        if (failure !== undefined) return failure
-        throw error
-      }
-    },
+    // 独立入口：只解除分类，绝不走 removeFeed（那会连带删条目）。判据在 tests/folder-storage。
+    to: async (input, ctx) => ok(await ctx.store.deleteFolder(input.name)),
   }),
 
   moveFeedToFolder: defineEndpoint({
@@ -1184,13 +1140,7 @@ const ENDPOINTS_IMPL = {
       // folder 键**必须显式给出**：缺键 ≠ 移到未分类。这条由 payload 声明（键必需、可 null）钉住，
       // 少了它一个坏 payload 会把用户刚归好的源静默移出分组。
       const { feedId, folder } = input
-      try {
-        return ok({ folders: await ctx.store.moveFeedToFolder(feedId, folder === null ? undefined : folder) })
-      } catch (error) {
-        const failure = folderFailure(error)
-        if (failure !== undefined) return failure
-        throw error
-      }
+      return ok({ folders: await ctx.store.moveFeedToFolder(feedId, folder === null ? undefined : folder) })
     },
   }),
 
@@ -1215,46 +1165,21 @@ const ENDPOINTS_IMPL = {
   createTag: defineEndpoint({
     payload: namePayload,
     invalidMessage: 'createTag 需要 name（字符串）',
-    to: async (input, ctx) => {
-      const name = input.name
-      try {
-        return ok({ tag: await ctx.store.createTag(name) })
-      } catch (error) {
-        const failure = tagFailure(error)
-        if (failure !== undefined) return failure
-        throw error
-      }
-    },
+    to: async (input, ctx) => ok({ tag: await ctx.store.createTag(input.name) }),
   }),
 
   renameTag: defineEndpoint({
     payload: renameTagPayload,
     invalidMessage: 'renameTag 需要 id 与 name（字符串）',
-    to: async (input, ctx) => {
-      const { id, name } = input
-      try {
-        return ok({ tag: await ctx.store.renameTag(id, name) })
-      } catch (error) {
-        const failure = tagFailure(error)
-        if (failure !== undefined) return failure
-        throw error
-      }
-    },
+    to: async (input, ctx) => ok({ tag: await ctx.store.renameTag(input.id, input.name) }),
   }),
 
   deleteTag: defineEndpoint({
     payload: idPayload,
     invalidMessage: 'deleteTag 需要 id（字符串）',
     to: async (input, ctx) => {
-      const id = input.id
-      try {
-        await ctx.store.deleteTag(id)
-        return ok({ deleted: true })
-      } catch (error) {
-        const failure = tagFailure(error)
-        if (failure !== undefined) return failure
-        throw error
-      }
+      await ctx.store.deleteTag(input.id)
+      return ok({ deleted: true })
     },
   }),
 
@@ -1262,16 +1187,10 @@ const ENDPOINTS_IMPL = {
     payload: setItemTagsPayload,
     invalidMessage: 'setItemTags 需要 itemId（非空字符串）与 tagIds（字符串数组）',
     to: async (input, ctx) => {
-      try {
-        // tagIds 的形状由 payload 声明判；去重仍由 store 的 normalizeTagIds 判，
-        // 标签是否存在由存储侧的关联写入判（src/store-sqlite.ts 的 setItemTags）。
-        const tags = await ctx.store.setItemTags(input.itemId, input.tagIds)
-        return ok({ itemId: input.itemId, tags })
-      } catch (error) {
-        const failure = tagFailure(error)
-        if (failure !== undefined) return failure
-        throw error
-      }
+      // tagIds 的形状由 payload 声明判；去重仍由 store 的 normalizeTagIds 判，
+      // 标签是否存在由存储侧的关联写入判（src/store-sqlite.ts 的 setItemTags）。
+      const tags = await ctx.store.setItemTags(input.itemId, input.tagIds)
+      return ok({ itemId: input.itemId, tags })
     },
   }),
 
@@ -1345,6 +1264,8 @@ export function createDispatch(deps: EndpointDeps): (endpoint: string, payload: 
       return result
     } catch (error) {
       if (signal?.aborted) return fail('cancelled', '请求已取消')
+      // 可预期领域失败（FolderError / TagError / BackfillError）在此单点转信封，不进 internal 日志。
+      if (error instanceof DomainError) return fail(error.code, error.message)
       deps.log('请求失败（' + endpoint + '）：' + String(error))
       return fail('internal', error instanceof Error ? error.message : String(error))
     }

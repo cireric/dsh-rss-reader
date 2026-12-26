@@ -11,6 +11,7 @@
  * 它们只被这一族动作读写，放在外面等于把内部不变量暴露给别的域。
  */
 import type { TagView } from '../shared.js'
+import { errorMessageOf } from './rpc-error.js'
 import type { NoticeLevel } from './notices.js'
 import type { ReaderStoreDeps, StateSlice } from './store.js'
 
@@ -40,7 +41,7 @@ export function createTagActions(host: TagActionHost) {
       set({ tags: [...get().tags, { ...result.tag, itemCount: 0 }] })
       notify('success', '已创建标签「' + result.tag.name + '」')
     } catch (failure) {
-      notify('error', failure instanceof Error ? failure.message : String(failure))
+      notify('error', errorMessageOf(failure))
     }
   }
 
@@ -53,7 +54,7 @@ export function createTagActions(host: TagActionHost) {
       })
       notify('success', '已把标签改名为「' + result.tag.name + '」')
     } catch (failure) {
-      notify('error', failure instanceof Error ? failure.message : String(failure))
+      notify('error', errorMessageOf(failure))
     }
   }
 
@@ -73,7 +74,7 @@ export function createTagActions(host: TagActionHost) {
         await reload()
       }
     } catch (failure) {
-      notify('error', failure instanceof Error ? failure.message : String(failure))
+      notify('error', errorMessageOf(failure))
     }
   }
 
@@ -106,7 +107,7 @@ export function createTagActions(host: TagActionHost) {
         }
       } catch (failure) {
         tagEpoch += 1
-        const message = failure instanceof Error ? failure.message : String(failure)
+        const message = errorMessageOf(failure)
         // 迟到/失败都不许把乐观状态留在界面上；重取当前页会把服务端真值带回。
         await reload()
         // 失败提示必须在回取之后发出：先 reload 再通知，用户才看得到「回滚了 + 为什么」。

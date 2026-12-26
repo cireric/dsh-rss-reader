@@ -2,19 +2,18 @@
  * 标签的输入规则（M2 05）：纯函数，只有名称归一化与错误分类，不碰存储。
  *
  * 与文件夹（src/folders.ts）同一条思路：把「什么算可预期失败」收在一处，
- * 端点只负责把 TagError.code 转成失败信封，存储层只负责在事务里落库。
+ * 继承 `DomainError` 由分发核统一转成失败信封，存储层只负责在事务里落库。
  */
+import { DomainError, type DomainErrorCode } from './domain-error.js'
+
 export const TAG_NAME_MAX_CHARS = 80
 
-export type TagErrorCode = 'bad-request' | 'conflict' | 'not-found'
+export type TagErrorCode = DomainErrorCode
 
-export class TagError extends Error {
-  readonly code: TagErrorCode
-
+export class TagError extends DomainError {
   constructor(code: TagErrorCode, message: string) {
-    super(message)
+    super(code, message)
     this.name = 'TagError'
-    this.code = code
   }
 }
 

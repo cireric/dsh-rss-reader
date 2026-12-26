@@ -194,12 +194,21 @@ const browseShape = { ...scopeShape, ...windowShape }
 const emptyAsObject = (value: unknown): unknown => (value === null || value === undefined ? {} : value)
 
 /**
+ * 保留内部 schema 的输入类型供 `EndpointTable` 编译期双向校验。
+ *
+ * 直接写 `z.preprocess(emptyAsObject, inner)` 会把 Zod v4 的 Input 擦成 `unknown`，
+ * 让 `overview` / `refresh` / `cleanup` / `exploreCatalog` / `translateInfo` 漏过入参漂移检查。
+ */
+const optionalObject = <S extends z.ZodType>(inner: S): z.ZodType<z.output<S>, z.input<S> | null | undefined> =>
+  z.preprocess(emptyAsObject, inner) as z.ZodType<z.output<S>, z.input<S> | null | undefined>
+
+/**
  * `cleanup`：唯一业务入参是 `dryRun`（R11 04 / D27.1），但预演与执行**共用同一个端点、同一份
  * selectCleanup** —— 不新开 cleanupPreview 端点，否则「数」与「删」会变成两套判据。
  * 它仍是五个带账端点之一：窗口片段与其它四个共用同一段声明，`null` / 缺省 / 带无关键的对象
  * 必须继续接受（浏览器通道把「没有 payload」序列化成 null）；坏窗口则回自己的 invalidMessage。
  */
-export const cleanupPayload = z.preprocess(emptyAsObject, z.object({
+export const cleanupPayload = optionalObject(z.object({
   /** 只算不删；缺省 false = 现有执行语义（不传即执行）。 */
   dryRun: z.boolean().optional(),
   ...windowShape,
@@ -216,7 +225,7 @@ export const cleanupPayload = z.preprocess(emptyAsObject, z.object({
  * 若把它也当范围，用户在某个源页面上刷新失败源就会被回 bad-request。
  * 目标源是否存在要读 store，属于 handler 的业务判定（ADR-0003），不在这里判。
  */
-export const refreshPayload = z.preprocess(emptyAsObject, z.object({
+export const refreshPayload = optionalObject(z.object({
   ...browseShape,
   refreshFeedId: z.string().min(1).nullish(),
 })
@@ -224,7 +233,7 @@ export const refreshPayload = z.preprocess(emptyAsObject, z.object({
   .refine(windowRule))
 
 /** `overview`：浏览范围 + 显示窗 + 续页游标。cursor 只判类型，认不出的格式由 decodeCursor 判。 */
-export const overviewPayload = z.preprocess(emptyAsObject, z.object({
+export const overviewPayload = optionalObject(z.object({
   ...browseShape,
   cursor: z.string().nullish(),
 })
@@ -370,7 +379,7 @@ export const searchQueryPayload = z.object({
  *（归 01 的 normalizeFilter 判，这里不重写一份空值语义）。整份 payload 也先过 `emptyAsObject`：
  * 「没有筛选」的常态请求就是 `{}` / `null`，不该因为少一个空对象回 bad-request。
  */
-export const exploreCatalogPayload = z.preprocess(emptyAsObject, z.object({
+export const exploreCatalogPayload = optionalObject(z.object({
   q: z.string().nullish(),
   category: z.string().nullish(),
   namespace: z.string().nullish(),
@@ -487,4 +496,4 @@ export const translateBatchPayload = z.object({
  * 所以必须接受 null / undefined，而不是回 bad-request。传别的垃圾（数组 / 数字）仍拒绝：
  * 「没有参数」与「参数写坏了」是两件事。
  */
-export const translateInfoPayload = z.preprocess(emptyAsObject, z.object({}))
+export const translateInfoPayload = optionalObject(z.object({}))

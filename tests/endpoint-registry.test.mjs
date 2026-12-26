@@ -422,3 +422,52 @@ test('overview 下发既有订阅文件夹和权威逐源未读数', async () =>
     assert.equal(result.value.perFeedUnread[FEED_ID], 2)
   } finally { h.cleanup() }
 })
+
+test('createDispatch 单点拦截 DomainError，非预期异常仍兜成 internal', async () => {
+  const { FolderError } = await import('../lib/folders.js')
+  const { TagError } = await import('../lib/tags.js')
+  const { BackfillError } = await import('../lib/backfill.js')
+  const { DomainError } = await import('../lib/domain-error.js')
+
+  const logs = []
+  const dir = mkdtempSync(join(tmpdir(), 'rss-dispatch-err-'))
+  const db = openDatabase(':memory:')
+  migrateSchema(db)
+  const store = createSqliteStore(db, join(dir, 'config.json'))
+  let nextError
+  const fakeStore = { ...store, createFolder: async () => { throw nextError } }
+  const dispatch = createDispatch({
+    config: Config({}),
+    log: (line) => { logs.push(line) },
+    ready: () => fakeStore,
+    refreshNow: async () => ({ outcome: 'not-ready', attempted: 0, total: 0 }),
+    lastRefreshCompletedAt: () => undefined,
+    articleAttempts: new Map(),
+  })
+
+  try {
+    for (const err of [
+      new FolderError('conflict', '文件夹已存在'),
+      new TagError('not-found', '标签不存在'),
+      new BackfillError('bad-request', '样本不足'),
+    ]) {
+      assert.equal(err instanceof DomainError, true, err.name + ' 必须继承 DomainError')
+      nextError = err
+      const r = await dispatch('createFolder', { name: 'demo' })
+      assert.equal(r.ok, false)
+      assert.equal(r.error.code, err.code)
+      assert.equal(r.error.message, err.message)
+    }
+    assert.equal(logs.length, 0, '可预期领域错误不得按 internal 写故障日志')
+
+    nextError = new Error('disk full')
+    const r = await dispatch('createFolder', { name: 'demo' })
+    assert.equal(r.ok, false)
+    assert.equal(r.error.code, 'internal')
+    assert.equal(r.error.message, 'disk full')
+    assert.equal(logs.length, 1, '非预期异常必须继续写故障日志')
+  } finally {
+    db.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

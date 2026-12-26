@@ -13,6 +13,7 @@
  */
 import { isHttpUrl, type CuratedSourceEntry, type DiscoveryResult, type OpmlImportResult, type SourcePackSaveResult, type SourcePackSnapshot } from '../shared.js'
 import { buildSourcePackOpml } from './source-pack-opml.js'
+import { errorMessageOf } from './rpc-error.js'
 import type { NoticeLevel } from './notices.js'
 import type { ReaderStoreDeps, StateSlice } from './store.js'
 
@@ -163,7 +164,7 @@ export function createSourcePackActions(host: SourcePackActionHost) {
       set({
         sourcePack: {
           ...state, loading: false,
-          loadError: failure instanceof Error ? failure.message : String(failure),
+          loadError: errorMessageOf(failure),
         },
       })
     }
@@ -293,7 +294,7 @@ export function createSourcePackActions(host: SourcePackActionHost) {
       set({
         sourcePack: {
           ...current, probing: false,
-          probe: { ok: false, url, reason: failure instanceof Error ? failure.message : String(failure) },
+          probe: { ok: false, url, reason: errorMessageOf(failure) },
         },
       })
     }
@@ -381,7 +382,7 @@ export function createSourcePackActions(host: SourcePackActionHost) {
       const current = get().sourcePack
       if (current === undefined) return
       // 失败保留勾选：用户可以直接重试，不用重新一条条点。导入失败是动作失败，走通知。
-      notify('error', failure instanceof Error ? failure.message : String(failure))
+      notify('error', errorMessageOf(failure))
       set({ sourcePack: { ...current, importing: false } })
     }
   }
@@ -495,7 +496,7 @@ export function createSourcePackActions(host: SourcePackActionHost) {
       const current = get().sourcePack
       if (current === undefined) return
       // 整份保存失败是动作失败：走 error 通知，本地清单原样保留（否则界面说删了、重启又回来）。
-      notify('error', failure instanceof Error ? failure.message : String(failure))
+      notify('error', errorMessageOf(failure))
       set({ sourcePack: { ...current, saving: false } })
     }
   }

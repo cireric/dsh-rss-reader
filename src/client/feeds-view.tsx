@@ -7,6 +7,7 @@ import { useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { BACKFILL_LIMIT, feedHealthOf, isHttpUrl, type BackfillReport, type DiscoveryResult, type FeedView, type FolderView, type OpmlExportResult, type OpmlImportResult, type ProbeResult, type TagView } from '../shared.js'
 import { rsshubNamespaceOf } from '../rsshub-source.js'
 import type { BackfillActionResult } from './feed-actions.js'
+import { errorMessageOf } from './rpc-error.js'
 import { relativeTime } from './store.js'
 
 /** 文件夹管理里一次改名草稿。 */
@@ -250,7 +251,7 @@ export function FeedsView({
       const result = results[0]
       if (result !== undefined) setCandidateProbes((current) => ({ ...current, [url]: result }))
     } catch (failure) {
-      const reason = failure instanceof Error ? failure.message : String(failure)
+      const reason = errorMessageOf(failure)
       setCandidateProbes((current) => ({
         ...current,
         [url]: { url, ok: false, elapsedMs: Date.now() - startedAt, reason: '试读请求失败：' + reason },

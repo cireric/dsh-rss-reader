@@ -11,6 +11,7 @@
  * 为什么动作住在独立文件而不是 store.ts：store 已经是 800 行的汇合点；翻译的写边界只有
  * `translations` 一个字段，独立成工厂后 02/03/05 扩展编排时不必在 store 里穿针。
  */
+import { errorMessageOf } from './rpc-error.js'
 import type { TranslateBatchResult, TranslateInfo } from '../shared.js'
 import {
   DEFAULT_TARGET_LANGUAGE,
@@ -425,7 +426,7 @@ export function createTranslateActions(host: TranslateActionHost) {
         if (reason === undefined) {
           // 不是四类模型失败（bad-request / 通道错误 / 未知 code）：继续下一批只会重复撞同一面墙，
           // 保持「整篇 failed」的旧行为，并原样显示错误文本（不伪造成四类原因之一）。
-          const message = outcome.failure instanceof Error ? outcome.failure.message : String(outcome.failure)
+          const message = errorMessageOf(outcome.failure)
           storeEntry({ ...entry, status: 'failed', error: message })
           if (active?.token === session.token) active = undefined
           return

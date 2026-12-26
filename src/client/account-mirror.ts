@@ -43,28 +43,33 @@
  *
  * 纯 Node ESM、不碰 DOM：单测经 tests/client-bundle.test.mjs 加载 lib/client.js 产物驱动。
  */
-import type { AccountEndpoint } from '../endpoint-replies.js'
+import type { Endpoint } from '../shared.js'
+import type {
+  AccountActionPayloads, AccountEndpoint, EndpointWireReply, RpcPayloadArgs,
+} from '../endpoint-contract.js'
 import type { UnreadAccount } from '../unread.js'
 import type { DisplayWindowRange } from '../display-window.js'
 import type { DisplayWindowRequest } from './window-control.js'
 
-/** 管线的一格动作：守卫与载荷组装完之后，交给 run 的三步。 */
-export interface MirrorAction {
-  /** 打到哪个端点（只允许带账端点：这六个动作都要回未读账） */
-  endpoint: AccountEndpoint
-  /**
-   * 动作自己的业务载荷。显示窗字段**不在这里手写**：由 deps.windowRequest() 在发请求前并入
-   * （R1-03 的「窗随账走」唯一接缝，见下面 run 的注释）。
-   */
-  payload?: Record<string, unknown>
-  /** 按下即应用（RPC 发出前同步调用）：手感先行，界面先动。闭包捕获的必须是按下前的值。 */
-  optimistic(): void
-  /** 失败时把 optimistic 触碰过的每一处恢复到按下时刻（快照在动作体内捕获）。 */
-  rollback(): void
-}
+/** 管线的一格动作：守卫与载荷组装完之后，交给 run 的三步（判别联合让分发无需断言）。 */
+export type MirrorAction = {
+  [K in AccountEndpoint]: {
+    /** 打到哪个端点（只允许带账端点：这六个动作都要回未读账） */
+    endpoint: K
+    /**
+     * 动作自己的业务载荷。显示窗字段**不在这里手写**：由 deps.windowRequest() 在发请求前并入
+     * （R1-03 的「窗随账走」唯一接缝，见下面 run 的注释）。
+     */
+    payload: AccountActionPayloads[K]
+    /** 按下即应用（RPC 发出前同步调用）：手感先行，界面先动。闭包捕获的必须是按下前的值。 */
+    optimistic(): void
+    /** 失败时把 optimistic 触碰过的每一处恢复到按下时刻（快照在动作体内捕获）。 */
+    rollback(): void
+  }
+}[AccountEndpoint]
 
 export interface AccountMirrorDeps {
-  callRpc: (endpoint: AccountEndpoint, payload?: unknown) => Promise<MirrorReply>
+  callRpc: <K extends Endpoint>(endpoint: K, ...args: RpcPayloadArgs<K>) => Promise<EndpointWireReply<K>>
   /**
    * 发请求那一刻的档位 + wire 字段（**唯一构造器**在 src/client/window-control.ts，由列表域注入）。
    *
@@ -88,7 +93,9 @@ export interface AccountMirrorDeps {
 /** 回包的上位形状：账目 + 动作结果（`changed` / 范围标读的 `ids`，ADR-0008）。 */
 type MirrorReply = UnreadAccount & { readonly changed?: number; readonly ids?: readonly string[] }
 
-export function createAccountMirror(deps: AccountMirrorDeps): { run(action: MirrorAction): Promise<MirrorReply | undefined> } {
+export function createAccountMirror(deps: AccountMirrorDeps): {
+  run(action: MirrorAction): Promise<MirrorReply | undefined>
+} {
   return {
     /**
      * @returns 宿主回包（账目 + 动作结果）；失败回 undefined。
@@ -103,11 +110,27 @@ export function createAccountMirror(deps: AccountMirrorDeps): { run(action: Mirr
       // 档位在**发请求前**取（R1 评审 P1）：回包成功时把它交给 applyAccount，由后者判断这份账
       // 是否仍属于当前窗口。不能在回包到达后再读 state.displayWindow —— 那会把旧窗口的账挂到新窗口。
       const request = deps.windowRequest()
-      const payload = { ...(action.payload ?? {}), ...request.payload }
       try {
         // 成功 = 以宿主回包为准整体覆盖账目（不变量 ①）；动作结果字段不落地（不变量 ④）。
         // 唯一例外是范围标读的 `ids`：它由调用方取走用于撤销条（不写进 state，故不违反 ④）。
-        const reply = await deps.callRpc(action.endpoint, payload)
+        let reply: MirrorReply
+        switch (action.endpoint) {
+          case 'markRead':
+            reply = await deps.callRpc('markRead', { ...action.payload, ...request.payload })
+            break
+          case 'unmarkRead':
+            reply = await deps.callRpc('unmarkRead', { ...action.payload, ...request.payload })
+            break
+          case 'cleanup':
+            reply = await deps.callRpc('cleanup', { ...action.payload, ...request.payload })
+            break
+          case 'toggleKeepUnread':
+            reply = await deps.callRpc('toggleKeepUnread', { ...action.payload, ...request.payload })
+            break
+          case 'toggleStar':
+            reply = await deps.callRpc('toggleStar', { ...action.payload, ...request.payload })
+            break
+        }
         deps.applyAccount(reply, request.window)
         return reply
       } catch (failure) {

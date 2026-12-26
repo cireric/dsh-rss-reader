@@ -7,7 +7,7 @@
  */
 import { useEffect, useState } from 'react'
 import { ROUTE_PATH, type DiscoveryResult, type Endpoint, type ExploreRouteView, type FeedView, type FolderView, type ItemView, type OpmlImportResult, type RpcResult, type RsshubSettingsSnapshot, type SearchQuery, type SettingsSnapshot, type TagView, type DuplicateHintView, type TranslateInfo } from '../shared.js'
-import type { EndpointWireReply } from '../endpoint-replies.js'
+import type { EndpointWireReply, RpcPayloadArgs } from '../endpoint-contract.js'
 import { DEFAULT_READING_PREFERENCES, DEFAULT_VIEW_PREFERENCES, normalizeNoticeDurationMs, sanitizeViewPreferences, validListScrollTop } from '../preferences.js'
 import type { ReadingPreferences, ViewPreferences } from '../preferences.js'
 import { clampScrollTop } from '../list-scroll.js'
@@ -15,7 +15,7 @@ import type { DisplayWindowRange } from '../display-window.js'
 import type { UnreadSplit } from '../unread.js'
 import { DEFAULT_TARGET_LANGUAGE, type TargetLanguage } from '../translate-copy.js'
 import { enqueueNotice, remainingMsOf, removeNotice, withNoticeDeadline, type Notice, type NoticeLevel } from './notices.js'
-import { RpcError } from './rpc-error.js'
+import { errorMessageOf, RpcError } from './rpc-error.js'
 import type { TranslateConfirmRequest, TranslationEntry, TranslationMode } from './translate-state.js'
 
 // 翻译状态与 RpcError 的对外导出面保留在这里：既有组件 / 测试仍从 store 取它们；
@@ -399,7 +399,8 @@ export type StateSlice<K extends keyof ReaderState> = Pick<ReaderState, K>
  *
  * 仅供 05 的测试接缝导出：测试要直接喂一个失败信封，断言 `details.reason` 确实进了 Error。
  */
-export async function browserRpc<K extends Endpoint>(endpoint: K, payload?: unknown, signal?: AbortSignal): Promise<EndpointWireReply<K>> {
+export async function browserRpc<K extends Endpoint>(endpoint: K, ...args: RpcPayloadArgs<K>): Promise<EndpointWireReply<K>> {
+  const [payload, signal] = args
   const response = await fetch(ROUTE_PATH, {
     method: 'POST',
     ...(signal === undefined ? {} : { signal }),
@@ -439,7 +440,7 @@ export { relativeTime } from './relative-time.js'
  */
 export interface ReaderStoreDeps {
   /** 与宿主的唯一通道。默认实现发 POST 到 ROUTE_PATH 并解信封。 */
-  rpc: <K extends Endpoint>(endpoint: K, payload?: unknown, signal?: AbortSignal) => Promise<EndpointWireReply<K>>
+  rpc: <K extends Endpoint>(endpoint: K, ...args: RpcPayloadArgs<K>) => Promise<EndpointWireReply<K>>
   /** 现在几点（毫秒）。默认 Date.now —— 测试可以冻结它。 */
   now: () => number
   /** 撤销窗口的定时器。默认全局 setTimeout。 */
@@ -862,7 +863,7 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
       // 写盘失败要有可见后果（AGENTS.md 禁空 catch）：走统一错误通知说出来（FR-03 04）。
       // 界面状态不回滚 —— 它与「能不能记住」是两件事，把左栏再翻回去只会让用户更困惑。
       .then(() => {}, (failure: unknown) => {
-        notify('error', failure instanceof Error ? failure.message : String(failure))
+        notify('error', errorMessageOf(failure))
       })
   }
 

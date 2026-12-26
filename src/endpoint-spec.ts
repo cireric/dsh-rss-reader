@@ -11,7 +11,7 @@
  */
 import type { ZodType } from 'zod'
 import { fail, type Endpoint, type RefreshRun, type RpcResult } from './shared.js'
-import type { EndpointReplies } from './endpoint-replies.js'
+import type { AccountEndpoint, EndpointPayloads, EndpointReplies } from './endpoint-contract.js'
 import type { Config } from './config.js'
 import type { ReaderStore } from './store.js'
 import type { createSearch } from './search.js'
@@ -96,29 +96,45 @@ export interface EndpointOutcome<T = unknown> {
  * `payload`：入参形状的**唯一**声明（`src/endpoint-payloads.ts`）。`to` 收到的已经是解析后的值，
  * 所以 handler 体内不再有 `payload as`。零入参端点写 `noPayload`（= `z.unknown()`）。
  */
-export interface EndpointSpec<T = unknown> {
+/** 把对象与数组递归转为只读，避免 `z.array()` 的可变输入与客户端 `readonly T[]` 误冲突。 */
+type DeepReadonly<T> =
+  T extends readonly (infer U)[] ? readonly DeepReadonly<U>[]
+    : T extends object ? { readonly [K in keyof T]: DeepReadonly<T[K]> }
+      : T
+
+export interface EndpointSpec<Reply = unknown, WireIn = unknown, Carries extends boolean = boolean> {
   readonly carriesAccount?: true
   readonly payload: ZodType<unknown>
   /** 解析失败时给调用方看的那一句话；零入参端点没有这条路径，可以省。 */
   readonly invalidMessage?: string
-  readonly to: (payload: unknown, ctx: EndpointCtx) => Promise<EndpointOutcome<T>>
+  readonly to: (payload: unknown, ctx: EndpointCtx) => Promise<EndpointOutcome<Reply>>
+  /**
+   * 仅编译期使用的双向契约核对槽（运行时恒缺席）：
+   *  - `accept` 逆变校验 `EndpointPayloads[K]` 可赋给 Zod schema 的输入类型；
+   *  - `carries` 不变校验 `carriesAccount: true` 与 `AccountEndpoint` 严格一一对应。
+   */
+  readonly __contract?: {
+    readonly accept: (wire: WireIn) => void
+    readonly carries: (flag: Carries) => Carries
+  }
 }
 
 /**
- * 端点表的**完整形状**：每个名字的回包类型来自 `EndpointReplies`。
+ * 端点表的**完整形状**：每个名字的回包、入参、带账标记均来自 `src/endpoint-contract.ts`。
  *
- * 表项由 `defineEndpoint` 从 handler 的 `ok(...)` 推导 T；赋给 `EndpointSpec<EndpointReplies[K]>`
- * 时编译器要求 handler 的回包**至少**含 map 里的全部必需字段（协变检查）。
- * 回包多给字段不会报错（多出来的是实现细节，客户端类型看不到）；少给必需字段会翻红。
+ * 任一项的回包缺字段、入参形状与 `EndpointPayloads[K]` 失配、或 `carriesAccount: true`
+ * 与 `AccountEndpoint` 不一致，都会在这里变成编译错误。
  */
-export type EndpointTable = { [K in Endpoint]: EndpointSpec<EndpointReplies[K]> }
+export type EndpointTable = {
+  [K in Endpoint]: EndpointSpec<EndpointReplies[K], EndpointPayloads[K], K extends AccountEndpoint ? true : false>
+}
 
 /**
  * 端点声明的构造器：把「解析一次」收在这里，`ENDPOINTS` 的每一项都经它声明。
  *
  * 为什么不在 `createDispatch` 里解析：dispatch 拿到的 `spec.to` 是**擦除过类型**的
  * `(payload: unknown) => …`。要在那里解析，handler 就得重新接回 `unknown` 再 cast 一遍 ——
- * 正是阶段 5 要消灭的东西。工厂闭包保留 `P`，handler 拿到的是已解析的类型。
+ * 正是阶段 5 要消灭的东西。工厂闭包保留 `Out` / `In`，handler 拿到的是已解析的类型。
  *
  * 失败信封只有一种：`bad-request` + 端点自己的中文文案 + `details.issues`（字段路径与
  * issue code，不含原始值 —— 日志与测试要能定位「哪个字段」，不该把用户输入抄进回包）。
@@ -135,14 +151,27 @@ type ReplyOf<F> = F extends (...args: never[]) => Promise<infer R>
   ? (R extends { readonly ok: true; readonly value: infer T } ? T : never)
   : never
 
-export function defineEndpoint<P, F extends (input: P, ctx: EndpointCtx) => Promise<unknown>>(spec: {
-  readonly carriesAccount?: true
-  readonly payload: ZodType<P>
+export function defineEndpoint<Out, In, F extends (input: Out, ctx: EndpointCtx) => Promise<unknown>>(spec: {
+  readonly carriesAccount: true
+  readonly payload: ZodType<Out, In>
   readonly invalidMessage?: string
   /** 带账端点必须声明：从**已解析**的入参里取账目视野（见 EndpointOutcome 的注释）。 */
-  readonly accountFrameOf?: (input: P) => AccountFrame
+  readonly accountFrameOf: (input: Out) => AccountFrame
   readonly to: F
-}): EndpointSpec<ReplyOf<F>> {
+}): EndpointSpec<ReplyOf<F>, DeepReadonly<In>, true>
+export function defineEndpoint<Out, In, F extends (input: Out, ctx: EndpointCtx) => Promise<unknown>>(spec: {
+  readonly carriesAccount?: undefined
+  readonly payload: ZodType<Out, In>
+  readonly invalidMessage?: string
+  readonly to: F
+}): EndpointSpec<ReplyOf<F>, DeepReadonly<In>, false>
+export function defineEndpoint<Out, In, F extends (input: Out, ctx: EndpointCtx) => Promise<unknown>>(spec: {
+  readonly carriesAccount?: true
+  readonly payload: ZodType<Out, In>
+  readonly invalidMessage?: string
+  readonly accountFrameOf?: (input: Out) => AccountFrame
+  readonly to: F
+}): EndpointSpec<ReplyOf<F>, DeepReadonly<In>, true> | EndpointSpec<ReplyOf<F>, DeepReadonly<In>, false> {
   return {
     ...(spec.carriesAccount === true ? { carriesAccount: true as const } : {}),
     payload: spec.payload,

@@ -13,6 +13,7 @@ import { parsePathTemplate, prefillValues } from '../explore-template.js'
 import { pushReturn } from './return-stack.js'
 // R15 06：hideNsfw 的默认值只有 rsshub-prefs.ts 一处（缺省 = 隐藏 NSFW）。
 import { effectiveHideNsfw } from '../rsshub-prefs.js'
+import { errorMessageOf } from './rpc-error.js'
 import type { NoticeLevel } from './notices.js'
 import type { ExploreState, ReaderStoreDeps, StateSlice } from './store.js'
 
@@ -142,7 +143,7 @@ export function createExploreActions(host: ExploreActionHost) {
       set({
         explore: {
           ...current, items: [], loading: false,
-          loadError: failure instanceof Error ? failure.message : String(failure),
+          loadError: errorMessageOf(failure),
         },
       })
     }
@@ -271,7 +272,7 @@ export function createExploreActions(host: ExploreActionHost) {
       set({
         explore: {
           ...current, loadingMore: false,
-          loadError: failure instanceof Error ? failure.message : String(failure),
+          loadError: errorMessageOf(failure),
         },
       })
     }
@@ -364,7 +365,7 @@ export function createExploreActions(host: ExploreActionHost) {
       if (!sameRouteSelected(current)) return
       set({ explore: { ...current, building: false } })
       // 与既有动作同一条错误通道：顶部通知可见原因，不另造一套探索专用错误位。
-      notify('error', failure instanceof Error ? failure.message : String(failure))
+      notify('error', errorMessageOf(failure))
     }
   }
 

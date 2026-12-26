@@ -13,6 +13,7 @@
  * 重复按**精确名称**比较（区分大小写，不做大小写折叠）。已有名称原样保留 —— OPML 里的
  * `父/子` 也是名称的一部分，不拆、不规范化。
  */
+import { DomainError, type DomainErrorCode } from './domain-error.js'
 import type { FeedRecord } from './domain.js'
 import type { ReaderConfigFile } from './storage/config-file.js'
 import type { FolderView } from './shared.js'
@@ -20,19 +21,16 @@ import type { FolderView } from './shared.js'
 /** 新名称的 Unicode 码点上限。已有名称不受它约束（OPML 可能带来更长的历史分组名）。 */
 export const FOLDER_NAME_MAX_CHARS = 80
 
-export type FolderErrorCode = 'bad-request' | 'conflict' | 'not-found'
+export type FolderErrorCode = DomainErrorCode
 
 /**
- * 文件夹操作的「可预期失败」。端点据此回 bad-request / conflict / not-found；
+ * 文件夹操作的「可预期失败」。由分发核统一按 `DomainError` 转成 bad-request / conflict / not-found；
  * 其余异常（读写文件失败、磁盘满）原样抛出，由 dispatch 兜成 internal —— 两类失败不能混。
  */
-export class FolderError extends Error {
-  readonly code: FolderErrorCode
-
+export class FolderError extends DomainError {
   constructor(code: FolderErrorCode, message: string) {
-    super(message)
+    super(code, message)
     this.name = 'FolderError'
-    this.code = code
   }
 }
 

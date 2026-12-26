@@ -28,3 +28,19 @@ export class RpcError extends Error {
     this.rawMessage = message
   }
 }
+
+/**
+ * 提取可展示的错误文本（保持既有的 `Error.message` / `String` 口径，含 `RpcError` 的 `code: ` 前缀）。
+ *
+ * 集中在一处收口 40 处散落模板：若日后统一去前缀，只需改这一处。
+ */
+export function errorMessageOf(failure: unknown): string {
+  return failure instanceof Error ? failure.message : String(failure)
+}
+
+/**
+ * 提取给读者看的失败原文：`RpcError` 取不带 `code: ` 前缀的 `rawMessage`，其余回落 `errorMessageOf`。
+ */
+export function rpcMessageOf(failure: unknown): string {
+  return failure instanceof RpcError ? failure.rawMessage : errorMessageOf(failure)
+}

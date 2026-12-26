@@ -15,6 +15,7 @@
  * （中文文档统一叫「回溯」），是这一功能的英文标识；它不是另一个叫「回填」的概念，
  * 所以不做重命名（评审把它当词义问题的结论不采纳）。
  */
+import { DomainError, type DomainErrorCode } from './domain-error.js'
 import { EXTRACTOR_REVISION, fetchArticle } from './article.js'
 import type { Config } from './config.js'
 import { sameArticleKeyOf } from './duplicates.js'
@@ -55,20 +56,17 @@ export interface BackfillDeps {
   readonly log?: (message: string) => void
 }
 
-/** 预期内的失败码：端点据此回带 code 的失败信封，而不是 internal。 */
-export type BackfillErrorCode = 'bad-request' | 'conflict' | 'not-found'
+/** 预期内的失败码：由分发核按 `DomainError` 统一回带 code 的失败信封，而不是 internal。 */
+export type BackfillErrorCode = DomainErrorCode
 
 /**
  * 回溯的**预期失败**：源不存在 / 样本不足 / 上限余量为零 / 归档页读不出来。
  * 其它异常（存储写失败等）原样抛出，由 dispatch 兜成 internal —— 不把基础设施故障伪装成用户输入。
  */
-export class BackfillError extends Error {
-  readonly code: BackfillErrorCode
-
+export class BackfillError extends DomainError {
   constructor(code: BackfillErrorCode, message: string) {
-    super(message)
+    super(code, message)
     this.name = 'BackfillError'
-    this.code = code
   }
 }
 

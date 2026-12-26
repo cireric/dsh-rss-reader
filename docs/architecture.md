@@ -2,7 +2,7 @@
 > 读者：第一次接手本仓库的工程师、改代码前要判断影响面的 agent。基线 `0.4.0`（`db2cd0c`）+ DSH checkout `0.3.0-rc.5`。标记：**实测**＝本轮命令输出；**源码核对**＝`file:symbol`；**假设**＝未验证。词的定义见 [GLOSSARY](../GLOSSARY.md)，踩坑见 [pitfalls](pitfalls.md)，能力状态见 [feature-status](feature-status.md)，决定理由见 [adr/](adr/)。
 
 - **承重决定① 自持存储 + 两份介质**：条目与读态在 `rss.db`（`node:sqlite`），订阅真相在 `config.json`；库内**没有 feeds 表**，两介质之间没有共同事务——所有写路径的形态都由这条决定（§5.1）。
-- **承重决定② 一条判据只有一个裁决者，声明集中**：端点名字（`src/shared.ts:ENDPOINT_NAMES`）、入参（`src/endpoint-payloads.ts`）、回包（`src/endpoint-replies.ts`）、分页（`src/item-page.ts:buildItemPage`）、未读（`src/unread.ts:accountOf`）各一个 owner；违反即编译错误或单测红，不是运行期漂移（§3）。
+- **承重决定② 一条判据只有一个裁决者，声明集中**：端点名字（`src/shared.ts:ENDPOINT_NAMES`）、入参（`src/endpoint-payloads.ts`）、双向线契约（`src/endpoint-contract.ts`）、分页（`src/item-page.ts:buildItemPage`）、未读（`src/unread.ts:accountOf`）各一个 owner；违反即编译错误或单测红，不是运行期漂移（§3）。
 - **承重决定③ 宿主接线同步、客户端只读投影**：`apply` 必须在同步段登记完全部 `ctx.effect`，异步全在 `lifecycle.start()` 里；浏览器半不碰存储、不直连外网，唯一通道是 `POST /rss-reader-api`（§1、§4）。
 - **最大风险① 跨介质写没有回滚**：退订/导入最坏留下「看不见的孤儿条目」，只能靠装载期报告，不能自动修（§4.4、§6）。
 - **最大风险② `lib/` 不进版本控制**（`.gitignore` 第 2 行）而测试跑 `lib/` 产物：改 `src` 不 build 就是在测旧代码；仓库里无法 diff as-built（§1、§8）。
@@ -91,7 +91,7 @@
 | 正文缓存版本 | `src/article.ts:EXTRACTOR_REVISION` / `contentVersionOf` | `tests/reading-progress.test.mjs` | `endpoint-旧修订号缓存当命中` | 升级后仍看到旧块；进度错位 | 版本变化即视为没读过 |
 | 并发写合并，不用旧快照整体写回 | `src/store.ts:updateItem` | `tests/article-markread-race.test.mjs` | `article-用旧快照整体写回覆盖并发写入` / `store-updateItem 抹掉并发已读态` | 点开文章后未读又变回未读 | 只覆盖已知四处写入点 |
 | apply 同步登记全部 effect | `src/index.ts:apply` | `tests/apply-sync.test.mjs` | 无变异条目（判据是调用顺序，变异不改行为） | 热重载时插件静默不可用（fiber 已 dispose） | 只在假 ctx 上验证 |
-| 端点表完整 | `src/endpoint-replies.ts:EndpointReplies` + `EndpointTable` | `tests/endpoint-registry.test.mjs` | `endpoint-表漏掉一个端点` | 不会发生：编译不过 | — |
+| 端点表完整 | `src/endpoint-contract.ts:EndpointReplies` + `EndpointPayloads` + `EndpointTable` | `tests/endpoint-registry.test.mjs` | `endpoint-表漏掉一个端点` | 不会发生：编译不过 | — |
 | schema 版本闸 | `src/storage/db.ts:SCHEMA_VERSION` / `UPGRADABLE_VERSIONS` | `tests/storage-skeleton.test.mjs` + `tests/migration-author.test.mjs` | `storage-版本闸把好库一起拒了` | 拒绝打开（可用性损失），但不会丢数据 | 回滚只能从备份恢复 |
 | 设置写盘先于内存 | `src/settings-control.ts` + `src/storage/settings-file.ts` | `tests/settings-file.test.mjs` + `tests/settings-endpoints.test.mjs` | `settings-写盘与内存顺序` | 保存失败但界面显示已保存 | 三个控制面各有一份同样纪律 |
 | 端点入参只解析一次 | `src/endpoint-spec.ts:defineEndpoint`（`payload` 必填） | `tests/endpoint-payloads.test.mjs` | `endpoint-入参解析失败被忽略` / `payload-itemId 空串放行` | 缺字段被当成空串，静默写坏数据 | 业务判定仍留在 handler（读 store 的不能进声明） |
@@ -238,7 +238,7 @@
 
 | 要改什么 | 按顺序改 | 会破坏什么 / 要跑什么 |
 |---|---|---|
-| 加一个端点 | `src/shared.ts:ENDPOINT_NAMES` → `src/endpoint-payloads.ts` → `src/endpoints*.ts` 表项 → `src/endpoint-replies.ts` → 客户端动作 | 漏任何一处都是编译错误（`EndpointReplies` 穷尽性）；`tests/endpoint-registry.test.mjs` |
+| 加一个端点 | `src/shared.ts:ENDPOINT_NAMES` → `src/endpoint-payloads.ts` → `src/endpoints*.ts` 表项 → `src/endpoint-contract.ts` → 客户端动作 | 漏任何一处都是编译错误（`EndpointPayloads` / `EndpointReplies` / `AccountEndpoint` 穷尽性）；`tests/endpoint-registry.test.mjs` |
 | 加条目字段 | `src/domain.ts` schema（`rebuildItem` 自动覆盖）→ `src/storage/db.ts` 升版本 + 加列 → `store-sqlite.ts` 的 `ITEM_SELECT` / `UPSERT_ITEM` / `toItemRecord` → `src/item-view.ts` → 客户端 | 漏 schema ⇒ zod `.strict()` 拒读整条记录（不是静默丢字段）；漏列 ⇒ `no such column`；漏 view ⇒ 界面看不到；回填通则：**能算的才回填**（v4 `link_key`），只能猜的不回填（v5 `author`，改为刷新时机会式补全）；`tests/migration-author.test.mjs` + `tests/domain.test.mjs` |
 | 加正文块类型 | `src/article.ts:ArticleBlock` + 抽取 → `src/article-text.ts` 纯文本投影 → `src/client/article-pane.tsx` 渲染 → `search-worker.ts` / `tools.ts` 命中面 | `runs` 与 `text` 必须同一规则；`inline-text 仍走 htmlToText` 会翻红 |
 | 加客户端视图 | `ReaderState.view` 联合 → 动作工厂（`StateSlice` 登记）→ `*-view.tsx` → `src/client/index.tsx` 分流 | 跨域写入必须登记进 `store.ts` 的「四块的分界」表；`tests/nav-persistence.test.mjs` |
@@ -257,7 +257,7 @@
 | 归属 | 模块 |
 |---|---|
 | §1 接线 | `index` |
-| §1/§3 契约 | `shared` `domain` `store` `endpoint-spec` `endpoint-payloads` `endpoint-replies` `config` `item-view` |
+| §1/§3 契约 | `shared` `domain` `domain-error` `store` `endpoint-spec` `endpoint-payloads` `endpoint-contract` `config` `item-view` |
 | §4 端点 | `endpoints` `endpoints-rsshub` `endpoints-source-pack` |
 | §5 存储 | `store-sqlite` `memory-store` `storage/db` `storage/config-file` `storage/settings-file` `storage/log-file` `storage/paths` |
 | §4 采集与正文 | `refresh` `subscribe` `backfill` `history` `article-date` `article` `article-load` `article-markdown` `article-export` `article-text` `html-text` `xml-node` `duplicates` `identity-repair` `feed-intent` `feed/fetch` `feed/parse` `feed/discover` `feed/item-id` `feed/date` `feed/candidate-check` `rsshub` `rsshub-failover` `rsshub-prefs` `rsshub-settings` `rsshub-source` `explore-catalog` `explore-catalog-fetch` `explore-template` `curated-seed` `source-pack` `opml` `probe` `radar` |

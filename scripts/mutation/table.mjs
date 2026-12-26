@@ -2412,8 +2412,9 @@ export const MUTATIONS = [
     // 账目镜像不装饰动作载荷：视图停在「今天」时标一次读，回包的账被打回全量，窗内未读数
     // 立刻跳回全局数（spec 验收 12 的客户端半边）。判据是请求体断言 —— 它直接看 from/to。
     // 2026-11-20 重锚（R1 评审 P1）：镜像改为从 windowRequest() 一次取档位 + 载荷，并展开 request.payload。
-    from: 'const payload = {\n\t\t\t\t\t...action.payload ?? {},\n\t\t\t\t\t...request.payload\n\t\t\t\t};',
-    to: 'const payload = {\n\t\t\t\t\t...action.payload ?? {}\n\t\t\t\t};' },
+    // 2026-12-26 重锚（#c1）：account-mirror 改为判别联合 switch，五臂一起去掉 request.payload。
+    from: '\t\t\t\t\tswitch (action.endpoint) {\n\t\t\t\t\t\tcase "markRead":\n\t\t\t\t\t\t\treply = await deps.callRpc("markRead", {\n\t\t\t\t\t\t\t\t...action.payload,\n\t\t\t\t\t\t\t\t...request.payload\n\t\t\t\t\t\t\t});\n\t\t\t\t\t\t\tbreak;\n\t\t\t\t\t\tcase "unmarkRead":\n\t\t\t\t\t\t\treply = await deps.callRpc("unmarkRead", {\n\t\t\t\t\t\t\t\t...action.payload,\n\t\t\t\t\t\t\t\t...request.payload\n\t\t\t\t\t\t\t});\n\t\t\t\t\t\t\tbreak;\n\t\t\t\t\t\tcase "cleanup":\n\t\t\t\t\t\t\treply = await deps.callRpc("cleanup", {\n\t\t\t\t\t\t\t\t...action.payload,\n\t\t\t\t\t\t\t\t...request.payload\n\t\t\t\t\t\t\t});\n\t\t\t\t\t\t\tbreak;\n\t\t\t\t\t\tcase "toggleKeepUnread":\n\t\t\t\t\t\t\treply = await deps.callRpc("toggleKeepUnread", {\n\t\t\t\t\t\t\t\t...action.payload,\n\t\t\t\t\t\t\t\t...request.payload\n\t\t\t\t\t\t\t});\n\t\t\t\t\t\t\tbreak;\n\t\t\t\t\t\tcase "toggleStar":\n\t\t\t\t\t\t\treply = await deps.callRpc("toggleStar", {\n\t\t\t\t\t\t\t\t...action.payload,\n\t\t\t\t\t\t\t\t...request.payload\n\t\t\t\t\t\t\t});\n\t\t\t\t\t\t\tbreak;',
+    to: '\t\t\t\t\tswitch (action.endpoint) {\n\t\t\t\t\t\tcase "markRead":\n\t\t\t\t\t\t\treply = await deps.callRpc("markRead", { ...action.payload });\n\t\t\t\t\t\t\tbreak;\n\t\t\t\t\t\tcase "unmarkRead":\n\t\t\t\t\t\t\treply = await deps.callRpc("unmarkRead", { ...action.payload });\n\t\t\t\t\t\t\tbreak;\n\t\t\t\t\t\tcase "cleanup":\n\t\t\t\t\t\t\treply = await deps.callRpc("cleanup", { ...action.payload });\n\t\t\t\t\t\t\tbreak;\n\t\t\t\t\t\tcase "toggleKeepUnread":\n\t\t\t\t\t\t\treply = await deps.callRpc("toggleKeepUnread", { ...action.payload });\n\t\t\t\t\t\t\tbreak;\n\t\t\t\t\t\tcase "toggleStar":\n\t\t\t\t\t\t\treply = await deps.callRpc("toggleStar", { ...action.payload });\n\t\t\t\t\t\t\tbreak;' },
   // R1 评审 P1：账目回包必须按「发请求时的档位」判断是否落地 —— 删掉这道闸，切档前发出的
   // 标读 / 星标回包晚到时会把旧窗口的账盖到新窗口名下（顶栏说「今天 4 条」，窗内其实只有 2 条）。
   // 判据直接断言回包落地后的 unread / perFeedUnread 仍是窗内值。
@@ -3928,8 +3929,8 @@ export const MUTATIONS = [
   { id: 'client-取数失败弹通知', file: 'lib/client.js',
     judges: ['notices.test.mjs'],
     judgeTests: ['N7 overview 首屏取数失败写 loadError：常驻、不弹通知，下一次成功清空'],
-    from: '\t\t\t\t\tset({\n\t\t\t\t\t\t...search.inFlight() === true ? {} : { loading: false },\n\t\t\t\t\t\tloadError: failure instanceof Error ? failure.message : String(failure)\n\t\t\t\t\t});',
-    to: '\t\t\t\t\tnotify("error", failure instanceof Error ? failure.message : String(failure));\n\t\t\t\t\tset({\n\t\t\t\t\t\t...search.inFlight() === true ? {} : { loading: false },\n\t\t\t\t\t\tloadError: failure instanceof Error ? failure.message : String(failure)\n\t\t\t\t\t});' },
+    from: '\t\t\t\t\tset({\n\t\t\t\t\t\t...search.inFlight() === true ? {} : { loading: false },\n\t\t\t\t\t\tloadError: errorMessageOf(failure)\n\t\t\t\t\t});',
+    to: '\t\t\t\t\tnotify("error", errorMessageOf(failure));\n\t\t\t\t\tset({\n\t\t\t\t\t\t...search.inFlight() === true ? {} : { loading: false },\n\t\t\t\t\t\tloadError: errorMessageOf(failure)\n\t\t\t\t\t});' },
   // 让一次无关动作成功顺手清 loadError：新建标签成功时把「这页为什么空着」的解释抹掉，
   // 正是 ADR-0012 要切断的「下一次成功动作清 error」耦合；N7 的无关动作用例翻红。
   { id: 'client-loadError 被动作结果清空', file: 'lib/client.js',
@@ -3958,8 +3959,8 @@ export const MUTATIONS = [
   { id: 'client-取数失败被当成动作失败', file: 'lib/client.js',
     judges: ['notices.test.mjs'],
     judgeTests: ['N7 overview 续页取数失败写 loadError：不进通知队列，续页成功清空'],
-    from: '\t\t\t\t\tif (version !== currentListVersion()) return;\n\t\t\t\t\tset({\n\t\t\t\t\t\tloadingMore: false,\n\t\t\t\t\t\tloadError: failure instanceof Error ? failure.message : String(failure)\n\t\t\t\t\t});',
-    to: '\t\t\t\t\tif (version !== currentListVersion()) return;\n\t\t\t\t\tnotify("error", failure instanceof Error ? failure.message : String(failure));\n\t\t\t\t\tset({\n\t\t\t\t\t\tloadingMore: false\n\t\t\t\t\t});' },
+    from: '\t\t\t\t\tif (version !== currentListVersion()) return;\n\t\t\t\t\tset({\n\t\t\t\t\t\tloadingMore: false,\n\t\t\t\t\t\tloadError: errorMessageOf(failure)\n\t\t\t\t\t});',
+    to: '\t\t\t\t\tif (version !== currentListVersion()) return;\n\t\t\t\t\tnotify("error", errorMessageOf(failure));\n\t\t\t\t\tset({\n\t\t\t\t\t\tloadingMore: false\n\t\t\t\t\t});' },
   // 行内错误同时发通知：设置页保存失败已有逐字段行内红字，D11 要求一次失败一处说；在这里补一条
   // 全局通知后，N9 的「[data-rss-notice] 计数 0」当场翻红。
   { id: 'client-行内错误同时发通知', file: 'lib/client.js',
@@ -3992,8 +3993,15 @@ export const MUTATIONS = [
   { id: 'client-源包错误同时发通知', file: 'lib/client.js',
     judges: ['source-pack-client.test.mjs'],
     judgeTests: ['N10 源包清单取数失败：loadError 常驻、不弹通知；同类取数成功清空'],
-    from: 'const state = get().sourcePack;\n\t\t\t\t\tif (state === void 0) return;\n\t\t\t\t\tset({ sourcePack: {\n\t\t\t\t\t\t...state,\n\t\t\t\t\t\tloading: false,\n\t\t\t\t\t\tloadError: failure instanceof Error ? failure.message : String(failure)',
-    to: 'const state = get().sourcePack;\n\t\t\t\t\tif (state === void 0) return;\n\t\t\t\t\tnotify("error", failure instanceof Error ? failure.message : String(failure));\n\t\t\t\t\tset({ sourcePack: {\n\t\t\t\t\t\t...state,\n\t\t\t\t\t\tloading: false,\n\t\t\t\t\t\tloadError: failure instanceof Error ? failure.message : String(failure)' },
+    from: 'const state = get().sourcePack;\n\t\t\t\t\tif (state === void 0) return;\n\t\t\t\t\tset({ sourcePack: {\n\t\t\t\t\t\t...state,\n\t\t\t\t\t\tloading: false,\n\t\t\t\t\t\tloadError: errorMessageOf(failure)',
+    to: 'const state = get().sourcePack;\n\t\t\t\t\tif (state === void 0) return;\n\t\t\t\t\tnotify("error", errorMessageOf(failure));\n\t\t\t\t\tset({ sourcePack: {\n\t\t\t\t\t\t...state,\n\t\t\t\t\t\tloading: false,\n\t\t\t\t\t\tloadError: errorMessageOf(failure)' },
+  // ── 架构审查 #c1：分发核单点拦截 DomainError ─────────────────────────────
+  // 若去掉这一支拦截，FolderError / TagError / BackfillError 全会落进 internal 并污染故障日志。
+  { id: 'dispatch-DomainError 当成 internal', file: 'lib/endpoints.js',
+    judges: ['endpoint-registry.test.mjs'],
+    judgeTests: ['createDispatch 单点拦截 DomainError，非预期异常仍兜成 internal'],
+    from: 'if (error instanceof DomainError)\n                return fail(error.code, error.message);',
+    to: 'if (false)\n                return fail(error.code, error.message);' },
   // ── config.json 唯一写口（2026-11-30，架构改进候选 1）────────────────────
   // updateConfigFile 若退化成「不读旧文件、只拿空基线」，连续两次改不同键时后一次会把
   // 前一次整份盖掉。判据在 tests/config-file-update.test.mjs 的第一、二条。

@@ -5,6 +5,7 @@
  * 只调一个端点、把结果交给 set 或下载器。所以它们可以先搬，不必等 persistView 的归属定下来。
  */
 import type { OpmlExportResult, OpmlImportResult } from '../shared.js'
+import { errorMessageOf } from './rpc-error.js'
 import type { NoticeLevel } from './notices.js'
 import type { ReaderStoreDeps, StateSlice } from './store.js'
 
@@ -29,7 +30,7 @@ export function createOpmlActions(host: OpmlActionHost) {
       saveFile(name, result.opml, 'text/x-opml;charset=utf-8')
       notify('success', '已导出 ' + result.feedCount + ' 个订阅（' + name + '）')
     } catch (failure) {
-      notify('error', failure instanceof Error ? failure.message : String(failure))
+      notify('error', errorMessageOf(failure))
     }
   }
 
@@ -42,7 +43,7 @@ export function createOpmlActions(host: OpmlActionHost) {
       await reload()
     } catch (failure) {
       set({ feedsBusy: false })
-      notify('error', failure instanceof Error ? failure.message : String(failure))
+      notify('error', errorMessageOf(failure))
     }
   }
 

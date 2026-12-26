@@ -25,7 +25,7 @@ import type { UnreadAccount } from '../unread.js'
 import { recencyOf } from '../cursor.js'
 import { localDayOf, type DisplayWindowRange } from '../display-window.js'
 import { createAccountMirror } from './account-mirror.js'
-import { RpcError } from './rpc-error.js'
+import { errorMessageOf, RpcError, rpcMessageOf } from './rpc-error.js'
 import { selectionExists } from './nav-model.js'
 import { relativeTime } from './relative-time.js'
 import { displayWindowRequestOf, type DisplayWindowRequest } from './window-control.js'
@@ -364,7 +364,7 @@ export function createListActions(host: ListActionHost) {
     callRpc: rpc,
     windowRequest,
     applyAccount,
-    fail: (failure) => { notify('error', failure instanceof Error ? failure.message : String(failure)) },
+    fail: (failure) => { notify('error', errorMessageOf(failure)) },
   })
 
   const markRead = async (itemId: string): Promise<void> => {
@@ -858,11 +858,17 @@ export function createListActions(host: ListActionHost) {
       const request = windowRequest()
       // 冷却的起算点是**请求发出时刻**：放在 await 之前，回包再慢也不把 RTT 算进 30s。
       const requestedAt = now()
-      const overview = await rpc(endpoint, {
+      const browsePayload = {
         ...(scopePayload ?? {}),
         ...request.payload,
-        ...(refreshFeedId === undefined ? {} : { refreshFeedId }),
-      })
+      }
+      // 按端点收窄调用（Q5）：refreshFeedId 只在 refresh 上合法，overview 不放宽类型。
+      const overview = endpoint === 'refresh'
+        ? await rpc('refresh', {
+          ...browsePayload,
+          ...(refreshFeedId === undefined ? {} : { refreshFeedId }),
+        })
+        : await rpc('overview', browsePayload)
       // 回包判定先于版本检查：即使这次 overview 因并发的整份重取而过期，单源刷新的结果仍然有效。
       if (singleFeed) applyFeedRefreshOutcome(refreshFeedId, overview, requestedAt)
       if (stale()) return
@@ -919,7 +925,7 @@ export function createListActions(host: ListActionHost) {
           notify('info', failure.rawMessage)
         } else {
           // 通道异常走 error 通知（FR-03 04）；不伪造一个「刷新失败」的结论。
-          notify('error', failure instanceof Error ? failure.message : String(failure))
+          notify('error', errorMessageOf(failure))
         }
         return
       }
@@ -928,7 +934,7 @@ export function createListActions(host: ListActionHost) {
         ...(search.inFlight() === true ? {} : { loading: false }),
         // 取数失败是页面状态（FR-03 03 / ADR-0012）：写常驻 loadError，不弹通知。
         // 动作失败走通知（FR-03 04）—— 这里刻意不碰那条通道。
-        loadError: failure instanceof Error ? failure.message : String(failure),
+        loadError: errorMessageOf(failure),
       })
     }
   }
@@ -1003,7 +1009,7 @@ export function createListActions(host: ListActionHost) {
     } catch (failure) {
       if (version !== currentListVersion()) return
       // 续页失败与首屏同属「列表取数失败」：写常驻 loadError，不弹通知（动作失败才走通知）。
-      set({ loadingMore: false, loadError: failure instanceof Error ? failure.message : String(failure) })
+      set({ loadingMore: false, loadError: errorMessageOf(failure) })
     }
   }
 
@@ -1042,7 +1048,7 @@ export function createListActions(host: ListActionHost) {
       }
     } catch (error) {
       if (get().article?.itemId !== item.id) return
-      set({ article: { itemId: item.id, loading: false, failure: error instanceof Error ? error.message : String(error) } })
+      set({ article: { itemId: item.id, loading: false, failure: errorMessageOf(error) } })
     }
   }
 
@@ -1080,9 +1086,7 @@ export function createListActions(host: ListActionHost) {
       // 完整绝对路径，不缩写 `~`：缩写会让人误判文件真实位置（spec 成功提示）。
       notify('success', '已存为 ' + reply.path)
     } catch (failure) {
-      notify('error', failure instanceof RpcError
-        ? failure.rawMessage
-        : failure instanceof Error ? failure.message : String(failure))
+      notify('error', rpcMessageOf(failure))
     }
   }
 
@@ -1187,7 +1191,7 @@ export function createListActions(host: ListActionHost) {
       }
       return result
     } catch (failure) {
-      notify('error', failure instanceof Error ? failure.message : String(failure))
+      notify('error', errorMessageOf(failure))
       return undefined
     }
   }
@@ -1213,7 +1217,7 @@ export function createListActions(host: ListActionHost) {
       }
       await load('overview')
     } catch (failure) {
-      notify('error', failure instanceof Error ? failure.message : String(failure))
+      notify('error', errorMessageOf(failure))
     }
   }
 
