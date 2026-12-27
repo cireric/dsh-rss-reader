@@ -305,8 +305,6 @@ export const TRANSLATE_INFO_CACHE_MS = 30_000
  * 看到同一份结论。没有 key 时，先探过会话默认、再改成显式路由（或反过来）会命中旧结果，
  * 文章面与真正发出的请求就会各说各话。`saveSettings` 成功仍会整份失效。
  */
-let translateInfoCache: { readonly at: number; readonly key: string; readonly info: TranslateInfo } | undefined
-
 /** 显式路由 → 缓存键（空 = 回落会话默认）；三键必须一起进 key，避免只换 effort 命中旧路由。 */
 function translateRouteKeyOf(explicit: TranslateRouteSelection | undefined): string {
   return explicit === undefined
@@ -314,37 +312,46 @@ function translateRouteKeyOf(explicit: TranslateRouteSelection | undefined): str
     : explicit.provider + '\u0000' + explicit.model + '\u0000' + explicit.effort
 }
 
-/** `saveSettings` 成功后调用（spec §4.1）：下一次探测必须看到新的设置值。 */
-export function invalidateTranslateInfoCache(): void {
-  translateInfoCache = undefined
-}
-
-export interface TranslateInfoProbeOptions {
-  readonly explicit?: TranslateRouteSelection
+export interface TranslateProberOptions {
   /** 测试接缝：默认 Date.now。 */
   readonly now?: () => number
 }
 
+export interface TranslateProber {
+  /** `translateInfo` 与 `translateBatch` 共用的缓存 + 路由解析。 */
+  readonly probe: (
+    services: TranslateServices,
+    options?: { readonly explicit?: TranslateRouteSelection },
+  ) => Promise<TranslateInfo>
+  /** `saveSettings` 成功后调用（spec §4.1）：下一次探测必须看到新的设置值。 */
+  readonly invalidate: () => void
+}
+
 /**
- * `translateInfo` 端点真正的实现：缓存 + 解析。
+ * 造一个带独立 30s 缓存的翻译路由探测器。
  *
- * 缓存的是**整份探测结果**（含模型目录）；显式路由变了但没清缓存时最多陈旧 30 秒，
- * 所以 saveSettings 成功必须显式失效（见 endpoints.ts 的 saveSettings）。
+ * 缓存键包含显式路由三键：`translateInfo` 与 `translateBatch` 共用同一个实例才能看到同一份结论；
+ * `saveSettings` 成功后显式调用 `invalidate()`，不再通过模块级变量暗改全局态。
  */
-export async function probeTranslateInfo(
-  services: TranslateServices,
-  options: TranslateInfoProbeOptions = {},
-): Promise<TranslateInfo> {
+export function createTranslateProber(options: TranslateProberOptions = {}): TranslateProber {
   const now = options.now ?? Date.now
-  const at = now()
-  const key = translateRouteKeyOf(options.explicit)
-  const cached = translateInfoCache
-  if (cached !== undefined && cached.key === key && at >= cached.at && at - cached.at < TRANSLATE_INFO_CACHE_MS) {
-    return cached.info
+  let translateInfoCache: { readonly at: number; readonly key: string; readonly info: TranslateInfo } | undefined
+  return {
+    invalidate: () => {
+      translateInfoCache = undefined
+    },
+    probe: async (services, probeOptions = {}): Promise<TranslateInfo> => {
+      const at = now()
+      const key = translateRouteKeyOf(probeOptions.explicit)
+      const cached = translateInfoCache
+      if (cached !== undefined && cached.key === key && at >= cached.at && at - cached.at < TRANSLATE_INFO_CACHE_MS) {
+        return cached.info
+      }
+      const info = await resolveTranslateRoute(services, probeOptions.explicit)
+      translateInfoCache = { at: now(), key, info }
+      return info
+    },
   }
-  const info = await resolveTranslateRoute(services, options.explicit)
-  translateInfoCache = { at: now(), key, info }
-  return info
 }
 
 /**
@@ -483,6 +490,7 @@ export async function translateBatch(
   options: {
     readonly services: TranslateServices
     readonly selection?: TranslateRouteSelection
+    readonly prober?: TranslateProber
     readonly deadlineMs?: number
     /** 测试接缝：本批墙钟计时用的时钟，默认 Date.now。 */
     readonly now?: () => number
@@ -498,10 +506,10 @@ export async function translateBatch(
   try {
     // 与 translateInfo 共用同一份 30s 缓存（key 含显式路由三键）：既避免每批重复枚举全目录，
     // 也让「设置页/文章面看到的 route」与「真正发出去的 route」在缓存窗口内保持一致。
-    const info = await promiseWithAbort(
-      probeTranslateInfo(options.services, { explicit: options.selection }),
-      controller.signal,
-    )
+    const routeProbe = options.prober !== undefined
+      ? options.prober.probe(options.services, { explicit: options.selection })
+      : resolveTranslateRoute(options.services, options.selection)
+    const info = await promiseWithAbort(routeProbe, controller.signal)
     if (info === ABORTED || controller.signal.aborted || timedOut) return translateFailure('timeout')
     if (!info.available || info.route === undefined) return translateFailure('unavailable')
     const route = info.route

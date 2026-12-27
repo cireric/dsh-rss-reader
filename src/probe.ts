@@ -59,7 +59,7 @@ export type ProbeFeeds = (urls: readonly string[], deps: ProbeFeedsDeps) => Prom
 /**
  * 造一个带独立缓存的试读器。
  *
- * 生产端用文件末尾的 `probeFeeds`（进程级缓存）；测试用工厂拿新缓存与假时钟，
+ * 宿主在 `createDispatch` 内按装载代次创建一个实例；测试用工厂拿新缓存与假时钟，
  * 免得用例之间靠「换域名」互相躲缓存。
  */
 export function createProbeFeeds(options: ProbeFeedsOptions = {}): ProbeFeeds {
@@ -124,9 +124,6 @@ export function createProbeFeeds(options: ProbeFeedsOptions = {}): ProbeFeeds {
 
   return async (urls, deps) => Promise.all(urls.map((url) => probeOne(url, deps)))
 }
-
-/** 进程级默认实例：缓存随进程存活，跨请求复用。 */
-export const probeFeeds = createProbeFeeds()
 
 /**
  * fetch 层失败文案里「带地址」的那几类换成统一话术。

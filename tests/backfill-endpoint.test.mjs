@@ -130,23 +130,30 @@ test('在途闸门：同一源第二次请求回 conflict；结束后可再次�
   let release
   const gate = new Promise((resolve) => { release = resolve })
   const inFlight = 'https://feed.example.com/blog/2020/01/slow.html'
+  let fetchCalls = 0
   const dispatch = makeDispatch(store, {
     fetchImpl: archiveStub([inFlight]),
     fetchArticleImpl: async () => {
-      await gate
+      fetchCalls += 1
+      // 只拦第一次请求：避免在途闸门失效时第二次请求卡死在同一把锁上（快速翻红而非超时）。
+      if (fetchCalls === 1) await gate
       return okArticle('慢文章', '2020-01-01T00:00:00.000Z')
     },
   })
 
   const first = dispatch('backfillHistory', { feedId: FEED_ID, archiveUrl: ARCHIVE_URL, limit: 1 })
-  // dispatch 同步执行到 handler 的第一个 await：此时在途闸门已经落下。
-  const second = await dispatch('backfillHistory', { feedId: FEED_ID, archiveUrl: ARCHIVE_URL, limit: 1 })
-  assert.equal(second.ok, false)
-  assert.equal(second.error.code, 'conflict')
-  assert.match(second.error.message, /已有回溯在进行/)
-
-  release()
-  const finished = await first
+  let finished
+  try {
+    // dispatch 同步执行到 handler 的第一个 await：此时在途闸门已经落下。
+    const second = await dispatch('backfillHistory', { feedId: FEED_ID, archiveUrl: ARCHIVE_URL, limit: 1 })
+    assert.equal(second.ok, false)
+    assert.equal(second.error.code, 'conflict')
+    assert.match(second.error.message, /已有回溯在进行/)
+  } finally {
+    // 无论断言是否翻红都必须放行第一次请求，防止悬挂 Promise。
+    release()
+    finished = await first
+  }
   assert.equal(finished.ok, true, '第一次运行必须正常完成')
   assert.equal(finished.value.added, 1)
 
@@ -205,4 +212,31 @@ test('正文已缓存：回溯后打开该条不再发网络请求', async () =>
   } finally {
     globalThis.fetch = realFetch
   }
+})
+
+test('实例隔离：两个独立 createDispatch 的回溯在途闸门互不阻塞', async () => {
+  const storeA = makeStore()
+  const storeB = makeStore()
+  let releaseA
+  const gateA = new Promise((resolve) => { releaseA = resolve })
+  const slowUrl = 'https://feed.example.com/blog/2020/01/isolated-a.html'
+  const fastUrl = 'https://feed.example.com/blog/2020/01/isolated-b.html'
+  const dispatchA = makeDispatch(storeA, {
+    fetchImpl: archiveStub([slowUrl]),
+    fetchArticleImpl: async () => {
+      await gateA
+      return okArticle('实例 A', '2020-01-01T00:00:00.000Z')
+    },
+  })
+  const dispatchB = makeDispatch(storeB, {
+    fetchImpl: archiveStub([fastUrl]),
+    fetchArticleImpl: async () => okArticle('实例 B', '2020-01-01T00:00:00.000Z'),
+  })
+
+  const first = dispatchA('backfillHistory', { feedId: FEED_ID, archiveUrl: ARCHIVE_URL, limit: 1 })
+  const second = await dispatchB('backfillHistory', { feedId: FEED_ID, archiveUrl: ARCHIVE_URL, limit: 1 })
+  assert.equal(second.ok, true, '不同 dispatch 实例不得共享回溯闸门')
+
+  releaseA()
+  assert.equal((await first).ok, true)
 })

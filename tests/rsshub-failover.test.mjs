@@ -442,10 +442,11 @@ test('冷却（装配）：连续失败 2 次的实例被排到最后；10 分�
       ? { kind: 'ok', body: rss('C'), finalUrl: 'https://hub-c.test/cool/baoyu' }
       : { kind: 'failed', reason: 'HTTP 500' },
   }
+  const rsshubCooldown = createRsshubCooldown()
   const run = async () => {
     const stub = fetchStub(routes)
     const outcomes = await refreshFeeds([feedUrl], store, {
-      ...BASE_OPTIONS, instances: pool, fetchFeedImpl: stub.impl, now,
+      ...BASE_OPTIONS, instances: pool, fetchFeedImpl: stub.impl, now, rsshubCooldown,
     })
     return { calls: stub.calls, outcome: outcomes[0] }
   }

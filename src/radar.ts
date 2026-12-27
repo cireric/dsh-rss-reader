@@ -40,21 +40,17 @@ interface CachedOutcome {
   expiresAt: number
 }
 
-/** 进程内缓存，不落盘；重启即空。键 = 实例地址 + '\n' + 实际请求的域名。 */
-const radarCache = new Map<string, CachedOutcome>()
-
-/**
- * 清空进程内缓存——**只给测试隔离用**。生产路径不需要它：换实例由键里的实例地址自然隔离，
- * 过期由每条记录自己的 expiresAt 处理。测试文件之间共享同一个进程模块实例，必须显式复位。
- */
-export function clearRadarCache(): void {
-  radarCache.clear()
-}
-
-/** `lookupRadarRules` 的可选参数：缓存判定用的时钟可注入，测试不必 sleep。 */
+/** `createRadarLookup` 的可选参数：缓存判定用的时钟可注入，测试不必 sleep。 */
 export interface RadarLookupOptions {
-  now?: () => number
+  readonly now?: () => number
 }
+
+export type RadarLookup = (
+  base: string,
+  hostname: string,
+  limits: FetchLimits,
+  fetchImpl?: typeof fetchFeed,
+) => Promise<RadarRulesLookup>
 
 /**
  * 一次 Radar 查询的结果：命中某个注册域 / 确认没有规则 / 实例级失败。
@@ -125,8 +121,9 @@ export function decodeRadarResponse(fetched: { readonly body: string }): RadarRe
 }
 
 /**
- * 逐级回退取规则：`{base}/api/radar/rules/{domain}`，最短域名优先，**第一个非空规则表胜出即停**。
+ * 造一个带独立缓存的 Radar 规则查询器（缓存键 = 实例地址 + '\n' + 实际请求的域名）。
  *
+ * 逐级回退取规则：`{base}/api/radar/rules/{domain}`，最短域名优先，**第一个非空规则表胜出即停**。
  * 为什么最短优先：实例端不做子域回退（实测 `www.zhihu.com` → 空、`zhihu.com` → 2.9KB），
  * 所以必须从注册域那层往上加；`domainCandidates` 已把候选封顶 4 个（最多 4 次请求）。
  *
@@ -135,90 +132,93 @@ export function decodeRadarResponse(fetched: { readonly body: string }): RadarRe
  * 重建而不是 `{...limits, trustedTarget: false}`：白名单式传参，将来 fetch 层加字段也不会被
  * 悄悄继承（Radar 的目标由用户配置的实例地址决定，不是「用户配置的订阅目标」那类可信目标）。
  */
-export async function lookupRadarRules(
-  base: string,
-  hostname: string,
-  limits: FetchLimits,
-  fetchImpl: typeof fetchFeed = fetchFeed,
-  options: RadarLookupOptions = {},
-): Promise<RadarRulesLookup> {
-  // 归一化只认 parseRsshubBase 这一份（settings 面与这里共用）：profile patch 直接塞
-  // `https://x/api` 时在这里就被判非法，既不会拼出 `…/api/api/radar/…`，也不会发出请求。
-  // 空串是「未配置」，由发现流程早退；这里不替调用方兜底 —— 漏判应该以一次可见的请求暴露，
-  // 而不是被本层悄悄吞成一条失败警告。
-  const origin = base === '' ? '' : parseRsshubBase(base)
-  if (origin === undefined) {
-    return { kind: 'failure', reason: '实例地址不合法（只支持 http(s) 源站，不能带路径 / 查询 / 参数）' }
-  }
+export function createRadarLookup(options: RadarLookupOptions = {}): RadarLookup {
+  const radarCache = new Map<string, CachedOutcome>()
   const now = options.now ?? Date.now
-  // 整段 Radar 支路只有**一个**总预算（R8a 评审 #5）：4 次域名回退若各给满额 timeoutMs，
-  // 最坏耗时就是 4×timeoutMs，叠上页面与候选校验能到分钟级。每次尝试只拿「剩余时间」，
-  // 用尽即停；这里不把预算耗尽写进缓存 —— 那是本次调用的时间问题，不是实例对域名的答案。
-  const deadline = now() + limits.timeoutMs
 
-  for (const domain of domainCandidates(hostname)) {
-    const key = origin + '\n' + domain
-    const cached = readCached(key, now())
-    if (cached !== undefined) {
-      if (cached.kind === 'failure') return { kind: 'failure', reason: cached.reason }
-      if (cached.kind === 'rules') return { kind: 'rules', domain, rules: cached.rules }
-      // 空结果 = 这个域名没有规则，继续回退到下一个候选。
-      continue
-    }
-
-    const remainingMs = deadline - now()
-    if (remainingMs <= 0) {
-      return { kind: 'failure', reason: 'Radar 查询总预算（' + limits.timeoutMs + 'ms）已用尽' }
-    }
-    // 每次请求都重建：白名单式只带超时与体积，调用方的 trustedTarget 永远不进 Radar 请求，
-    // 也不进缓存（缓存里只有 DomainOutcome）。本次尝试的 timeout 只能是剩余预算。
-    const radarLimits: FetchLimits = { timeoutMs: remainingMs, maxBytes: limits.maxBytes }
-    const fetched = await fetchImpl(radarRulesUrl(origin, domain), {}, radarLimits)
-    if (fetched.kind === 'not-modified') {
-      // 发现请求不带条件头，正常不该出现 304；出现了当实例故障上报，不静默当成「没有规则」
-      return cacheFailure(key, '实例返回了 304（发现请求不应带条件头）', now())
-    }
-    if (fetched.kind === 'failed') return cacheFailure(key, fetched.reason, now())
-
-    const decoded = decodeRadarResponse(fetched)
-    if (decoded.kind === 'empty') {
-      writeCached(key, { kind: 'empty' }, CACHE_SUCCESS_MS, now())
-      continue
-    }
-    if (decoded.kind === 'rules') {
-      writeCached(key, { kind: 'rules', rules: decoded.rules }, CACHE_SUCCESS_MS, now())
-      return { kind: 'rules', domain, rules: decoded.rules }
-    }
-    return cacheFailure(key, decoded.reason, now())
+  /** 命中才返回；过期条目顺手删掉（下次写回会排到插入序末尾）。 */
+  const readCached = (key: string, at: number): DomainOutcome | undefined => {
+    const entry = radarCache.get(key)
+    if (entry === undefined) return undefined
+    if (at < entry.expiresAt) return entry.value
+    radarCache.delete(key)
+    return undefined
   }
-  return { kind: 'empty' }
-}
 
-/** 命中才返回；过期条目顺手删掉（下次写回会排到插入序末尾）。 */
-function readCached(key: string, now: number): DomainOutcome | undefined {
-  const entry = radarCache.get(key)
-  if (entry === undefined) return undefined
-  if (now < entry.expiresAt) return entry.value
-  radarCache.delete(key)
-  return undefined
-}
-
-/** 写入并维持 64 键上限：按插入序删最旧，命中不刷新顺序（spec 要求的是插入序）。 */
-function writeCached(key: string, value: DomainOutcome, ttlMs: number, now: number): void {
-  // 先删再写：过期键重新请求后必须回到插入序末尾，否则「删最旧」会先误杀刚刷新过的键。
-  radarCache.delete(key)
-  radarCache.set(key, { value, expiresAt: now + ttlMs })
-  while (radarCache.size > CACHE_MAX_ENTRIES) {
-    const oldest = radarCache.keys().next().value
-    if (oldest === undefined) break
-    radarCache.delete(oldest)
+  /** 写入并维持 64 键上限：按插入序删最旧，命中不刷新顺序（spec 要求的是插入序）。 */
+  const writeCached = (key: string, value: DomainOutcome, ttlMs: number, at: number): void => {
+    // 先删再写：过期键重新请求后必须回到插入序末尾，否则「删最旧」会先误杀刚刷新过的键。
+    radarCache.delete(key)
+    radarCache.set(key, { value, expiresAt: at + ttlMs })
+    while (radarCache.size > CACHE_MAX_ENTRIES) {
+      const oldest = radarCache.keys().next().value
+      if (oldest === undefined) break
+      radarCache.delete(oldest)
+    }
   }
-}
 
-/** 失败结果统一按短 TTL 缓存，并把原因原样交给调用方。 */
-function cacheFailure(key: string, reason: string, now: number): RadarRulesLookup {
-  writeCached(key, { kind: 'failure', reason }, CACHE_FAILURE_MS, now)
-  return { kind: 'failure', reason }
+  /** 失败结果统一按短 TTL 缓存，并把原因原样交给调用方。 */
+  const cacheFailure = (key: string, reason: string, at: number): RadarRulesLookup => {
+    writeCached(key, { kind: 'failure', reason }, CACHE_FAILURE_MS, at)
+    return { kind: 'failure', reason }
+  }
+
+  return async (
+    base: string,
+    hostname: string,
+    limits: FetchLimits,
+    fetchImpl: typeof fetchFeed = fetchFeed,
+  ): Promise<RadarRulesLookup> => {
+    // 归一化只认 parseRsshubBase 这一份（settings 面与这里共用）：profile patch 直接塞
+    // `https://x/api` 时在这里就被判非法，既不会拼出 `…/api/api/radar/…`，也不会发出请求。
+    // 空串是「未配置」，由发现流程早退；这里不替调用方兜底 —— 漏判应该以一次可见的请求暴露，
+    // 而不是被本层悄悄吞成一条失败警告。
+    const origin = base === '' ? '' : parseRsshubBase(base)
+    if (origin === undefined) {
+      return { kind: 'failure', reason: '实例地址不合法（只支持 http(s) 源站，不能带路径 / 查询 / 参数）' }
+    }
+    // 整段 Radar 支路只有**一个**总预算（R8a 评审 #5）：4 次域名回退若各给满额 timeoutMs，
+    // 最坏耗时就是 4×timeoutMs，叠上页面与候选校验能到分钟级。每次尝试只拿「剩余时间」，
+    // 用尽即停；这里不把预算耗尽写进缓存 —— 那是本次调用的时间问题，不是实例对域名的答案。
+    const deadline = now() + limits.timeoutMs
+
+    for (const domain of domainCandidates(hostname)) {
+      const key = origin + '\n' + domain
+      const cached = readCached(key, now())
+      if (cached !== undefined) {
+        if (cached.kind === 'failure') return { kind: 'failure', reason: cached.reason }
+        if (cached.kind === 'rules') return { kind: 'rules', domain, rules: cached.rules }
+        // 空结果 = 这个域名没有规则，继续回退到下一个候选。
+        continue
+      }
+
+      const remainingMs = deadline - now()
+      if (remainingMs <= 0) {
+        return { kind: 'failure', reason: 'Radar 查询总预算（' + limits.timeoutMs + 'ms）已用尽' }
+      }
+      // 每次请求都重建：白名单式只带超时与体积，调用方的 trustedTarget 永远不进 Radar 请求，
+      // 也不进缓存（缓存里只有 DomainOutcome）。本次尝试的 timeout 只能是剩余预算。
+      const radarLimits: FetchLimits = { timeoutMs: remainingMs, maxBytes: limits.maxBytes }
+      const fetched = await fetchImpl(radarRulesUrl(origin, domain), {}, radarLimits)
+      if (fetched.kind === 'not-modified') {
+        // 发现请求不带条件头，正常不该出现 304；出现了当实例故障上报，不静默当成「没有规则」
+        return cacheFailure(key, '实例返回了 304（发现请求不应带条件头）', now())
+      }
+      if (fetched.kind === 'failed') return cacheFailure(key, fetched.reason, now())
+
+      const decoded = decodeRadarResponse(fetched)
+      if (decoded.kind === 'empty') {
+        writeCached(key, { kind: 'empty' }, CACHE_SUCCESS_MS, now())
+        continue
+      }
+      if (decoded.kind === 'rules') {
+        writeCached(key, { kind: 'rules', rules: decoded.rules }, CACHE_SUCCESS_MS, now())
+        return { kind: 'rules', domain, rules: decoded.rules }
+      }
+      return cacheFailure(key, decoded.reason, now())
+    }
+    return { kind: 'empty' }
+  }
 }
 
 /** 规则表里是否至少有一个桶（`_name` 与桶共用一层键，不能假设「非 _name 即数组」）。 */

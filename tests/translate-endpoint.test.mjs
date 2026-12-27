@@ -5,15 +5,11 @@
  * 所以桩 store 只需要存在（端点若碰它，说明纯函数式契约被破坏了）。假 llm 的 `stream()`
  * 返回异步块序列，超时用例用「永不 resolve 的流 + 20ms deadline」——不 sleep 60 秒。
  */
-import { test, beforeEach } from 'node:test'
+import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createDispatch } from '../lib/endpoints.js'
 import { Config } from '../lib/config.js'
-import { invalidateTranslateInfoCache, maxTokensFor, translateBatch } from '../lib/translate.js'
-
-// 30s 探测缓存是模块级状态：每个用例必须从干净缓存开始，否则前一个用例的 route 会遮住
-// “路由解析挂起”这类用例（2026-11-26 评审新增）。
-beforeEach(() => { invalidateTranslateInfoCache() })
+import { maxTokensFor, translateBatch } from '../lib/translate.js'
 
 const STORE = {}
 

@@ -10,7 +10,7 @@
  * description / maintainers / location / radar 的长字符串 —— 它们一旦漏进回包，响应体大小断言
  * 与字段裁剪断言会同时翻红。
  */
-import { test, beforeEach } from 'node:test'
+import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -22,9 +22,8 @@ import { fetchFeed } from '../lib/feed/fetch.js'
 import { createMemoryStore } from '../lib/memory-store.js'
 import { createRsshubSettings } from '../lib/rsshub-settings.js'
 import { readConfigFile, writeConfigFile } from '../lib/storage/config-file.js'
-import { clearCatalogCache } from '../lib/explore-catalog-fetch.js'
 import { encodeCatalogCursor, parsePathTemplate, prefillValues, projectCatalog } from '../lib/explore-catalog.js'
-import { clearWeeklyTestsCache } from '../lib/weekly-tests.js'
+import { createWeeklyTestsLoader } from '../lib/weekly-tests.js'
 
 const HUB = 'https://hub.test'
 const OTHER = 'https://other.test'
@@ -190,7 +189,7 @@ function weeklyCalls(stub) {
 }
 
 /** 一份与生产同形的 dispatch：store 与 fetchImpl 是仅有的替换点。 */
-function harness({ fetchImpl, config = {}, store, rsshubSettings } = {}) {
+function harness({ fetchImpl, config = {}, store, rsshubSettings, loadCatalog, loadWeeklyTests } = {}) {
   const target = store ?? createMemoryStore()
   return createDispatch({
     config: Config(config),
@@ -201,13 +200,10 @@ function harness({ fetchImpl, config = {}, store, rsshubSettings } = {}) {
     articleAttempts: new Map(),
     ...(fetchImpl === undefined ? {} : { fetchImpl }),
     ...(rsshubSettings === undefined ? {} : { rsshubSettings }),
+    ...(loadCatalog === undefined ? {} : { loadCatalog }),
+    ...(loadWeeklyTests === undefined ? {} : { loadWeeklyTests }),
   })
 }
-
-beforeEach(() => {
-  clearCatalogCache()
-  clearWeeklyTestsCache()
-})
 
 // ── B9 / D11：未配置实例 ────────────────────────────────────────────────
 
@@ -553,7 +549,6 @@ test('实例回包坏形状：非 JSON / 顶层不是对象 ⇒ 可读原因，�
     ['[]', /不是对象/],
     ['null', /不是对象/],
   ]) {
-    clearCatalogCache()
     const impl = async (url) => ({ kind: 'ok', body, finalUrl: url })
     const dispatch = harness({ fetchImpl: impl, config: { rsshubBase: HUB } })
     const result = await dispatch('exploreCatalog', {})
@@ -744,14 +739,16 @@ test('缓存边界：周测 7 天刷新不绑架 12h 目录索引 —— 换周�
     [WEEKLY_URL]: weeklyResultsOf(['/bb/second', 'passed']),
   }
   const stub = stubFetch(map)
-  const dispatch = harness({ fetchImpl: stub.impl, config: { rsshubBase: HUB } })
+  let weeklyNow = 1_000_000
+  const loadWeeklyTests = createWeeklyTestsLoader({ now: () => weeklyNow })
+  const dispatch = harness({ fetchImpl: stub.impl, config: { rsshubBase: HUB }, loadWeeklyTests })
 
   const first = await dispatch('exploreCatalog', { namespace: 'bb' })
   assert.equal(first.value.items[0].weeklyTest, 'passed')
   assert.equal(catalogCalls(stub).length, 1)
 
-  // 模拟 7 天到期（测试专用清缓存），上游结论翻成 failed；目录索引仍在 12h 缓存里。
-  clearWeeklyTestsCache()
+  // 推进假时钟超过 7 天触发真实 TTL 过期，上游结论翻成 failed；目录索引仍在 12h 缓存里。
+  weeklyNow += 7 * 24 * 60 * 60 * 1000 + 1
   map[WEEKLY_URL] = weeklyResultsOf(['/bb/second', 'failed'])
   const second = await dispatch('exploreCatalog', { namespace: 'bb' })
   assert.equal(second.value.items[0].weeklyTest, 'failed', '新周测结果必须在出页时生效')
@@ -817,7 +814,6 @@ test('只看可跑：结果 = 周测通过 + 无反爬 + 无必填配置 + 非 n
   assert.equal(withNsfw.value.items.some((row) => row.path === '/fifth'), false)
 
   // 周测不可用 ⇒ 无法证明「周测通过」，结果必须为空（A10 的探索页照常可用是另一条）。
-  clearWeeklyTestsCache()
   const noWeekly = harness({ fetchImpl: stubFetch({ [HUB_CATALOG]: weeklyCatalogOf() }).impl, config: { rsshubBase: HUB } })
   const unknown = await noWeekly('exploreCatalog', { limit: 100, onlyRunnable: true })
   assert.equal(unknown.ok, true, '周测失败不许把探索页打成错误')
@@ -831,7 +827,9 @@ test('栅栏：hideNsfw / onlyRunnable 变化、周测换代都回 bad-request�
   )
   const map = { [HUB_CATALOG]: weeklyCatalogOf(), [WEEKLY_URL]: weekly }
   const stub = stubFetch(map)
-  const dispatch = harness({ fetchImpl: stub.impl, config: { rsshubBase: HUB } })
+  let weeklyNow = 1_000_000
+  const loadWeeklyTests = createWeeklyTestsLoader({ now: () => weeklyNow })
+  const dispatch = harness({ fetchImpl: stub.impl, config: { rsshubBase: HUB }, loadWeeklyTests })
 
   const first = await dispatch('exploreCatalog', { limit: 2, hideNsfw: false })
   assert.equal(first.ok, true)
@@ -865,8 +863,8 @@ test('栅栏：hideNsfw / onlyRunnable 变化、周测换代都回 bad-request�
     '两页累计正好是可跑集合，无重复无遗漏',
   )
 
-  // 翻页中途周测刷新：排序/过滤所依赖的事实变了，旧游标必须诚实地失效。
-  clearWeeklyTestsCache()
+  // 翻页中途周测刷新（推进假时钟触发 7 天 TTL 过期）：排序/过滤所依赖的事实变了，旧游标必须诚实地失效。
+  weeklyNow += 7 * 24 * 60 * 60 * 1000 + 1
   map[WEEKLY_URL] = weeklyResultsOf(
     ['/aa/first', 'failed'], ['/bb/second', 'failed'], ['/cc/third', 'failed'],
     ['/dd/fourth', 'failed'], ['/ee/fifth', 'failed'],

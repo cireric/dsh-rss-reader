@@ -10,7 +10,7 @@
  *
  * 全部经 createDispatch 驱动注入的假服务；时钟用假 now 推进，测试不 sleep 30 秒。
  */
-import { test, beforeEach, afterEach } from 'node:test'
+import { test, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -18,12 +18,9 @@ import { join } from 'node:path'
 import { createDispatch } from '../lib/endpoints.js'
 import { Config } from '../lib/config.js'
 import { createSettingsControl } from '../lib/settings-control.js'
-import { invalidateTranslateInfoCache } from '../lib/translate.js'
+import { createTranslateProber } from '../lib/translate.js'
 
 const STORE = {}
-
-/** 每个用例前清掉模块级缓存：探测结果 30s 缓存是**进程级**的，测试之间必须互相隔离。 */
-beforeEach(() => { invalidateTranslateInfoCache() })
 
 /**
  * 假 llm：provider / model 目录可逐项控制，并记录被调用次数（缓存用例据此判「有没有重探」）。
@@ -78,7 +75,7 @@ function harness({ services, config = Config({}), now } = {}) {
     articleAttempts: new Map(),
     settings,
     ...(services === undefined ? {} : { translateServices: () => services }),
-    ...(now === undefined ? {} : { translateNow: now }),
+    ...(now === undefined ? {} : { translateProber: createTranslateProber({ now }) }),
   })
   return { dispatch, settings, config, dir, cleanup: () => rmSync(dir, { recursive: true, force: true }) }
 }
@@ -387,4 +384,19 @@ test('translateBatch：不支持的 effort 被忽略，流请求里没有 reason
     assert.equal(result.ok, true, JSON.stringify(result))
     assert.equal('reasoningEffort' in calls[0], false, '不支持的 effort 必须完全不出现在请求里')
   } finally { h.cleanup() }
+})
+
+test('实例隔离：两个独立 createDispatch 实例互不共享 30s 探测缓存', async () => {
+  const llm = fakeLlm()
+  const services = { llm, ...fakeSession() }
+  const first = harness({ services })
+  const second = harness({ services })
+  try {
+    await launch(first)
+    await launch(second)
+    assert.equal(llm.state.calls.providers, 2, '独立 dispatch 实例各自持有探测缓存，互不遮蔽')
+  } finally {
+    first.cleanup()
+    second.cleanup()
+  }
 })

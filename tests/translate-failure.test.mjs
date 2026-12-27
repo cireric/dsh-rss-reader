@@ -14,16 +14,13 @@
  * 宿主断言走 `createDispatch` + 假 llm；客户端断言走真实 React + jsdom 的共享夹具，
  * 假 rpc 抛真实的 RpcError，保证 `instanceof RpcError` 分支真的被执行到。
  */
-import { afterEach, beforeEach, test } from 'node:test'
+import { afterEach, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createDispatch } from '../lib/endpoints.js'
 import { Config } from '../lib/config.js'
-import { invalidateTranslateInfoCache } from '../lib/translate.js'
 import { articleOf, cleanupAll, itemOf, mount, openArticle, skip } from './helpers/translate-harness.mjs'
 
 afterEach(cleanupAll)
-// 30s 探测缓存是模块级状态；宿主用例之间必须隔离，否则前一例的 route 会遮住后一例。
-beforeEach(() => { invalidateTranslateInfoCache() })
 
 // ───────────────────────────── 宿主：四类失败原因 ─────────────────────────────
 

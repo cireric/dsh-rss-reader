@@ -155,11 +155,17 @@ const WEEKLY_TESTS_FAILURE_BACKOFF_MS = 10 * 60 * 1000
 const WEEKLY_TESTS_TIMEOUT_MS = 8_000
 const WEEKLY_TESTS_MAX_BYTES = 8 * 1024 * 1024
 
-/** `loadWeeklyTests` 的可选依赖：测试注入桩 fetch 与时钟，生产用真实 fetchFeed 与 Date.now。 */
-export interface WeeklyTestDeps {
-  fetchImpl?: typeof fetchFeed
-  now?: () => number
+/** 周测加载器构造选项：测试注入时钟，生产默认 Date.now。 */
+export interface WeeklyTestsLoaderOptions {
+  readonly now?: () => number
 }
+
+/** 单次取周测的可选依赖：测试注入桩 fetch，生产用真实 fetchFeed。 */
+export interface WeeklyTestDeps {
+  readonly fetchImpl?: typeof fetchFeed
+}
+
+export type WeeklyTestsLoader = (deps?: WeeklyTestDeps) => Promise<WeeklyTestMap | undefined>
 
 interface CachedWeeklyTests {
   readonly map: WeeklyTestMap
@@ -167,80 +173,71 @@ interface CachedWeeklyTests {
   readonly expiresAt: number
 }
 
-let cachedWeeklyTests: CachedWeeklyTests | undefined
-/** 上一次失败的时刻；只有它、没有缓存时起退避作用。 */
-let failedAt: number | undefined
-/** 在飞请求：并发的首个探索请求共享同一次下载，不许各自打一份 1.7 MB。 */
-let inflight: Promise<WeeklyTestMap | undefined> | undefined
-
 /**
- * 清空进程内缓存 —— **只给测试隔离用**。生产路径没有「换实例」这类会改变周测数据的键：
- * 周测文件是全局常量，7 天过期由记录自己的 expiresAt 处理。
- */
-export function clearWeeklyTestsCache(): void {
-  cachedWeeklyTests = undefined
-  failedAt = undefined
-  inflight = undefined
-}
-
-/**
- * 取周测映射；**任何失败都返回 `undefined`**（= 本次没有周测标注），绝不抛、绝不回半份表。
+ * 造一个带独立 7 天缓存、10 分钟失败退避与在飞合并的周测加载器。
  *
  * 调用方（探索端点）与目录取表**并行**发起它：目录失败就直接返回（不等周测），目录成功才把
  * 结果用于出页时的徽标与排序。目录索引有 12h 实例键缓存，周测 7 天刷新，两者生命周期不同，
- * 不能把周测烤进冻结的索引行。
+ * 不能把周测烤进冻结的索引行。**任何失败都返回 `undefined`**（= 本次没有周测标注），绝不抛。
  */
-export async function loadWeeklyTests(deps: WeeklyTestDeps = {}): Promise<WeeklyTestMap | undefined> {
-  const now = deps.now ?? Date.now
-  const at = now()
-  if (cachedWeeklyTests !== undefined) {
-    if (at < cachedWeeklyTests.expiresAt) return cachedWeeklyTests.map
-    // 过期就丢掉：留着它会让一次失败之后继续拿旧表冒充「本周事实」。
-    cachedWeeklyTests = undefined
-  }
-  if (failedAt !== undefined && at - failedAt < WEEKLY_TESTS_FAILURE_BACKOFF_MS) return undefined
-  if (inflight !== undefined) return inflight
-  const task = fetchWeeklyTests(deps)
-  inflight = task
-  try {
-    return await task
-  } finally {
-    if (inflight === task) inflight = undefined
-  }
-}
+export function createWeeklyTestsLoader(options: WeeklyTestsLoaderOptions = {}): WeeklyTestsLoader {
+  const now = options.now ?? Date.now
+  let cachedWeeklyTests: CachedWeeklyTests | undefined
+  /** 上一次失败的时刻；只有它、没有缓存时起退避作用。 */
+  let failedAt: number | undefined
+  /** 在飞请求：并发的首个探索请求共享同一次下载，不许各自打一份 1.7 MB。 */
+  let inflight: Promise<WeeklyTestMap | undefined> | undefined
 
-/** 拉一次并落缓存；所有失败分支都只记录退避起点。 */
-async function fetchWeeklyTests(deps: WeeklyTestDeps): Promise<WeeklyTestMap | undefined> {
-  const now = deps.now ?? Date.now
-  const failed = (): undefined => {
-    failedAt = now()
-    return undefined
-  }
-  let fetched: FetchResult
-  try {
-    fetched = await (deps.fetchImpl ?? fetchFeed)(WEEKLY_TESTS_URL, {}, {
-      timeoutMs: WEEKLY_TESTS_TIMEOUT_MS,
-      maxBytes: WEEKLY_TESTS_MAX_BYTES,
-    })
-  } catch {
-    // 抓取层原则上以 `{ kind: 'failed' }` 回报；这里兜的是「实现自身抛了」的意外（连接被重置、
-    // 注入的桩件抛错）。周测是锦上添花，任何异常都不许变成探索页的 500。
-    return failed()
-  }
-  // 304 不该出现（我们不发送条件头）：真出现了说明拿到的不是一份完整清单，按不可用处理。
-  if (fetched.kind !== 'ok') return failed()
+  /** 拉一次并落缓存；所有失败分支都只记录退避起点。 */
+  const fetchWeeklyTests = async (deps: WeeklyTestDeps): Promise<WeeklyTestMap | undefined> => {
+    const failed = (): undefined => {
+      failedAt = now()
+      return undefined
+    }
+    let fetched: FetchResult
+    try {
+      fetched = await (deps.fetchImpl ?? fetchFeed)(WEEKLY_TESTS_URL, {}, {
+        timeoutMs: WEEKLY_TESTS_TIMEOUT_MS,
+        maxBytes: WEEKLY_TESTS_MAX_BYTES,
+      })
+    } catch {
+      // 抓取层原则上以 `{ kind: 'failed' }` 回报；这里兜的是「实现自身抛了」的意外（连接被重置、
+      // 注入的桩件抛错）。周测是锦上添花，任何异常都不许变成探索页的 500。
+      return failed()
+    }
+    // 304 不该出现（我们不发送条件头）：真出现了说明拿到的不是一份完整清单，按不可用处理。
+    if (fetched.kind !== 'ok') return failed()
 
-  let raw: unknown
-  try {
-    raw = JSON.parse(fetched.body)
-  } catch {
-    // 网关的 HTML 错误页 / 截断的 body 都走这里。周测是锦上添花，不把英文异常抛给探索页。
-    return failed()
-  }
-  const map = parseWeeklyTests(raw)
-  if (map === undefined) return failed()
+    let raw: unknown
+    try {
+      raw = JSON.parse(fetched.body)
+    } catch {
+      // 网关的 HTML 错误页 / 截断的 body 都走这里。周测是锦上添花，不把英文异常抛给探索页。
+      return failed()
+    }
+    const map = parseWeeklyTests(raw)
+    if (map === undefined) return failed()
 
-  cachedWeeklyTests = { map, expiresAt: now() + WEEKLY_TESTS_TTL_MS }
-  failedAt = undefined
-  return map
+    cachedWeeklyTests = { map, expiresAt: now() + WEEKLY_TESTS_TTL_MS }
+    failedAt = undefined
+    return map
+  }
+
+  return async (deps: WeeklyTestDeps = {}): Promise<WeeklyTestMap | undefined> => {
+    const at = now()
+    if (cachedWeeklyTests !== undefined) {
+      if (at < cachedWeeklyTests.expiresAt) return cachedWeeklyTests.map
+      // 过期就丢掉：留着它会让一次失败之后继续拿旧表冒充「本周事实」。
+      cachedWeeklyTests = undefined
+    }
+    if (failedAt !== undefined && at - failedAt < WEEKLY_TESTS_FAILURE_BACKOFF_MS) return undefined
+    if (inflight !== undefined) return inflight
+    const task = fetchWeeklyTests(deps)
+    inflight = task
+    try {
+      return await task
+    } finally {
+      if (inflight === task) inflight = undefined
+    }
+  }
 }

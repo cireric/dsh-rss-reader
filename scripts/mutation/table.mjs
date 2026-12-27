@@ -3232,8 +3232,8 @@ export const MUTATIONS = [
   { id: 'rsshub-失败缓存 6h', file: 'lib/radar.js',
     judges: ['radar-cache.test.mjs'],
     judgeTests: ['失败只缓存 60s：网络错误 / 非 JSON / 非对象都不钉死长 TTL'],
-    from: 'writeCached(key, { kind: \'failure\', reason }, CACHE_FAILURE_MS, now);',
-    to: 'writeCached(key, { kind: \'failure\', reason }, CACHE_SUCCESS_MS, now);' },
+    from: "writeCached(key, { kind: 'failure', reason }, CACHE_FAILURE_MS, at);",
+    to: "writeCached(key, { kind: 'failure', reason }, CACHE_SUCCESS_MS, at);" },
 
   // ── R9 01：回溯纯函数层（2026-11-23）──────────────────────────────────────
   // 形态过滤器恒真：月份索引 / 分类页 / 社交链接全部变成「文章候选」，A1 的 20→17 与 A2 的
@@ -3355,8 +3355,8 @@ export const MUTATIONS = [
   { id: 'explore-私网放行', file: 'lib/explore-catalog-fetch.js',
     judges: ['explore-catalog-fetch.test.mjs'],
     judgeTests: ['私网实例被拒：原因指向内网地址，不是实例故障', '出网只带 60s / 16MiB 专用预算，不带 trustedTarget'],
-    from: '        timeoutMs: CATALOG_TIMEOUT_MS,\n        maxBytes: CATALOG_MAX_BYTES,',
-    to: '        timeoutMs: CATALOG_TIMEOUT_MS,\n        maxBytes: CATALOG_MAX_BYTES,\n        trustedTarget: true,' },
+    from: '            timeoutMs: CATALOG_TIMEOUT_MS,\n            maxBytes: CATALOG_MAX_BYTES,',
+    to: '            timeoutMs: CATALOG_TIMEOUT_MS,\n            maxBytes: CATALOG_MAX_BYTES,\n            trustedTarget: true,' },
   // ── R8b 01：路由目录投影 / 检索 / 拼地址（2026-11-24）────────────────────────
   // 分类落到站点级：投影时用实例的 site.categories 覆盖路由级 categories。夹具里站点级
   // categories 全为空、路由级有值（D7 的判据），于是 category=programming 从命中 2 条变 0 条。
@@ -3473,7 +3473,7 @@ export const MUTATIONS = [
   { id: 'translate-保存后不清缓存', file: 'lib/endpoints.js',
     judges: ['translate-availability.test.mjs'],
     judgeTests: ['saveSettings 成功后探测缓存立即失效（不用等 30s）'],
-    from: "            invalidateTranslateInfoCache();\n            return ok({ settings: outcome.snapshot });",
+    from: "            ctx.translateProber.invalidate();\n            return ok({ settings: outcome.snapshot });",
     to: "            void 0;\n            return ok({ settings: outcome.snapshot });" },
   // ── R7 04：视口选批与长块三档（2026-11-25）────────────────────────────────
   // 视口优先退化成「永远从文档第一块取」：用户点「译」时屏幕里的块不再先翻，D7 的
@@ -4191,4 +4191,11 @@ export const MUTATIONS = [
     judgeTests: ['atomicWriteFile：rename 失败（目标为目录，EISDIR）时清理临时文件且原目标不动'],
     from: 'rmSync(tmp, { force: true });',
     to: 'void 0;' },
+  // ── #c7：实例作用域缓存与闸门 ──────────────────────────────────────────
+  // 回溯在途闸门退化成「每请求新建 Set」：同一源并发两次回溯都会通过守卫，失去互斥保护。
+  { id: 'endpoints-回溯闸门按请求新建', file: 'lib/endpoints.js',
+    judges: ['backfill-endpoint.test.mjs'],
+    judgeTests: ['在途闸门：同一源第二次请求回 conflict；结束后可再次运行'],
+    from: '                backfillInFlight,',
+    to: '                backfillInFlight: new Set(),' },
 ]

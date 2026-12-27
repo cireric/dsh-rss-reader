@@ -21,7 +21,11 @@ import type { SourcePackControl } from './source-pack.js'
 import type { DisplayWindowBounds } from './display-window.js'
 import type { fetchFeed } from './feed/fetch.js'
 import type { fetchArticle } from './article.js'
-import type { TranslateServices } from './translate.js'
+import type { TranslateProber, TranslateServices } from './translate.js'
+import type { CatalogLoader } from './explore-catalog-fetch.js'
+import type { RadarLookup } from './radar.js'
+import type { WeeklyTestsLoader } from './weekly-tests.js'
+import type { ProbeFeeds } from './probe.js'
 
 /**
  * handler 拿到的请求上下文：一次请求解析一次。
@@ -49,9 +53,14 @@ export interface EndpointCtx {
   readonly fetchImpl: typeof fetchFeed
   readonly fetchArticleImpl: typeof fetchArticle
   readonly articleAttempts: Map<string, number>
+  readonly backfillInFlight: Set<string>
+  readonly loadCatalog: CatalogLoader
+  readonly lookupRadarRules: RadarLookup
+  readonly loadWeeklyTests: WeeklyTestsLoader
+  readonly translateProber: TranslateProber
+  readonly probeFeeds: ProbeFeeds
   readonly translateServices: () => TranslateServices
   readonly translateDeadlineMs: number
-  readonly translateNow: () => number
 }
 
 /**

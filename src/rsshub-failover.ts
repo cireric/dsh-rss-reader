@@ -140,12 +140,6 @@ export function createRsshubCooldown(): RsshubCooldown {
   }
 }
 
-/**
- * 进程内单例。生命周期是「这个插件进程」，不随某一次刷新重置 —— 冷却要跨轮次才有意义。
- * 测试要隔离时用 `createRsshubCooldown()` 自己造一份。
- */
-export const rsshubCooldown: RsshubCooldown = createRsshubCooldown()
-
 /** 摘要里的实例名：主机名（含端口），不带协议 —— 用户认得的是 `rss.tips` 而不是 `https://`。 */
 function hostOf(instance: string): string {
   const origin = rsshubOriginOf(instance)

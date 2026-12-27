@@ -11,9 +11,8 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   attachWeeklyTests,
-  clearWeeklyTestsCache,
+  createWeeklyTestsLoader,
   isRunnableRoute,
-  loadWeeklyTests,
   parseWeeklyTests,
   partitionRunnableRoutes,
   weeklyTestKey,
@@ -88,10 +87,10 @@ function stubFetch(...outcomes) {
 const okBody = (raw) => ({ kind: 'ok', body: JSON.stringify(raw) })
 
 test('成功拉取：按官方地址要一次，7 天内零请求，第 7 天+1ms 才重新拉', async () => {
-  clearWeeklyTestsCache()
   const fetchImpl = stubFetch(okBody(weeklySnapshot()))
   const time = clock()
-  const first = await loadWeeklyTests({ fetchImpl, now: time.now })
+  const loadWeeklyTests = createWeeklyTestsLoader({ now: time.now })
+  const first = await loadWeeklyTests({ fetchImpl })
 
   assert.ok(first !== undefined, '真实形状必须给出映射表')
   assert.equal(first.size, 5)
@@ -103,12 +102,12 @@ test('成功拉取：按官方地址要一次，7 天内零请求，第 7 天+1m
   assert.ok(limits.maxBytes >= 2 * 1024 * 1024 && limits.maxBytes <= 16 * 1024 * 1024, '体积预算要容得下 1.7 MB 的实测大小')
 
   time.advance(TTL - 1)
-  const hit = await loadWeeklyTests({ fetchImpl, now: time.now })
+  const hit = await loadWeeklyTests({ fetchImpl })
   assert.equal(hit, first, '7 天内返回同一份映射（进程内缓存）')
   assert.equal(fetchImpl.calls.length, 1, '7 天内第二次必须零请求')
 
   time.advance(2)
-  await loadWeeklyTests({ fetchImpl, now: time.now })
+  await loadWeeklyTests({ fetchImpl })
   assert.equal(fetchImpl.calls.length, 2, '过期后必须重新拉取')
 })
 
@@ -121,40 +120,40 @@ test('失败降级：超时 / 非 2xx / 坏 JSON / 形状漂移 / 超预算 ⇒ 
     ['超预算', { kind: 'failed', reason: '响应超过体积上限 8388608 字节' }],
     ['304', { kind: 'not-modified' }],
   ]) {
-    clearWeeklyTestsCache()
     const fetchImpl = stubFetch(outcome)
     const time = clock()
-    assert.equal(await loadWeeklyTests({ fetchImpl, now: time.now }), undefined, label + ' ⇒ 无周测标注（不抛）')
+    const loadWeeklyTests = createWeeklyTestsLoader({ now: time.now })
+    assert.equal(await loadWeeklyTests({ fetchImpl }), undefined, label + ' ⇒ 无周测标注（不抛）')
     assert.equal(fetchImpl.calls.length, 1, label + '：第一次必须尝试')
     // 失败退避：离线时每次打开探索都重打 1.7 MB 是不可接受的。
     time.advance(FAILURE_BACKOFF - 1)
-    assert.equal(await loadWeeklyTests({ fetchImpl, now: time.now }), undefined)
+    assert.equal(await loadWeeklyTests({ fetchImpl }), undefined)
     assert.equal(fetchImpl.calls.length, 1, label + '：10 分钟内必须零请求')
     time.advance(2)
-    await loadWeeklyTests({ fetchImpl, now: time.now })
+    await loadWeeklyTests({ fetchImpl })
     assert.equal(fetchImpl.calls.length, 2, label + '：退避结束后要重试')
   }
 })
 
 test('失败后恢复：退避结束重试成功即回到 7 天缓存，失败标记清掉', async () => {
-  clearWeeklyTestsCache()
   const fetchImpl = stubFetch(
     { kind: 'failed', reason: 'HTTP 503' },
     okBody(weeklySnapshot()),
   )
   const time = clock()
-  assert.equal(await loadWeeklyTests({ fetchImpl, now: time.now }), undefined)
+  const loadWeeklyTests = createWeeklyTestsLoader({ now: time.now })
+  assert.equal(await loadWeeklyTests({ fetchImpl }), undefined)
   time.advance(FAILURE_BACKOFF + 1)
-  const recovered = await loadWeeklyTests({ fetchImpl, now: time.now })
+  const recovered = await loadWeeklyTests({ fetchImpl })
   assert.ok(recovered !== undefined, '退避后的重试成功要立刻可用')
   time.advance(TTL - 1)
-  const cached = await loadWeeklyTests({ fetchImpl, now: time.now })
+  const cached = await loadWeeklyTests({ fetchImpl })
   assert.equal(cached, recovered, '恢复后按 7 天缓存，不再受失败退避影响')
   assert.equal(fetchImpl.calls.length, 2)
 })
 
 test('并发首拉只出网一次：两个探索请求共享同一份在飞请求（不重复下载 1.7 MB）', async () => {
-  clearWeeklyTestsCache()
+  const loadWeeklyTests = createWeeklyTestsLoader()
   let release
   const gate = new Promise((resolve) => { release = resolve })
   let calls = 0
@@ -263,10 +262,10 @@ test('出页附加：通过的带 passed、失败的带 failed、未参加的不
 })
 
 test('fetch 实现直接抛异常也不许穿透：按失败降级（A10 的「不抛」）', async () => {
-  clearWeeklyTestsCache()
   const impl = async () => {
     throw new Error('socket hang up')
   }
   const time = clock()
-  assert.equal(await loadWeeklyTests({ fetchImpl: impl, now: time.now }), undefined)
+  const loadWeeklyTests = createWeeklyTestsLoader({ now: time.now })
+  assert.equal(await loadWeeklyTests({ fetchImpl: impl }), undefined)
 })

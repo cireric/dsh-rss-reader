@@ -14,7 +14,7 @@ import assert from 'node:assert/strict'
 import { Config } from '../lib/config.js'
 import { createDispatch } from '../lib/endpoints.js'
 import { createMemoryStore } from '../lib/memory-store.js'
-import { createProbeFeeds, probeFeeds } from '../lib/probe.js'
+import { createProbeFeeds } from '../lib/probe.js'
 
 const RSS_TWO = '<?xml version="1.0"?><rss version="2.0"><channel><title>两条</title>'
   + '<item><title>a</title><link>https://ex.test/a</link><guid>g1</guid></item>'
@@ -122,7 +122,7 @@ test('试读端点：私网 / 回环 / 非法协议一律拒绝，且不回显�
 
   // 非法协议在端点的入参声明层就是 bad-request（只接受绝对 http(s)）；
   // 模块层直接调用时也必须给同一句可展示原因，且不回显 host。
-  const direct = await probeFeeds(['ftp://secret.example/feed'], { maxBytes: 1024 })
+  const direct = await createProbeFeeds()(['ftp://secret.example/feed'], { maxBytes: 1024 })
   assert.equal(direct[0].ok, false)
   assert.equal(direct[0].reason, '目标被安全策略拒绝')
   assert.equal(direct[0].reason.includes('secret.example'), false, '非法协议也不回显 host')

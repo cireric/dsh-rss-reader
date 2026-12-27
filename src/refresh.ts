@@ -20,11 +20,12 @@ import {
   RSSHUB_ATTEMPT_TIMEOUT_MS,
   RSSHUB_MAX_ATTEMPTS,
   RSSHUB_REFRESH_BUDGET_MS,
-  rsshubCooldown,
+  createRsshubCooldown,
   rsshubFailureSummary,
   rsshubInstanceOrder,
   rsshubInstanceUrl,
   type RsshubAttemptFailure,
+  type RsshubCooldown,
 } from './rsshub-failover.js'
 import { rsshubSourceOf } from './rsshub-source.js'
 import { effectiveLimitOf } from './shared.js'
@@ -69,6 +70,8 @@ export interface RefreshOptions {
    * 每次刷新**现读**（生命周期的闭包），所以设置页改了池子下一轮就生效，不缓存。
    */
   instances?: readonly string[]
+  /** 冷却表实例（宿主在 `createLifecycle` 内每代创建一份；缺省按本批新建，不泄漏到全局）。 */
+  rsshubCooldown?: RsshubCooldown
   now?: () => Date
   /**
    * 单调时钟（毫秒），只给 RSSHub 切换的 20 s 总预算计时。
@@ -276,6 +279,7 @@ export async function refreshFeeds(
   const now = options.now ?? (() => new Date())
   const clock = options.clock ?? (() => performance.now())
   const doFetch = options.fetchFeedImpl ?? fetchFeed
+  const cooldown = options.rsshubCooldown ?? createRsshubCooldown()
   /**
    * 有界并发 + 保序（见 concurrency.ts；与 subscribe.ts 共用同一个实现）。
    *
@@ -283,7 +287,7 @@ export async function refreshFeeds(
    * （调用方传的是 listFeeds() 的键，天然唯一），所以写之间没有共享状态。
    */
   const outcomes = await mapConcurrent(urls, options.refreshConcurrency, (rawUrl) =>
-    refreshOne(rawUrl, store, options, now, clock, doFetch, signal))
+    refreshOne(rawUrl, store, options, now, clock, doFetch, cooldown, signal))
   // 正文缓存闸门在这一轮**全部落库之后**才清算，且只清算一次（2026-10-11 任务 9）：
   //   · 放循环里逐源清算 = 每源一份上限，200 源即 200 份（病象，见 capArticleCache 的注释）；
   //   · 放循环里逐源清算即便改成全局也错：每个源只看得见自己那一份，合计仍是上限的「源数倍」。
@@ -334,6 +338,7 @@ async function refreshOne(
   now: () => Date,
   clock: () => number,
   doFetch: typeof fetchFeed,
+  cooldown: RsshubCooldown,
   signal: AbortSignal | undefined,
 ): Promise<FeedOutcome> {
   let feedId: string
@@ -371,7 +376,7 @@ async function refreshOne(
   const order = rsshubInstanceOrder(
     rsshub?.instance,
     instances,
-    (instance) => rsshubCooldown.isCooling(feedId, instance, coolingNow),
+    (instance) => cooldown.isCooling(feedId, instance, coolingNow),
   )
   const startedAt = clock()
   const instancesAttempted: string[] = []
@@ -416,7 +421,7 @@ async function refreshOne(
   }
 
   const recordedAt = now().getTime()
-  for (const failure of failures) rsshubCooldown.recordFailure(feedId, failure.instance, recordedAt)
+  for (const failure of failures) cooldown.recordFailure(feedId, failure.instance, recordedAt)
   if (success === undefined) {
     return settleFetch({
       feedId, store, options, previous, now, rsshub,
@@ -429,7 +434,7 @@ async function refreshOne(
       contentUpgrade: needsContentUpgrade,
     })
   }
-  rsshubCooldown.recordSuccess(feedId, success.instance)
+  cooldown.recordSuccess(feedId, success.instance)
   return settleFetch({
     feedId, store, options, previous, now,
     rsshub: rsshub === undefined ? undefined : { ...rsshub, instance: success.instance },

@@ -64,7 +64,10 @@ import { buildOpml, parseOpml } from './opml.js'
 import { rsshubNamespaceOf, rsshubSourceOf } from './rsshub-source.js'
 import { duplicateHintsOf, linkKeyOf, type DuplicateRow } from './duplicates.js'
 import { discoverCandidates, validateSubscriptions } from './subscribe.js'
-import { decodeRadarResponse, radarRulesUrl } from './radar.js'
+import { createCatalogLoader } from './explore-catalog-fetch.js'
+import { createProbeFeeds } from './probe.js'
+import { createRadarLookup, decodeRadarResponse, radarRulesUrl } from './radar.js'
+import { createWeeklyTestsLoader } from './weekly-tests.js'
 import { fetchFeed } from './feed/fetch.js'
 import { parseTunableValue } from './settings-schema.js'
 import type { ReaderStore, UnreadStore } from './store.js'
@@ -80,8 +83,7 @@ import type { DisplayWindowBounds } from './display-window.js'
 import { buildItemPage, decodePageCursor, type PageScope } from './item-page.js'
 import { itemViewOf } from './item-view.js'
 import {
-  invalidateTranslateInfoCache,
-  probeTranslateInfo,
+  createTranslateProber,
   translateBatch,
   translateRouteSelectionOf,
   TRANSLATE_DEADLINE_MS,
@@ -97,9 +99,19 @@ import {
  *
  * `rsshubSettings` 仍留成可选：历史测试只给 `config.rsshubBase`，由下面的只读兜底适配器接住。
  */
-type OptionalSeams = 'fetchImpl' | 'fetchArticleImpl' | 'translateServices' | 'translateDeadlineMs' | 'translateNow' | 'rsshubSettings'
+type OptionalSeams =
+  | 'fetchImpl'
+  | 'fetchArticleImpl'
+  | 'translateServices'
+  | 'translateDeadlineMs'
+  | 'rsshubSettings'
+  | 'loadCatalog'
+  | 'lookupRadarRules'
+  | 'loadWeeklyTests'
+  | 'translateProber'
+  | 'probeFeeds'
 
-export type EndpointDeps = Omit<EndpointCtx, 'store' | 'signal' | OptionalSeams>
+export type EndpointDeps = Omit<EndpointCtx, 'store' | 'signal' | 'backfillInFlight' | OptionalSeams>
   & Partial<Pick<EndpointCtx, OptionalSeams>>
 
 /**
@@ -151,15 +163,6 @@ const loadArticleOf = (ctx: EndpointCtx) => (itemId: string): Promise<ArticleLoa
 /** 账目的总数：与 buildOverview 一样由每源账目**求和派生**，绝不另数一遍（两处口径必然漂移）。 */
 const sumOf = (perFeedUnread: Record<string, number>): number =>
   Object.values(perFeedUnread).reduce((sum, count) => sum + count, 0)
-
-/**
- * 同一订阅源的在途回溯（R9 02，spec §4.1）：第二次运行由**宿主**拒绝，而不是只靠界面禁用。
- *
- * 模块级而不是挂在 ctx / store 上：store 每代装载会换，闸门必须跨换代有效；而「一个源同时在跑
- * 两次回溯」是进程级事实。`finally` 清理（成功、失败、抛错三条路径都释放），否则一次失败会把
- * 该源永久锁死。
- */
-const BACKFILL_IN_FLIGHT = new Set<string>()
 
 /**
  * 读一次未读账（总数 + 每源）。只读，不改任何条目。
@@ -646,10 +649,10 @@ const ENDPOINTS_IMPL = {
     invalidMessage: 'backfillHistory 需要 feedId、http(s) 归档页地址，以及 1–50 的篇数',
     to: async (input, ctx) => {
       // 在途闸门放在解析之后、读归档页之前：拿坏入参的请求不该占住一个源。
-      if (BACKFILL_IN_FLIGHT.has(input.feedId)) {
+      if (ctx.backfillInFlight.has(input.feedId)) {
         return fail('conflict', '该源已有回溯在进行，请等它结束再试')
       }
-      BACKFILL_IN_FLIGHT.add(input.feedId)
+      ctx.backfillInFlight.add(input.feedId)
       try {
         const report = await backfillHistory(input, {
           store: ctx.store,
@@ -662,7 +665,7 @@ const ENDPOINTS_IMPL = {
         })
         return ok(report)
       } finally {
-        BACKFILL_IN_FLIGHT.delete(input.feedId)
+        ctx.backfillInFlight.delete(input.feedId)
       }
     },
   }),
@@ -811,6 +814,7 @@ const ENDPOINTS_IMPL = {
         rsshubBase: ctx.rsshubSettings.instances()[0] ?? '',
         // fetchImpl 与 testRsshub 同一手法：端点测要能桩住页面与实例两组出网。
         fetchImpl: ctx.fetchImpl,
+        lookupRadarRules: ctx.lookupRadarRules,
         // Radar 的「命中/跳过」明细要能出现在宿主日志里；只走日志，不进回包（spec §6）。
         log: ctx.log,
       })
@@ -876,7 +880,7 @@ const ENDPOINTS_IMPL = {
       // 回溯途中的退订必须由宿主拒绝（spec §4.1）：回溯还在往这个源写条目，退订会先删订阅
       // 与全部条目，后续写入就落在「已不在订阅集合里的源」上 —— 留下谁都看不见的孤儿条目。
       // 界面上这一行的退订已经置灰，但界面不是判据：同一秒的重放 / 另开的面板都会绕过它。
-      if (BACKFILL_IN_FLIGHT.has(feedId)) return fail('conflict', '该源正在回溯，结束后再退订')
+      if (ctx.backfillInFlight.has(feedId)) return fail('conflict', '该源正在回溯，结束后再退订')
       // 退订是**一次变更**，由 store 拥有（订阅项 + 条目 + 游标，见 ADR-0002）：
       // 这里既不逐条删（N+1 个事务、还会把整源正文物化出来），也不碰 config.json。
       // 失败时事务回滚 ⇒ 什么都没发生，用户看到的是「退订失败」，不是「少了一半」。
@@ -1013,7 +1017,7 @@ const ENDPOINTS_IMPL = {
       if (!outcome.ok) return fail('write-failed', outcome.message)
       // R7 02 / spec §4.1：可用性探测缓存 30s；设置落盘成功后必须立刻失效，否则用户改完模型
       // 仍会在最长 30 秒里看到旧路由（文章面按钮 / 设置页原因都可能是过期结论）。
-      invalidateTranslateInfoCache()
+      ctx.translateProber.invalidate()
       return ok({ settings: outcome.snapshot })
     },
   }),
@@ -1083,6 +1087,7 @@ const ENDPOINTS_IMPL = {
       services: ctx.translateServices(),
       // 显式路由每次现读 config（settings 保存后直接改内存，不需要重启）。
       selection: translateRouteSelectionOf(ctx.config),
+      prober: ctx.translateProber,
       deadlineMs: ctx.translateDeadlineMs,
     }),
   }),
@@ -1097,12 +1102,9 @@ const ENDPOINTS_IMPL = {
   translateInfo: defineEndpoint({
     payload: translateInfoPayload,
     invalidMessage: 'translateInfo 不接受参数（可传 null / 空对象）',
-    to: async (_input, ctx) => ok(await probeTranslateInfo(
+    to: async (_input, ctx) => ok(await ctx.translateProber.probe(
       ctx.translateServices(),
-      {
-        explicit: translateRouteSelectionOf(ctx.config),
-        now: ctx.translateNow,
-      },
+      { explicit: translateRouteSelectionOf(ctx.config) },
     )),
   }),
 
@@ -1221,9 +1223,16 @@ export const ENDPOINTS: EndpointTable = ENDPOINTS_IMPL
  * 异常一律兜成 internal 信封 —— 不把 throw 泄进通道（调用方要的是带 code 的失败信封）。
  */
 export function createDispatch(deps: EndpointDeps): (endpoint: string, payload: unknown, signal?: AbortSignal) => Promise<RpcResult<unknown>> {
-  // 缺省适配器只在装配层读一次；handler 拿到的 ctx 永远完整。
+  // 缺省适配器与实例级缓存只在装配层创建一次；热重载换代即新实例，handler 拿到的 ctx 永远完整。
   const rsshubSettings = deps.rsshubSettings ?? configOnlyRsshubSettings(deps.config)
   const translateServices = deps.translateServices ?? (() => ({}))
+  const loadCatalog = deps.loadCatalog ?? createCatalogLoader()
+  const lookupRadarRules = deps.lookupRadarRules ?? createRadarLookup()
+  const loadWeeklyTests = deps.loadWeeklyTests ?? createWeeklyTestsLoader()
+  const translateProber = deps.translateProber ?? createTranslateProber()
+  const probeFeeds = deps.probeFeeds ?? createProbeFeeds()
+  /** 同一订阅源的在途回溯闸门：归属本代 dispatch（热重载 teardown 会先关旧库）。 */
+  const backfillInFlight = new Set<string>()
 
   return async (endpoint: string, payload: unknown, signal?: AbortSignal): Promise<RpcResult<unknown>> => {
     try {
@@ -1243,10 +1252,15 @@ export function createDispatch(deps: EndpointDeps): (endpoint: string, payload: 
         signal,
         rsshubSettings,
         translateServices,
+        loadCatalog,
+        lookupRadarRules,
+        loadWeeklyTests,
+        translateProber,
+        probeFeeds,
+        backfillInFlight,
         fetchImpl: deps.fetchImpl ?? fetchFeed,
         fetchArticleImpl: deps.fetchArticleImpl ?? fetchArticle,
         translateDeadlineMs: deps.translateDeadlineMs ?? TRANSLATE_DEADLINE_MS,
-        translateNow: deps.translateNow ?? Date.now,
       }
       const outcome = await spec.to(payload, ctx)
       const { result } = outcome

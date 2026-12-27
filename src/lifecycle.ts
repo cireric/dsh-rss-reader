@@ -25,6 +25,7 @@ import { openDatabase, migrateSchema } from './storage/db.js'
 import { configFileMissing, readConfigFile } from './storage/config-file.js'
 import { createSqliteStore } from './store-sqlite.js'
 import { normalizeFeedUrl, refreshFeeds, selectStalestFeeds, type FeedOutcome, type RefreshOptions } from './refresh.js'
+import { createRsshubCooldown } from './rsshub-failover.js'
 import { repairIdentities } from './identity-repair.js'
 import type { Config } from './config.js'
 import type { ReaderStore } from './store.js'
@@ -95,6 +96,8 @@ export function createLifecycle(deps: LifecycleDeps): Lifecycle {
   let controller: AbortController | undefined
 
   const articleAttempts = new Map<string, number>()
+  /** RSSHub 实例切换冷却表：每代一份，热重载后不再残留上一代的连败计数。 */
+  const rsshubCooldown = createRsshubCooldown()
 
   /**
    * 单源刷新的按源冷却（FR-02）：feedId → 上次**单源尝试**时刻（毫秒）。
@@ -226,6 +229,7 @@ export function createLifecycle(deps: LifecycleDeps): Lifecycle {
     maxArticleCacheChars: config.maxArticleCacheChars,
     refreshConcurrency: config.refreshConcurrency,
     instances: deps.instances?.() ?? [],
+    rsshubCooldown,
   })
 
   /**

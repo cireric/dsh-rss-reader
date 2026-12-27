@@ -11,7 +11,7 @@ import { parseFeed } from './feed/parse.js'
 import { normalizeFeedUrl } from './refresh.js'
 import { discoverFeedUrls, isSameOrigin, MAX_CANDIDATES } from './feed/discover.js'
 import { candidatesFromRules } from './rsshub.js'
-import { lookupRadarRules } from './radar.js'
+import { createRadarLookup, type RadarLookup } from './radar.js'
 import { parseRsshubBase } from './settings-schema.js'
 import type { DiscoveryResult, DiscoveryWarning, FeedCandidate } from './shared.js'
 
@@ -40,6 +40,8 @@ export interface SubscribeOptions {
    * 送给第三方（spec D1）。
    */
   rsshubBase?: string
+  /** Radar 规则查询器（端点传 `ctx.lookupRadarRules`；缺省按本次调用新建，不共享全局缓存）。 */
+  lookupRadarRules?: RadarLookup
   /**
    * 发现流程的诊断日志（端点传 `ctx.log`）。只用于「Radar 命中了什么」这一行，
    * 与 DiscoveryResult 分开：日志是排查用的，不是给客户端的第二条数据通道（spec §6）。
@@ -217,6 +219,7 @@ async function radarBranch(
     }
   }
 
+  const lookupRadarRules = options.lookupRadarRules ?? createRadarLookup()
   const lookup = await lookupRadarRules(origin, page.hostname, options.limits, fetchImpl)
   if (lookup.kind === 'failure') {
     options.log?.('Radar：' + page.hostname + ' → 查询失败：' + lookup.reason)

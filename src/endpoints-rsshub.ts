@@ -27,16 +27,13 @@ import {
   buildExploreUrl,
   decodeCatalogCursor,
   encodeCatalogCursor,
-  projectCatalog,
   type CatalogFilter,
   type CatalogIndex,
   type CatalogPosition,
 } from './explore-catalog.js'
-import { loadCatalog, type CatalogProjectResult } from './explore-catalog-fetch.js'
-import { attachWeeklyTests, loadWeeklyTests, partitionRunnableRoutes } from './weekly-tests.js'
+import { attachWeeklyTests, partitionRunnableRoutes } from './weekly-tests.js'
 import { effectiveHideNsfw } from './rsshub-prefs.js'
 import { parseRsshubBase } from './settings-schema.js'
-import { probeFeeds } from './probe.js'
 
 // ── R8b 03：探索的两个只读端点（spec §4.3 / §4.5）────────────────────────────
 
@@ -69,34 +66,17 @@ function exploreBaseOf(ctx: EndpointCtx): { ok: true; base: string } | { ok: fal
 }
 
 /**
- * 01 的投影 → 02 的取表之间那层**薄适配**（票面明确不许改两侧签名）。
- *
- * 投影回 `{ ok, catalog, invalid }`，取表层要 `{ ok, value, totals? }`。把 `sites` / `total`
- * 顺带塞进 `totals`，02 的成功日志就能报「N 站 / M 路由」——不必为了凑一句日志去改投影形状。
- * `invalid` 在端点这一层没有下发位置（wire 里没有它），只作为 02 日志与 01 用例的事实。
- */
-function projectForLoad(raw: unknown): CatalogProjectResult<CatalogIndex> {
-  const projected = projectCatalog(raw)
-  if (!projected.ok) return projected
-  return {
-    ok: true,
-    value: projected.catalog,
-    totals: { siteTotal: projected.catalog.sites, routeTotal: projected.catalog.total },
-  }
-}
-
-/**
  * 取表：两个端点共用同一条路径（同一份缓存、同一份失败文案）。
  *
  * 失败统一翻成 `catalog-unavailable`：拉不到表既不是调用方的请求错误（400 会让人去查自己的
  * 入参），也不是插件内部异常（internal 会让人以为代码坏了）。真正的原因（超时 / 非 JSON /
- * 内网地址被拒）由 02 原样给出，这里只加一层「拉取路由表失败」的上下文。
+ * 内网地址被拒）由取表层原样给出，这里只加一层「拉取路由表失败」的上下文。
  */
 async function loadExploreCatalog(
   ctx: EndpointCtx,
   base: string,
 ): Promise<{ ok: true; catalog: CatalogIndex } | { ok: false; result: RpcResult<never> }> {
-  const loaded = await loadCatalog(base, projectForLoad, { fetchImpl: ctx.fetchImpl, log: ctx.log })
+  const loaded = await ctx.loadCatalog(base, { fetchImpl: ctx.fetchImpl, log: ctx.log })
   if (loaded.kind === 'failure') {
     return { ok: false, result: fail('catalog-unavailable', '拉取路由表失败：' + loaded.reason) }
   }
@@ -161,7 +141,7 @@ const RSSHUB_IMPL = {
     payload: probeFeedsPayload,
     invalidMessage: 'probeFeeds 需要 1–5 条 http(s) 地址',
     to: async (input, ctx) => {
-      const results = await probeFeeds(input.urls, {
+      const results = await ctx.probeFeeds(input.urls, {
         fetchImpl: ctx.fetchImpl,
         maxBytes: ctx.config.maxBytes,
       })
@@ -222,7 +202,7 @@ const RSSHUB_IMPL = {
       if (!resolved.ok) return resolved.result
       // 周测与目录并行取：周测是一份 1.7 MB 的外部文件，串行会让首次打开多等一整份下载。
       // 先起请求、目录失败时直接返回（不等周测）—— A10 要求周测永远不拖累探索页。
-      const weeklyTests = loadWeeklyTests({ fetchImpl: ctx.fetchImpl })
+      const weeklyTests = ctx.loadWeeklyTests({ fetchImpl: ctx.fetchImpl })
       const loaded = await loadExploreCatalog(ctx, resolved.base)
       if (!loaded.ok) return loaded.result
       // 任何失败都是 undefined（= 本次没有周测标注、排序退回目录原序），不抛、不报错。
