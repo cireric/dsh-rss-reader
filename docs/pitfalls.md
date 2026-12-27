@@ -17,7 +17,7 @@
 **触发**：源码已改，测试全绿，实际行为却未变。
 **原因**：测试读取 `lib/`；`npm run build` 不更新客户端单文件 bundle，旧产物仍能被正常加载。
 **做法**：按 `AGENTS.md` 的构建流程更新受影响产物后再测；共享模块被客户端消费时也要重打 bundle。
-host 构建不会自动清理所有历史残留文件，目录里「有这个文件」不等于它来自当前源码。
+自 `5bfd165` 起 `scripts/build.sh` 会清理陈旧 `lib/` 条目（保留 `lib/client.js`/`.map`）与过期 `@deepseek-ai` 软链，但仍不负责更新客户端 bundle。
 **依据（源码核对）**：`package.json:scripts`、`scripts/build.sh`、`tsdown.config.ts`；
 `tests/client-bundle.test.mjs` 的「产物不能过期」只扫描 `src/client/`，不守 host 或根目录共享模块的新鲜度。
 
@@ -123,7 +123,7 @@ macOS 水位不能只看 `os.freemem()`：它不计可回收的 inactive/file ca
 #### 1.12 声明了 tsdown，不等于构建环境能找到它
 
 **触发**：`npm run build:client` 报 `tsdown: command not found`。
-**原因**：`package.json` 的声明不等于已安装；本仓库依赖从 checkout 现链。`scripts/build.sh` 现已链入 `node_modules/.bin/tsdown`，但在跑过 `npm run build` 之前（或 checkout 缺少 `tsdown` 时）仍会找不到。
+**原因**：`package.json` 的声明不等于已安装；本仓库依赖从 checkout 现链。`scripts/build.sh` 现已链入 `node_modules/.bin/tsdown` 与 `node_modules/.bin/tsc`，但在跑过 `npm run build` 之前（或 checkout 缺少它们时）仍会找不到。
 **做法**：干净目录先跑 `npm run build` 链入依赖与 `node_modules/.bin/tsdown`，再跑 `npm run build:client`；细节见 [可复现构建 §3](ops/build-reproducibility.md#3-干净目录复现)。
 **依据（实测，2026-11-13 / 2026-12-09；源码核对）**：`scripts/build.sh` 的 `tsdown` 软链逻辑与 `tests/client-bundle.test.mjs` 的新鲜度守护。
 

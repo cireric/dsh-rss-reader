@@ -37,10 +37,10 @@
 
 | 工具 | 位置 | 版本（本轮实测） |
 |---|---|---|
-| `tsc`（构建用） | `$CHECKOUT/node_modules/.bin/tsc` | **6.0.3** |
+| `tsc`（构建与类型检查） | `scripts/build.sh` 链自 `$CHECKOUT/node_modules/.bin/tsc` → `node_modules/.bin/tsc` | 7.1.0-beta（2026-12-27 实测；历史盘点为 6.0.3） |
 | `tsc`（另一编译器，用来验证类型边界） | nvm 全局 | **7.0.2** |
 | `tsdown`（客户端打包） | `scripts/build.sh` 链自 `$CHECKOUT/node_modules/.bin/tsdown` → `node_modules/.bin/tsdown` | 0.22.2（历史盘点值；需先跑 `npm run build`） |
-| Node.js | 系统 | v26.13.0（`node:sqlite` 要求 ≥ 22.5；dsh 0.2.2 起要求 ≥ 24.9） |
+| Node.js | 系统 | v26.15.1（`package.json` `engines.node >= 22.5.0`，dsh 0.2.2 起要求 ≥ 24.9；`peerDependencies` 已声明 `react`） |
 
 当前基线 checkout：`0.3.0-rc.5`（`dsh-version.json` `line: 0.3`；本文 2026-11 实测盘点基于当时的 `dsh-v0.2.2-rc.3` HEAD `38a6a5c9`）。
 
@@ -91,18 +91,16 @@ PATH=<checkout>/node_modules/.bin:$PATH npm run mutation -- --workers 1
 ## 4. 构建的确定性（实测）
 
 从干净目录构建出的 `lib/*.js` 与本仓库现有的 `lib/*.js`：**36 个共同文件逐字节一致**（同 sha256）。
-差异只在文件**数量**：本仓库的 `lib/` 多出 3 个陈年残留（`article-view.js`、`client/store.js`、`keyboard-routing.js`），
-它们对应的 `src/` 文件早已不存在 —— 干净构建不会产出它们。这条也是 `docs/pitfalls.md` §1.1
-「host 侧 `lib/*.js` 没有产物新鲜度守卫」的现实注脚：仓库里的旧产物不会被自动清理。
+历史上本仓库 `lib/` 曾多出 3 个陈年残留（`article-view.js`、`client/store.js`、`keyboard-routing.js`）及过期 `@deepseek-ai/dsh-storage-domain` 软链；
+自 `5bfd165`（M14）起，`scripts/build.sh` 每次构建前都会清理过期 `node_modules/@deepseek-ai` 软链与陈旧 `lib/` 条目（仅保留 `lib/client.js` 与 `lib/client.js.map`），并按 `LC_ALL=C sort` 确定性解析 `.pnpm` 目录。
 
 ## 5. 现状缺口（盘点结论）
 
 1. **没有锁文件**（`package.json` 只有 `^` 区间）：真正钉住版本的是 checkout 的 tag。
 2. **`package.json` 的声明与实际链接不同源**：`@types/node` 声明 `^24.13.3`，实际链的是 checkout 的 **22.20.1**；
-   `tsdown` 声明在 devDependencies，实际由 `scripts/build.sh` 链入 checkout 的 `node_modules/.bin/tsdown`（不走 `npm install`）。
+   `tsdown` 与 `tsc` 声明在 devDependencies，实际由 `scripts/build.sh` 链入 checkout 的 `node_modules/.bin/`（不走 `npm install`）。
 3. **`scripts/build.sh` 探测路径写死四个候选**：换个 checkout 位置就必须显式传 `DSH_CHECKOUT`。
-4. **两个 tsc 版本并存**（6.0.3 构建 / 7.0.2 复检）：这是刻意的类型边界检查（pitfalls §1.11），但也意味着
-   「构建通过的编译器版本」只有一个 —— CI 里必须固定用 checkout 的那个。
+4. **两个 tsc 版本并存**（checkout 链入的 `node_modules/.bin/tsc` / 全局 7.0.2 复检）：`npm run typecheck` 与 `npm run build` 现已统一使用链入的 checkout `tsc`；CI 仍需固定同一 checkout 版本。
 5. **变异门槛的时长**：465 条在本机（~5 GB 可用内存）默认 `--workers 2`（< 6 GB 时降到 1）。**2026-11-30 二次提速后实测 303 s**（变异合计 461 s ÷ 2 + 4 次基线），
    旧口径约 16 分钟（三轮：① 固定 `sleep` → `waitFor`/`settle`；② 通知 10 秒定时器改捕获，基线 42→17 s；③ 判据套件等待上限 900→300 ms，变异 627→461 s）。
    ② 2026-11-30 把通知的 10 秒自动消失窗口在 7 个夹具里改成捕获（`tests/helpers/timer-capture.mjs`，见 pitfalls §2.16），

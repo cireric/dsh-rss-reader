@@ -85,6 +85,8 @@ node scripts/verify-backup.mjs <备份目录>
 4. **库里有条目、配置里却没有订阅** ⇒ 拒绝（与装载路径的 `assertSubscriptionsNotLost` 同一条判据：
    「返回空订阅」在用户眼里就是「我的订阅全没了」）。
 
+此外（自 M4 `a9c3fe3` 起），校验器还会拒绝缺失核心表（`items` / `texts` / `cursors`）的空壳库、对非空 `rss.db-wal` 给出告警，并在存在 `settings.json` 时以只读方式校验（不执行隔离改名）。
+
 它是**只读**的：不合格时你手上的原数据一个字节都不会被改动。
 
 ## 5. 恢复步骤
