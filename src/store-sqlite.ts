@@ -145,6 +145,8 @@ const ITEM_SELECT = `
 const ITEM_ORDER = ' ORDER BY i.recency DESC, i.id ASC'
 
 const SELECT_ITEM = ITEM_SELECT + ' WHERE i.id = ?'
+/** 存在性点查：避免只为判断条目在不在就 LEFT JOIN texts 并搬运正文。 */
+const SELECT_ITEM_EXISTS = 'SELECT 1 AS hit FROM items WHERE id = ?'
 const SELECT_ITEM_BY_FEED = ITEM_SELECT + ' WHERE i.feed_id = ?' + ITEM_ORDER
 const SELECT_ALL_ITEMS = ITEM_SELECT + ITEM_ORDER
 
@@ -166,7 +168,7 @@ const SELECT_ALL_ITEMS = ITEM_SELECT + ITEM_ORDER
  *
  * JS 侧的同一份谓词是 `src/item-page.ts` 的 `afterCursor`（两份适配器共用）。
  */
-const AFTER_CURSOR = '(i.recency < ? OR (i.recency = ? AND i.id > ?))'
+const AFTER_CURSOR = '(i.recency <= ? AND (i.recency < ? OR (i.recency = ? AND i.id > ?)))'
 
 /**
  * 显示窗（ADR-0005 决定 4）：**SQL 侧唯一的窗口片段**，六个范围/续页变体与每源未读聚合
@@ -228,7 +230,7 @@ function recentQuery(
   }
   if (cursor !== undefined) {
     conditions.push(AFTER_CURSOR)
-    args.push(cursor.recency, cursor.recency, cursor.id)
+    args.push(cursor.recency, cursor.recency, cursor.recency, cursor.id)
   }
   if (window !== undefined) {
     conditions.push(WINDOW_FILTER)
@@ -300,50 +302,15 @@ const unreadSplitSql =
   + ' COALESCE(SUM(CASE WHEN i.published_at IS NULL THEN 1 ELSE 0 END), 0) AS no_date'
   + ' FROM items i WHERE i.read_at IS NULL AND ' + IN_FEEDS
 
-/** 释放量原料：候选的 id 逐条取摘要与正文，**不带** items 行的其余列（几千条候选下差别可观）。 */
-const SELECT_ITEM_CHARS = 'SELECT i.recency AS recency, i.summary AS summary, t.body AS body FROM items i LEFT JOIN texts t ON t.item_id = i.id WHERE i.id = ?'
-
-/**
- * 正文缓存闸门的**清算原料**（Task 9）：只取 id、正文行是否存在、以及排序键 fetched_at。
- *
- * ⚠️ **绝不能改用 allItems()**：那条会把每份 body 都解出来留在 JS 堆里 ——
- * `实测` 10 万条 × 8.8 KB 时堆峰值 **1865 MB**，而 spec §9.3 的验收线是 ≤ 300 MB。
- * 这里 body 只在 `articleCharsFromBody` 里逐条 parse 一次、用完即弃，堆上不留副本。
- *
- * 用**内连接**（`JOIN texts`）而不是 LEFT JOIN + IS NOT NULL：效果一样（只有真有正文的行进名单，
- * 与调用方「只把带 article 的条目喂给 selectArticleEvictions」逐字同义），但少一层过滤谓词。
- */
 const SELECT_ARTICLE_CACHE_ENTRIES =
   'SELECT i.id AS id, t.body AS body, t.fetched_at AS article_fetched_at'
   + ' FROM items i JOIN texts t ON t.item_id = i.id'
 
-/**
- * 清理候选（Task 5）：一条 SQL 选完。
- *
- * ⚠️ **这条 SQL 只做成本筛选，不做判定**（2026-11-14 收口；来由见 `.scratch/cleanup-criterion/issues/01-cleanup-criterion-ownership.md`）。
- * 它只保留两项：已读 `read_at IS NOT NULL`、早于阈值 `recency < ?` —— 两项都走索引与生成列，
- * 作用是把候选从「整张 items 表」压到「已读且够旧的」那一小块。
- *
- * **保护条款不在这里**：`starred = 0` 与 `kept_unread = 0` 已从谓词里撤掉，因为「哪些行该删」
- * 只能有一个裁决者（`retention.ts` 的 `selectCleanup`）。谓词多守一条，判据就少看见一类行，
- * 那批纯函数用例也就重新变成装饰。
- *
- * 现在的义务只有**包含关系**：候选 ⊇ `selectCleanup` 的判定集。
- *   · 少取（比判据更窄）= 少清，不会多删；
- *   · 多取（连星标 / 保持未读一起取回）= 判据挡回去。
- * 两侧都有断言：`tests/store-sqlite.test.mjs` 的「候选集必须包含判定集」，
- * 与 `tests/overview-scale.test.mjs` / `tests/overview-paging.test.mjs` 的「受保护条目活下来」。
- *
- * 判据字段（read / starred / kept）**照列读，不许按谓词回填**：回填会让判据看不见真实状态。
- * 2026-11-14 隔离实验实测过那条路径 —— 放宽 `kept_unread = 0` 后，回填的 `kept: false`
- * 让 `selectCleanup` 直接放行，用户标记「别动它」的条目被删。
- *
- * 这三列**照 items 行直接读**（不 JOIN texts）：texts 的读列只用于释放量，
- * 而清理的候选往往几千条，正文是不该在这一步就搬进内存的那部分（那是「按需读行」的全部意义）。
- */
 const SELECT_CLEANUP_ROWS = [
-  'SELECT i.id AS id, i.read_at AS read_at, i.starred AS starred, i.kept_unread AS kept_unread'
-  + ' FROM items i WHERE i.read_at IS NOT NULL AND i.recency < ?',
+  'SELECT i.id AS id, i.read_at AS read_at, i.starred AS starred, i.kept_unread AS kept_unread,'
+  + ' i.recency AS recency, i.summary AS summary, t.body AS body'
+  + ' FROM items i LEFT JOIN texts t ON t.item_id = i.id'
+  + ' WHERE i.read_at IS NOT NULL AND i.recency < ?',
 ].join('')
 
 /**
@@ -726,8 +693,8 @@ export function createSqliteStore(db: DatabaseSync, configPath: string): ReaderS
     writeArticle(itemId, record.article)
   }
 
-  /** 「这个源还在订吗」——视图偏好的选中态要用它。手上有订阅映射就是这里能给判据的唯一理由。 */
-  const isKnownFeed = (feedId: string): boolean => readFeeds(configPath)[feedId] !== undefined
+  /** 「这个源还在订吗」——视图偏好的选中态要用它。用 Object.hasOwn 防止 toString/constructor 穿透。 */
+  const isKnownFeed = (feedId: string): boolean => Object.hasOwn(readFeeds(configPath), feedId)
   /** 「这个文件夹还在目录里吗」——与 isKnownFeed 同一条：失效的选中态必须回落虚拟视图。 */
   const isKnownFolder = (folder: string): boolean => readConfigFile(configPath).folders?.includes(folder) === true
   /** 「这个标签还在不在」——与上面两条同一条规则（标签删了，记忆里的选中态跟着失效）。 */
@@ -741,7 +708,10 @@ export function createSqliteStore(db: DatabaseSync, configPath: string): ReaderS
      * 读一条订阅。**config.json 读不出来时这里抛错**（readConfigFile 的既定语义）：
      * 返回 undefined 在用户眼里就是「这个源不存在了」，而它其实只是一次解析失败。
      */
-    feed: (feedId) => readFeeds(configPath)[feedId],
+    feed: (feedId) => {
+      const feeds = readFeeds(configPath)
+      return Object.hasOwn(feeds, feedId) ? feeds[feedId] : undefined
+    },
 
     saveFeed: async (feedId, record) => {
       // 写侧过一遍形状校验：旧实现靠域设施的 zod 兜底，换实现不该把这个保证丢掉。
@@ -756,7 +726,7 @@ export function createSqliteStore(db: DatabaseSync, configPath: string): ReaderS
       //（与 updateItem 同一条纪律）；**upsert-subscription 例外** —— update-or-insert 名字即语义，
       // addFeed / opmlImport 的新源创建就是它的合法路径。
       writeFeeds(configPath, (feeds) => {
-        const current = feeds[feedId]
+        const current = Object.hasOwn(feeds, feedId) ? feeds[feedId] : undefined
         if (current === undefined && intent.kind !== 'upsert-subscription') {
           throw new Error('updateFeed：源不存在（' + feedId + '）—— 变更的前提是它已在，创建走 saveFeed 或 upsert 意图')
         }
@@ -966,7 +936,7 @@ export function createSqliteStore(db: DatabaseSync, configPath: string): ReaderS
       for (const row of sql(unreadPerFeedSql(window)).all(...args)) {
         const feedId = requiredText(row.feed_id, 'items.feed_id')
         // 只认传进来的键：已退订源的残留条目照样被 SQL 数出来，但账目上没有它的位置
-        if (unread[feedId] === undefined) continue
+        if (!Object.hasOwn(unread, feedId)) continue
         unread[feedId] = optionalNumber(row.unread, 'COUNT(*)') ?? 0
       }
       return unread
@@ -1026,25 +996,22 @@ export function createSqliteStore(db: DatabaseSync, configPath: string): ReaderS
      * 库里只存 blocks 形态，parse 失败会被 SQLite/json 响亮抛出，不编造 0）。
      */
     listCleanupCandidates: (cutoffIso) => {
-      const rows = sql(SELECT_CLEANUP_ROWS).all(cutoffIso)
-      return rows.map((row) => {
-        const id = requiredText(row.id, 'items.id')
-        const chars = sql(SELECT_ITEM_CHARS).get(id)
-        if (chars === undefined) {
-          throw new Error('清理候选 ' + id + ' 在补齐释放量时消失了：候选集与库里不一致（另一写者并发删了它？）')
-        }
-        return {
-          id,
+      const candidates: CleanupCandidate[] = []
+      // 单条 LEFT JOIN + iterate()：替代 N+1 点查，同时保证堆上同时只持有一行正文 body。
+      for (const row of sql(SELECT_CLEANUP_ROWS).iterate(cutoffIso)) {
+        candidates.push({
+          id: requiredText(row.id, 'items.id'),
           // 三个判据字段**照列读**（不是按谓词回填）：谓词只负责少取点行，
           // 「哪些行该删」由 retention.ts 的 selectCleanup 裁决 —— 判据必须看见真实状态。
           starred: booleanAt(row.starred, 'items.starred'),
           kept: booleanAt(row.kept_unread, 'items.kept_unread'),
           read: row.read_at !== null,
-          recency: requiredText(chars.recency, 'items.recency'),
-          articleChars: articleCharsFromRow(chars),
-          summaryChars: optionalText(chars.summary, 'items.summary')?.length ?? 0,
-        }
-      })
+          recency: requiredText(row.recency, 'items.recency'),
+          articleChars: articleCharsFromRow(row),
+          summaryChars: optionalText(row.summary, 'items.summary')?.length ?? 0,
+        })
+      }
+      return candidates
     },
 
     /**
@@ -1122,7 +1089,7 @@ export function createSqliteStore(db: DatabaseSync, configPath: string): ReaderS
 
     itemTags: (itemId) => {
       const target = requireTagId(itemId, '文章 ID')
-      if (sql(SELECT_ITEM).get(target) === undefined) throw new TagError('not-found', '文章不存在：' + target)
+      if (sql(SELECT_ITEM_EXISTS).get(target) === undefined) throw new TagError('not-found', '文章不存在：' + target)
       return itemTagViews(target)
     },
 
@@ -1133,14 +1100,14 @@ export function createSqliteStore(db: DatabaseSync, configPath: string): ReaderS
       for (const row of sql(TAG_IDS_FOR_ITEMS).all(JSON.stringify([...new Set(itemIds)]))) {
         const itemId = requiredText(row.item_id, 'item_tags.item_id')
         const tagId = requiredText(row.tag_id, 'item_tags.tag_id')
-        if (result[itemId] !== undefined) result[itemId].push(tagId)
+        if (Object.hasOwn(result, itemId)) result[itemId].push(tagId)
       }
       return result
     },
 
     setItemTags: async (itemId, tagIds) => {
       const target = requireTagId(itemId, '文章 ID')
-      if (sql(SELECT_ITEM).get(target) === undefined) throw new TagError('not-found', '文章不存在：' + target)
+      if (sql(SELECT_ITEM_EXISTS).get(target) === undefined) throw new TagError('not-found', '文章不存在：' + target)
       const ids = normalizeTagIds(tagIds)
       // 先把所有 id 验完再开事务：混合有效/无效请求不能留下「前几个已写入」的半截关联。
       for (const tagId of ids) {
@@ -1203,7 +1170,7 @@ export function createSqliteStore(db: DatabaseSync, configPath: string): ReaderS
      */
     saveReadingProgress: async (itemId, contentVersion, ratio) => {
       runInTransaction(() => {
-        if (sql(SELECT_ITEM).get(itemId) === undefined) {
+        if (sql(SELECT_ITEM_EXISTS).get(itemId) === undefined) {
           throw new Error('saveReadingProgress 拒绝：条目 ' + itemId + ' 不在库里（写一次不等于创建）')
         }
         sql(UPSERT_PROGRESS).run(itemId, contentVersion, clampReadingRatio(ratio), new Date().toISOString())
@@ -1244,6 +1211,74 @@ export function createSqliteStore(db: DatabaseSync, configPath: string): ReaderS
       // 空目录与订阅归属必须原样保留（M2 02 的显式回归项）。
       updateConfigFile(configPath, (current) => ({ ...current, viewPreferences: safe }))
       return safe
+    },
+
+    selectUnreadIdsForScope: (filter) => {
+      if (filter.feedIds !== undefined && filter.feedIds.length === 0) return []
+      const conditions: string[] = ['i.read_at IS NULL']
+      const args: Array<string | number> = []
+      if (filter.tagId !== undefined) {
+        conditions.push(BY_TAG)
+        args.push(filter.tagId)
+      }
+      if (filter.feedIds !== undefined) {
+        conditions.push(IN_FEEDS)
+        args.push(JSON.stringify([...new Set(filter.feedIds)]))
+      }
+      if (filter.window !== undefined) {
+        conditions.push(WINDOW_FILTER)
+        args.push(filter.window.from, filter.window.to)
+      }
+      if (filter.skipKept === true) conditions.push('i.kept_unread = 0')
+      if (filter.starred === true) conditions.push('i.starred = 1')
+      if (filter.before !== undefined) {
+        conditions.push('i.recency < ?')
+        args.push(filter.before)
+      }
+      const text = 'SELECT i.id AS id FROM items i WHERE ' + conditions.join(' AND ') + ITEM_ORDER
+      return sql(text).all(...args).map((row) => requiredText(row.id, 'items.id'))
+    },
+
+    markItemsRead: async (itemIds, readAt, options) => {
+      if (itemIds.length === 0) return []
+      const conditions: string[] = ['id = ?', 'read_at IS NULL']
+      if (options?.skipKept === true) conditions.push('kept_unread = 0')
+      if (options?.before !== undefined) conditions.push('recency < ?')
+      const statement = sql('UPDATE items SET read_at = ?, kept_unread = 0 WHERE ' + conditions.join(' AND '))
+      const changedIds: string[] = []
+      runInTransaction(() => {
+        for (const itemId of itemIds) {
+          const outcome = options?.before !== undefined
+            ? statement.run(readAt, itemId, options.before)
+            : statement.run(readAt, itemId)
+          if (outcome.changes > 0) changedIds.push(itemId)
+        }
+      })
+      return changedIds
+    },
+
+    unmarkItemsRead: async (itemIds) => {
+      if (itemIds.length === 0) return 0
+      const statement = sql('UPDATE items SET read_at = NULL WHERE id = ? AND read_at IS NOT NULL')
+      let changed = 0
+      runInTransaction(() => {
+        for (const itemId of itemIds) {
+          changed += Number(statement.run(itemId).changes)
+        }
+      })
+      return changed
+    },
+
+    deleteItems: async (itemIds) => {
+      if (itemIds.length === 0) return 0
+      const statement = sql(DELETE_ITEM)
+      let deleted = 0
+      runInTransaction(() => {
+        for (const itemId of itemIds) {
+          deleted += Number(statement.run(itemId).changes)
+        }
+      })
+      return deleted
     },
   }
 }

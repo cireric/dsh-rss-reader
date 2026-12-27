@@ -25,7 +25,7 @@ export interface AgentHelpEntry {
 export const AGENT_HELP: ReadonlyArray<AgentHelpEntry> = [
   {
     name: 'rss_search',
-    what: '按关键词搜索本地文章，可按订阅源、文件夹、标签、已读状态、星标和日期筛选。',
+    what: '按关键词搜索本地文章，可按订阅源、已读状态、星标和日期筛选。',
     example: '帮我找上周关于「数据库迁移」的未读文章',
   },
   {

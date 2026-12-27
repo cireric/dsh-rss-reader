@@ -92,10 +92,10 @@ function createDatabaseFile(path: string): void {
 /** 打开即应用的连接级设置；任何一项失败都让整个打开失败（宁可打不开，不可半配）。 */
 function configureDatabase(db: DatabaseSync, path: string): void {
   try {
+    // 并发写排队而不是立刻 SQLITE_BUSY（必须先于 journal_mode = WAL，否则切 WAL 本身可能直接撞锁）
+    db.exec('PRAGMA busy_timeout = 5000')
     // WAL：读写不互相阻塞，长抓取期间用户标已读不会被卡住
     db.exec('PRAGMA journal_mode = WAL')
-    // 并发写排队而不是立刻 SQLITE_BUSY（多实例/迁移脚本与插件同时开着库时）
-    db.exec('PRAGMA busy_timeout = 5000')
     // 实测 node:sqlite 的默认值已是 1（与 sqlite3 CLI 的 0 不同），仍显式写死：
     // texts 的 ON DELETE CASCADE 靠它生效，不把正确性押在某个版本的默认值上
     db.exec('PRAGMA foreign_keys = ON')
@@ -121,8 +121,14 @@ function configureDatabase(db: DatabaseSync, path: string): void {
  * 「表建了一半、版本却盖了」会让下一次启动误以为库已完整，是最坏的半成品形态。
  */
 function applyDdl(db: DatabaseSync, label: string, ddl: string, after?: (db: DatabaseSync) => void): void {
-  db.exec('BEGIN')
+  db.exec('BEGIN IMMEDIATE')
   try {
+    // 拿到写锁后复读 user_version：并发迁移若已抢先完成，直接提交退出，避免重复执行 DDL。
+    const fresh = db.prepare('PRAGMA user_version').get()?.user_version
+    if (fresh === SCHEMA_VERSION) {
+      db.exec('COMMIT')
+      return
+    }
     db.exec(ddl)
     // 数据回填必须与 DDL 在**同一个事务**里。先盖章再回填的话，中途崩掉会留下一个
     // 「版本已是新版本、列却全空」的库 —— 功能静默失效，而版本闸放行，没有任何报错。

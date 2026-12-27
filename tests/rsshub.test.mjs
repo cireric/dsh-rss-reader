@@ -297,3 +297,13 @@ test('坏条目只跳过自己：同桶合法规则照常产出；非字符串 t
   assert.equal(result.candidates[0].title, '', 'title 不是字符串时回落到空的站点名')
   assert.equal(result.invalid, 3, 'null / source 非数组 / target 非字符串各计一条')
 })
+
+test('原型链防护：buildRoute 不读取原型属性，matchSource 不污染原型', () => {
+  assert.deepEqual(buildRoute('/foo/:toString', {}), { kind: 'missing' }, '缺失的必填参数不得穿透到 Object.prototype.toString')
+  assert.deepEqual(buildRoute('/foo/:constructor?', {}), { kind: 'ok', url: '/foo' }, '缺失的可选参数应整段省略')
+  const matched = matchSource('/:__proto__', '/bar')
+  assert.ok(matched !== undefined)
+  assert.equal(Object.getPrototypeOf(matched), Object.prototype, '捕获 __proto__ 不得破坏原型')
+  assert.equal(Object.hasOwn(matched, '__proto__'), true, '__proto__ 应作为普通自有数据属性存放')
+  assert.equal(matched['__proto__'], 'bar')
+})

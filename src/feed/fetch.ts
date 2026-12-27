@@ -81,16 +81,30 @@ function isPrivateHost(hostname: string): boolean {
     const first = groups[0]
     if ((first & 0xfe00) === 0xfc00) return true   // fc00::/7 唯一本地
     if ((first & 0xffc0) === 0xfe80) return true   // fe80::/10 链路本地
+    if ((first & 0xffc0) === 0xfec0) return true   // fec0::/10 站点本地（已废弃）
     if ((first & 0xff00) === 0xff00) return true   // ff00::/8 组播
+    if (first === 0x0100 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0) return true // 100::/64 丢弃前缀
+    if (first === 0x0064 && groups[1] === 0xff9b && groups[2] === 0x0001) return true          // 64:ff9b:1::/48 本地 NAT64
 
-    // IPv4-mapped（::ffff:0:0/96）与 IPv4-compatible（::/96）都要还原成点分四段再判：
-    // 它们正是最容易绕过「只认点分写法」的形态 —— 实测 http://[::ffff:127.0.0.1]/
-    // 会被 URL 归一成 [::ffff:7f00:1]，点分形式在归一化后就没了。
+    const embeddedV4 = (hi: number, lo: number): string =>
+      [hi >> 8, hi & 0xff, lo >> 8, lo & 0xff].join('.')
+
+    // IPv4-mapped（::ffff:0:0/96）、IPv4-compatible（::/96）、SIIT（::ffff:0:0:0/96）与
+    // NAT64 知名段（64:ff9b::/96）均内嵌 IPv4 地址，必须还原成点分四段再判：
+    // WHATWG URL 会把 http://[::ffff:127.0.0.1]/ 归一成 [::ffff:7f00:1]，点分形式在归一化后就没了。
     const head = groups.slice(0, 6)
     const mapped = head.every((g, i) => (i === 5 ? g === 0xffff : g === 0))
     const compatible = head.every((g) => g === 0)
-    if (mapped || compatible) {
-      return isPrivateV4([groups[6] >> 8, groups[6] & 0xff, groups[7] >> 8, groups[7] & 0xff].join('.'))
+    const siit = groups[0] === 0 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0
+      && groups[4] === 0xffff && groups[5] === 0
+    const nat64 = groups[0] === 0x0064 && groups[1] === 0xff9b && groups[2] === 0
+      && groups[3] === 0 && groups[4] === 0 && groups[5] === 0
+    if (mapped || compatible || siit || nat64) {
+      return isPrivateV4(embeddedV4(groups[6], groups[7]))
+    }
+    // 6to4（2002::/16）把 IPv4 放在第 2、3 组
+    if (first === 0x2002) {
+      return isPrivateV4(embeddedV4(groups[1], groups[2]))
     }
     return false
   }
@@ -126,11 +140,14 @@ function isPrivateV4(host: string): boolean {
   if (v4 === null) return false
   const a = Number(v4[1])
   const b = Number(v4[2])
+  const c = Number(v4[3])
   if (a === 0 || a === 10 || a === 127) return true
   if (a === 172 && b >= 16 && b <= 31) return true
   if (a === 192 && b === 168) return true
+  if (a === 192 && b === 0 && c === 0) return true     // 192.0.0.0/24 IETF 协议保留
   if (a === 169 && b === 254) return true
   if (a === 100 && b >= 64 && b <= 127) return true
+  if (a === 198 && (b === 18 || b === 19)) return true // 198.18.0.0/15 基准测试保留
   return a >= 224
 }
 
@@ -156,10 +173,10 @@ const USER_AGENT = 'dsh-rss-reader/0.0.1'
 const ACCEPT = 'application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.5'
 
 /**
- * 字节 → 文本。按 BOM 与 XML 声明里的 encoding 解码；声明不可用则退回 UTF-8。
- * 中文 feed 里 GBK/gb2312 仍有存量，一律按 UTF-8 读会得到乱码。
+ * 字节 → 文本。优先级：BOM → HTTP Content-Type charset → XML encoding / HTML meta charset → UTF-8。
+ * 中文 feed/文章页里 GBK/gb2312 仍有存量，一律按 UTF-8 读会得到乱码。
  */
-export function decodeXmlBody(bytes: Uint8Array): string {
+export function decodeXmlBody(bytes: Uint8Array, contentType?: string): string {
   if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
     return new TextDecoder('utf-8').decode(bytes.subarray(3))
   }
@@ -169,8 +186,13 @@ export function decodeXmlBody(bytes: Uint8Array): string {
   if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
     return new TextDecoder('utf-16be').decode(bytes.subarray(2))
   }
-  const head = new TextDecoder('latin1').decode(bytes.subarray(0, 512))
-  const declared = /encoding\s*=\s*["']([A-Za-z0-9._-]+)["']/i.exec(head)?.[1]?.toLowerCase()
+  const headerCharset = contentType
+    ? /;\s*charset\s*=\s*["']?([A-Za-z0-9._-]+)["']?/i.exec(contentType)?.[1]?.toLowerCase()
+    : undefined
+  const head = new TextDecoder('latin1').decode(bytes.subarray(0, 1024))
+  const declared = headerCharset
+    ?? /encoding\s*=\s*["']([A-Za-z0-9._-]+)["']/i.exec(head)?.[1]?.toLowerCase()
+    ?? /<meta\b[^>]*\bcharset\s*=\s*["']?([A-Za-z0-9._-]+)["']?/i.exec(head)?.[1]?.toLowerCase()
   if (declared === undefined || declared === 'utf-8' || declared === 'utf8') {
     return new TextDecoder('utf-8').decode(bytes)
   }
@@ -180,6 +202,10 @@ export function decodeXmlBody(bytes: Uint8Array): string {
     // 平台不认这个标签（如缺 full-icu）：退回 UTF-8，至少不抛给调用方
     return new TextDecoder('utf-8').decode(bytes)
   }
+}
+
+async function cancelUnreadBody(response: Response): Promise<void> {
+  if (response.body && !response.body.locked) await response.body.cancel()
 }
 
 function describeFailure(error: unknown, timeoutMs: number): string {
@@ -269,23 +295,35 @@ export async function fetchFeed(
       response = res
       break
     }
-    if (hop >= MAX_REDIRECTS) return { kind: 'failed', reason: '重定向超过 ' + MAX_REDIRECTS + ' 跳' }
+    if (hop >= MAX_REDIRECTS) {
+      await cancelUnreadBody(res)
+      return { kind: 'failed', reason: '重定向超过 ' + MAX_REDIRECTS + ' 跳' }
+    }
     let next: string
     try {
       next = new URL(location, current).toString()
     } catch {
+      await cancelUnreadBody(res)
       return { kind: 'failed', reason: '重定向到一个非法地址' }
     }
     // 重定向目标**永远**按不可信处理：它的地址由响应内容决定，连可变 chain 都不算
     const hopBlocked = await resolvedBlockedReason(next, false)
-    if (hopBlocked !== undefined) return { kind: 'failed', reason: '重定向被拒：' + hopBlocked }
+    if (hopBlocked !== undefined) {
+      await cancelUnreadBody(res)
+      return { kind: 'failed', reason: '重定向被拒：' + hopBlocked }
+    }
+    await cancelUnreadBody(res)
     current = next
   }
   if (response === undefined) return { kind: 'failed', reason: '未能取到响应' }
 
   onResponse?.(response)
-  if (response.status === 304) return { kind: 'not-modified' }
+  if (response.status === 304) {
+    await cancelUnreadBody(response)
+    return { kind: 'not-modified' }
+  }
   if (!response.ok) {
+    await cancelUnreadBody(response)
     return { kind: 'failed', reason: `HTTP ${response.status}` }
   }
 
@@ -312,8 +350,9 @@ export async function fetchFeed(
     return { kind: 'failed', reason: describeFailure(error, limits.timeoutMs) }
   }
 
-  const bytes = Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)))
+  const bytes = Buffer.concat(chunks)
   const etag = response.headers.get('etag') ?? undefined
   const lastModified = response.headers.get('last-modified') ?? undefined
-  return { kind: 'ok', body: decodeXmlBody(new Uint8Array(bytes)), finalUrl: current, etag, lastModified }
+  const contentType = response.headers.get('content-type') ?? undefined
+  return { kind: 'ok', body: decodeXmlBody(bytes, contentType), finalUrl: current, etag, lastModified }
 }

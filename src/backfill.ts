@@ -54,6 +54,8 @@ export interface BackfillDeps {
   readonly sleep?: (ms: number) => Promise<void>
   /** 运行日志（默认丢弃）；失败原因已经进报告，这里只留可诊断的轨迹。 */
   readonly log?: (message: string) => void
+  /** 外部取消信号（HTTP 断开或插件卸载）。 */
+  readonly signal?: AbortSignal
 }
 
 /** 预期内的失败码：由分发核按 `DomainError` 统一回带 code 的失败信封，而不是 internal。 */
@@ -118,7 +120,7 @@ export async function backfillHistory(input: BackfillInput, deps: BackfillDeps):
     // 归档页是用户主动粘贴的目标：与 addFeed 同一策略（允许自建 / 内网）。
     // 文章页则**不带**这个标志，由 fetchArticle 走不可信目标策略（spec §4.7）。
     trustedTarget: true,
-  })
+  }, deps.signal)
   if (archive.kind === 'failed') {
     throw new BackfillError('bad-request', '读取归档页失败：' + archive.reason)
   }
@@ -139,6 +141,9 @@ export async function backfillHistory(input: BackfillInput, deps: BackfillDeps):
   }
 
   const candidates = selectBackfillCandidates({ links, filter, knownLinks: sampleLinks, limit: input.limit })
+  // 记录循环前的已知基数：循环内命中 seenIds 会同时自增 existing 与 attempted，
+  // remaining 必须减 initialExisting 才能避免双重扣减。
+  const initialExisting = existing
   // 实际抓取上限 = min(请求篇数, 余量)；候选本身已按请求篇数截断，所以 min 只需再夹一次余量。
   const attemptCap = Math.min(input.limit, headroom)
   const cursor = store.cursor(input.feedId)
@@ -154,10 +159,12 @@ export async function backfillHistory(input: BackfillInput, deps: BackfillDeps):
 
   let index = 0
   for (const url of candidates) {
+    if (deps.signal?.aborted) break
     // 余量把候选截短了：余量用尽后不再发起请求，并如实报告「受每源上限限制」。
     if (attempted >= attemptCap) { stoppedBy = 'limit'; break }
     // 第一篇立即抓；之后每篇前等 300ms（spec §4.3 的礼貌承诺）。
     if (index > 0) await sleep(FETCH_INTERVAL_MS)
+    if (deps.signal?.aborted) break
     index += 1
     // 检查必须在**发起请求之前**：到点后再发一篇就是越过了单轮预算。
     if (now().getTime() - startedAt >= RUN_DEADLINE_MS) { stoppedBy = 'deadline'; break }
@@ -166,7 +173,8 @@ export async function backfillHistory(input: BackfillInput, deps: BackfillDeps):
       timeoutMs: config.timeoutMs,
       // 正文的独立上限：单篇文章比 feed 大，沿用 article 端点的同一个配置键（spec §4.7）。
       maxBytes: config.articleMaxBytes,
-    })
+    }, deps.signal)
+    if (deps.signal?.aborted) break
     if (fetched.kind === 'failed') {
       // 单篇失败只记一条、继续下一篇；不重试（spec §4.3）。
       failures.push({ url, reason: fetched.reason })
@@ -233,7 +241,7 @@ export async function backfillHistory(input: BackfillInput, deps: BackfillDeps):
   // remaining 的口径：**全部可用候选**（形态命中 − 已存在）里这次没发起抓取的条数。
   // 被请求篇数截断的、被每源余量挡下的、被 deadline 拦下的都要算进来；用 candidates.length
   // 会把「limit 截掉的那一批」丢掉，于是 limit=1、10 条候选时反而报 remaining=0。
-  const remaining = Math.max(0, matchedLinks.length - existing - attempted)
+  const remaining = Math.max(0, matchedLinks.length - initialExisting - attempted)
   if (remaining === 0) stoppedBy = undefined
   log('回溯结束：' + input.feedId + ' 新增 ' + added + ' 篇，失败 ' + failures.length + ' 篇，剩余 ' + remaining + ' 篇')
 

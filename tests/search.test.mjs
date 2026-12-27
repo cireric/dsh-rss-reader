@@ -241,3 +241,34 @@ test('搜索：外部改库留下的空串作者读成 undefined（与列表同�
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('M12：单行损坏的正文缓存 JSON 不拖垮整次搜索', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rss-search-corrupt-'))
+  const path = join(dir, 'rss.db')
+  const configFile = join(dir, 'config.json')
+  const db = openDatabase(path)
+  const search = createSearch(path)
+  try {
+    migrateSchema(db)
+    const feed = 'https://example.test/feed'
+    writeConfigFile(configFile, { version: 1, feeds: { [feed]: { url: feed, title: '甲' } } })
+    const store = createSqliteStore(db, configFile)
+    const dispatch = createDispatch({
+      config: Config({ maxItemsShown: 10 }), log: assert.fail, ready: () => store,
+      refreshNow: () => assert.fail('搜索不能触发刷新'), lastRefreshCompletedAt: () => undefined,
+      articleAttempts: new Map(), searchItems: search.run,
+    })
+    const time = '2026-10-20T12:00:00.000Z'
+    db.prepare(`INSERT INTO items (id, feed_id, title, link, fetched_at) VALUES (?, ?, ?, ?, ?)`)
+      .run('bad-json', feed, '坏缓存样本', 'https://example.test/bad', time)
+    db.prepare(`INSERT INTO texts (item_id, body, fetched_at) VALUES (?, ?, ?)`)
+      .run('bad-json', '{corrupt', time)
+    const result = await dispatch('searchItems', { text: '坏缓存样本' })
+    assert.equal(result.ok, true, JSON.stringify(result))
+    assert.deepEqual(result.value.items.map((item) => item.id), ['bad-json'])
+  } finally {
+    await search.close()
+    db.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

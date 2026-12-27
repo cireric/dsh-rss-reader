@@ -156,9 +156,12 @@ export interface EndpointPayloads {
 }
 
 /** 编译期穷尽检查：`EndpointPayloads` 必须覆盖 `Endpoint` 的全部键。 */
-export type _CheckEndpointPayloadsExhaustive = Record<Endpoint, unknown> extends Record<keyof EndpointPayloads, unknown>
-  ? (keyof EndpointPayloads extends Endpoint ? true : never)
-  : never
+type AssertTrue<T extends true> = T
+export type _CheckEndpointPayloadsExhaustive = AssertTrue<
+  Exclude<Endpoint, keyof EndpointPayloads> extends never
+    ? (Exclude<keyof EndpointPayloads, Endpoint> extends never ? true : false)
+    : false
+>
 
 /** 客户端 `rpc(endpoint, ...args)` 参数元组：允许省略的端点才能不传 payload。 */
 export type RpcPayloadArgs<K extends Endpoint> =

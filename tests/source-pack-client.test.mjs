@@ -333,3 +333,50 @@ test('F3：只改标题 / 分类 / 备注不清掉校验结论（那几项不影
   assert.equal(probe.ok, true)
   assert.equal(probe.url, 'https://good.example/feed')
 })
+
+test('M10：probeSourcePackUrl 改地址后丢弃在途旧回包；openSourcePack 保留 saving', async () => {
+  const snapshot = { entries: [], seed: { collectedAt: '2026-10-10', count: 79 } }
+  const longTimers = captureLongTimers()
+  const { exports } = loadClientModule({ AbortController, setTimeout: longTimers.setTimeout, clearTimeout: longTimers.clearTimeout, URL })
+  let releaseProbe
+  const probeGate = new Promise((resolve) => { releaseProbe = resolve })
+  let releaseSave
+  const saveGate = new Promise((resolve) => { releaseSave = resolve })
+  const store = exports.createReaderStore({
+    rpc: async (endpoint, payload) => {
+      if (endpoint === 'sourcePack') return { sourcePack: snapshot }
+      if (endpoint === 'discoverFeeds') {
+        await probeGate
+        return {
+          url: payload.url,
+          candidates: [{ url: payload.url, title: '旧源', format: 'rss2', itemCount: 1, source: 'page' }],
+          warnings: [],
+        }
+      }
+      if (endpoint === 'saveSourcePack') {
+        await saveGate
+        return { sourcePack: { entries: payload.entries, seed: snapshot.seed }, dropped: 0, restored: 0 }
+      }
+      return { changed: 0, unread: 0 }
+    },
+  })
+  store.openSourcePack()
+  await waitFor(() => store.get().sourcePack?.loading === false, 'sourcePack 回包')
+  store.openSourcePackForm()
+  store.setSourcePackDraft({ url: 'https://old.example/feed' })
+  const probing = store.probeSourcePackUrl()
+  // 在途期间改了地址，旧 probe 回包必须作废
+  store.setSourcePackDraft({ url: 'https://new.example/feed' })
+  releaseProbe()
+  await probing
+  assert.equal(store.get().sourcePack.probe, undefined, '改地址后在途旧 probe 回包不得回写')
+
+  // 制造 saving: true，然后重开视图验证 saving 仍保留
+  const removing = store.removeSourcePackEntry('https://never.example/feed')
+  assert.equal(store.get().sourcePack.saving, true)
+  store.goBack()
+  store.openSourcePack()
+  assert.equal(store.get().sourcePack.saving, true, '切走重开不得把在飞 saving 重置为 false')
+  releaseSave()
+  await removing
+})

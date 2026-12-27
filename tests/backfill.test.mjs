@@ -571,3 +571,45 @@ test('A12 私网：归档页按可信目标放行，文章页 127.0.0.1 被真�
     await new Promise((resolve) => server.close(resolve))
   }
 })
+
+test('M12：循环内命中 seenIds 不得对 remaining 双重扣减', async () => {
+  const store = createMemoryStore()
+  store.feeds.set(FEED_ID, { url: FEED_ID, title: '测试源' })
+  for (const index of [0, 1, 2]) {
+    store.items.set('seed-' + index, {
+      feedId: FEED_ID,
+      title: '已有 ' + index,
+      link: 'https://site.example/blog/2026/11/post-' + index + '.html',
+      fetchedAt: '2026-11-01T00:00:00.000Z',
+      starred: false,
+    })
+  }
+  const seenUrl = 'https://site.example/blog/2020/01/seen.html'
+  store.cursors.set(FEED_ID, { seen: [deriveItemId(FEED_ID, { link: seenUrl })] })
+
+  const archiveHtml =
+    '<!doctype html><html><body>'
+    + '<a href="/blog/2020/01/seen.html">已见过</a>'
+    + '<a href="/blog/2020/01/new1.html">新1</a>'
+    + '<a href="/blog/2020/01/new2.html">新2</a>'
+    + '</body></html>'
+  const report = await backfillHistory(
+    { feedId: FEED_ID, archiveUrl: 'https://site.example/archives.html', limit: 1 },
+    {
+      store,
+      config: config({ timeoutMs: 1000 }),
+      fetchFeedImpl: async () => ({ kind: 'ok', body: archiveHtml, finalUrl: 'https://site.example/archives.html' }),
+      fetchArticleImpl: async () => ({
+        kind: 'ok',
+        title: '已见过',
+        publishedAt: '2020-01-01T00:00:00.000Z',
+        blocks: [{ kind: 'p', text: '正文' }],
+        frameable: false,
+      }),
+    },
+  )
+  assert.equal(report.matched, 3)
+  assert.equal(report.attempted, 1)
+  assert.equal(report.existing, 1)
+  assert.equal(report.remaining, 2, 'initialExisting=0、attempted=1 ⇒ 还有 2 篇未尝试，不得把循环内 existing 再减一次')
+})

@@ -161,6 +161,8 @@ export function apply(ctx: Context, rawConfig: ConfigShape): void {
     ready: session.ready,
     refreshNow: session.refreshNow,
     lastRefreshCompletedAt: session.lastRefreshCompletedAt,
+    generationSignal: session.signal,
+    track: session.track,
     articleAttempts: session.articleAttempts,
     searchItems: search.run,
     settings,

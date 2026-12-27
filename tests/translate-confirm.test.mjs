@@ -150,3 +150,28 @@ test('R7 06 设置页「翻译」分区：隐私句常驻，不可关闭（即�
     h.cleanup()
   }
 })
+
+test('M10：confirmTranslate 等待 saveNoticeAck 期间离开正文后不再启动旧文章翻译', skip, async () => {
+  let releaseAck
+  const ackGate = new Promise((resolve) => { releaseAck = resolve })
+  const h = await mount({
+    items: [itemOf('a')],
+    articles: { a: articleOf('a', BLOCKS) },
+    noticeAck: false,
+    onSaveSettings: async () => { await ackGate },
+  })
+  try {
+    await openArticle(h, 'a')
+    h.$('[data-rss-translate]').click()
+    await h.waitFor(() => dialog(h) !== null, { label: '确认框出现' })
+    const confirming = h.store.confirmTranslate()
+    await h.settle()
+    h.store.closeArticle()
+    releaseAck()
+    await confirming
+    await h.settle()
+    assert.equal(h.calls('translateBatch').length, 0, '离开正文后旧文章的翻译不得被启动')
+  } finally {
+    h.cleanup()
+  }
+})

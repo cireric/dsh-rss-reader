@@ -9,7 +9,23 @@
  */
 import { XMLParser } from 'fast-xml-parser'
 import { normalizeFeedUrl } from './refresh.js'
+import { httpUrlOrEmpty } from './shared.js'
 import { asArray } from './xml-node.js'
+
+/** 与 feed/parse.ts 对齐的解析器配置：开启 HTML 实体解码并限制 XML 嵌套深度防 DoS。 */
+const OPML_PARSER = new XMLParser({
+  ignoreAttributes: false,
+  attributeNamePrefix: '@_',
+  trimValues: true,
+  parseTagValue: false,
+  processEntities: true,
+  htmlEntities: true,
+  maxNestedTags: 256,
+  isArray: (name) => name.toLowerCase() === 'outline',
+})
+
+/** `<outline>` 递归深度上限：防止畸形深层分组引发调用栈溢出。 */
+const MAX_OUTLINE_DEPTH = 64
 
 /** 导入得到的一条订阅：URL 必填，其余可选。 */
 export interface OpmlSubscription {
@@ -56,17 +72,9 @@ function childOf(node: Record<string, unknown>, name: string): unknown {
  * 拼进子项的 folder）。这条规则让「folder 与 subscription 混在同一层」的常见写法也能正确处理。
  */
 export function parseOpml(xml: string): OpmlParseResult {
-  const parser = new XMLParser({
-    ignoreAttributes: false,
-    attributeNamePrefix: '@_',
-    trimValues: true,
-    parseTagValue: false,
-    isArray: (name) => name.toLowerCase() === 'outline',
-  })
-
   let root: Record<string, unknown>
   try {
-    root = parser.parse(xml) as Record<string, unknown>
+    root = OPML_PARSER.parse(xml) as Record<string, unknown>
   } catch (error) {
     return { subscriptions: [], skipped: [{ reason: 'OPML 解析失败：' + (error instanceof Error ? error.message : String(error)) }] }
   }
@@ -81,7 +89,11 @@ export function parseOpml(xml: string): OpmlParseResult {
   const skipped: Array<{ title?: string; reason: string }> = []
   const seen = new Set<string>()
 
-  const walk = (nodes: unknown[], folder: string | undefined): void => {
+  const walk = (nodes: unknown[], folder: string | undefined, depth = 0): void => {
+    if (depth > MAX_OUTLINE_DEPTH) {
+      skipped.push({ reason: '嵌套层级超过上限（' + MAX_OUTLINE_DEPTH + '）' })
+      return
+    }
     for (const raw of nodes) {
       if (raw === null || typeof raw !== 'object') continue
       const node = raw as Record<string, unknown>
@@ -90,9 +102,14 @@ export function parseOpml(xml: string): OpmlParseResult {
       const children = asArray(childOf(node, 'outline'))
 
       if (xmlUrl !== undefined) {
+        const safeXmlUrl = httpUrlOrEmpty(xmlUrl)
+        if (safeXmlUrl === '') {
+          skipped.push({ title, reason: 'URL 非法（仅支持 http/https）：' + xmlUrl })
+          continue
+        }
         let normalized: string
         try {
-          normalized = normalizeFeedUrl(xmlUrl)
+          normalized = normalizeFeedUrl(safeXmlUrl)
         } catch {
           skipped.push({ title, reason: 'URL 非法：' + xmlUrl })
           continue
@@ -102,35 +119,29 @@ export function parseOpml(xml: string): OpmlParseResult {
           continue
         }
         seen.add(normalized)
+        const rawHtmlUrl = attr(node, 'htmlUrl')
+        const safeHtmlUrl = rawHtmlUrl === undefined ? '' : httpUrlOrEmpty(rawHtmlUrl)
         subscriptions.push({
           xmlUrl: normalized,
           title,
           folder,
-          htmlUrl: (() => {
-            const html = attr(node, 'htmlUrl')
-            if (html === undefined) return undefined
-            try {
-              return new URL(html).toString()
-            } catch {
-              return undefined
-            }
-          })(),
+          htmlUrl: safeHtmlUrl === '' ? undefined : safeHtmlUrl,
         })
       } else if (children.length > 0) {
         // 分组容器：把它的名字拼进子项的 folder（多级用 / 连接）
         const name = title ?? undefined
-        walk(children, name === undefined ? folder : (folder === undefined ? name : folder + '/' + name))
+        walk(children, name === undefined ? folder : (folder === undefined ? name : folder + '/' + name), depth + 1)
       } else {
         skipped.push({ title, reason: '既没有 xmlUrl 也没有子项' })
       }
 
       // 有 xmlUrl 也可能同时挂子 outline（少见但合法）：子项继承同一个 folder
-      if (xmlUrl !== undefined && children.length > 0) walk(children, folder)
+      if (xmlUrl !== undefined && children.length > 0) walk(children, folder, depth + 1)
     }
   }
 
   const topLevel = asArray(childOf(asArray(body)[0] as Record<string, unknown>, 'outline'))
-  walk(topLevel, undefined)
+  walk(topLevel, undefined, 0)
   return { subscriptions, skipped }
 }
 

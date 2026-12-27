@@ -492,6 +492,8 @@ export async function translateBatch(
     readonly selection?: TranslateRouteSelection
     readonly prober?: TranslateProber
     readonly deadlineMs?: number
+    /** 外部取消信号（如 HTTP 响应断开或插件卸载）。 */
+    readonly signal?: AbortSignal
     /** 测试接缝：本批墙钟计时用的时钟，默认 Date.now。 */
     readonly now?: () => number
   },
@@ -499,18 +501,25 @@ export async function translateBatch(
   // deadline 必须先于路由解析启动（2026-11-26 评审修复）：`listProviders` / `listModels`
   // 属于外部目录读取，挂住时旧实现会在 `await resolveTranslateRoute` 上无限等，60s 承诺失效。
   const controller = new AbortController()
+  const mergedSignal = options.signal !== undefined
+    ? AbortSignal.any([options.signal, controller.signal])
+    : controller.signal
   const now = options.now ?? Date.now
   let timedOut = false
   let iterator: AsyncIterator<TranslateLlmChunk> | undefined
   const timer = setTimeout(() => { timedOut = true; controller.abort() }, options.deadlineMs ?? TRANSLATE_DEADLINE_MS)
+  const abortResult = (): RpcResult<TranslateBatchResult> =>
+    options.signal?.aborted && !timedOut
+      ? fail('cancelled', '翻译请求已取消')
+      : translateFailure('timeout')
   try {
     // 与 translateInfo 共用同一份 30s 缓存（key 含显式路由三键）：既避免每批重复枚举全目录，
     // 也让「设置页/文章面看到的 route」与「真正发出去的 route」在缓存窗口内保持一致。
     const routeProbe = options.prober !== undefined
       ? options.prober.probe(options.services, { explicit: options.selection })
       : resolveTranslateRoute(options.services, options.selection)
-    const info = await promiseWithAbort(routeProbe, controller.signal)
-    if (info === ABORTED || controller.signal.aborted || timedOut) return translateFailure('timeout')
+    const info = await promiseWithAbort(routeProbe, mergedSignal)
+    if (info === ABORTED || mergedSignal.aborted || timedOut) return abortResult()
     if (!info.available || info.route === undefined) return translateFailure('unavailable')
     const route = info.route
     const llm = options.services.llm
@@ -528,14 +537,14 @@ export async function translateBatch(
       messages: [{ role: 'user', content: [{ type: 'text', text: user }] }],
       system,
       maxTokens: maxTokensFor(chars),
-      signal: controller.signal,
+      signal: mergedSignal,
     })
     const chunks: TranslateLlmChunk[] = []
     let finishKind: string | undefined
     let usage: TranslateUsage | undefined
     iterator = stream[Symbol.asyncIterator]()
     for (;;) {
-      const next = await nextWithAbort(iterator, controller.signal)
+      const next = await nextWithAbort(iterator, mergedSignal)
       if (next === ABORTED) break
       if (next.done === true) break
       const chunk = next.value
@@ -548,7 +557,7 @@ export async function translateBatch(
         if (parsed !== undefined) usage = parsed
       }
     }
-    if (controller.signal.aborted || timedOut) return translateFailure('timeout')
+    if (mergedSignal.aborted || timedOut) return abortResult()
     // 流真的走完了才量时长：timeout 是中途 abort 出来的，墙钟里大半是 deadline，不是模型用时。
     const batchUsage: TranslateUsageDelta = {
       ...(usage === undefined ? {} : { usage }),
@@ -585,7 +594,7 @@ export async function translateBatch(
       ...batchUsage,
     })
   } catch {
-    if (controller.signal.aborted || timedOut) return translateFailure('timeout')
+    if (mergedSignal.aborted || timedOut) return abortResult()
     // 模型侧异常（网络 / 适配器 / 非法流）对用户都是「当前没有可用模型」；这个端点的
     // 四个枚举里没有第五类。底层原因由适配器自己的日志承担，这里不吞错也不泄进信封。
     return translateFailure('unavailable')
@@ -593,7 +602,7 @@ export async function translateBatch(
     clearTimeout(timer)
     // 超时/中止时主动关闭消费侧迭代器：adapter 应当尊重 signal，但未来或测试适配器可能只是
     // 挂住；不 return 会让底层流继续持有连接。不 await —— 关闭本身也可能挂，响应先返回。
-    if (iterator !== undefined && controller.signal.aborted) {
+    if (iterator !== undefined && mergedSignal.aborted) {
       try {
         void Promise.resolve(iterator.return?.()).catch(() => {
           // 关闭失败不改变本次调用的失败分类：原因已经由 timeout / unavailable 决定。

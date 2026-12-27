@@ -99,6 +99,8 @@ export function createTranslateActions(host: TranslateActionHost) {
   const ownerByKey = new Map<string, number>()
   /** 手动重试是否在飞：按钮可能被连点，同一时刻只许一条重试请求。 */
   let retrying = false
+  /** 确认外发代号：等待 saveNoticeAck 期间换篇 / 取消 / 停止后不再启动旧文章翻译。 */
+  let confirmToken = 0
   /**
    * 全局单任务队列（spec §4.3 / 评审修复 A5）。
    *
@@ -234,6 +236,7 @@ export function createTranslateActions(host: TranslateActionHost) {
   const stopTranslate = (): void => {
     const session = active
     generation += 1
+    confirmToken += 1
     active = undefined
     // 确认框还开着时也一起收掉：离开正文 / 切面板 / 点「停止」都不该把「待外发」留到下一次。
     // 取消语义由这里统一兜底 —— 只清状态，不写 settings、不发请求。
@@ -686,6 +689,14 @@ export function createTranslateActions(host: TranslateActionHost) {
   const confirmTranslate = async (geometry?: TranslateGeometry): Promise<void> => {
     const pending = get().translateConfirm
     if (pending === undefined) return
+    const before = get()
+    const captured = {
+      token: ++confirmToken,
+      generation,
+      itemId: before.article?.itemId,
+      contentVersion: before.article?.contentVersion,
+      target: before.translateTarget,
+    }
     // 先清框再写盘：确认按钮不可重复触发，且写盘失败也不会把模态留在屏幕上。
     set({ translateConfirm: undefined })
     try {
@@ -695,11 +706,22 @@ export function createTranslateActions(host: TranslateActionHost) {
     } catch (failure) {
       log('warn', '[rss-reader] 写入翻译外发确认标记失败，本次照常翻译，下次仍会提示', failure)
     }
+    // 写盘等待期间若用户已换篇 / 换语言 / 离开正文 / 取消或停止，绝不误启动旧文章翻译。
+    const after = get()
+    if (
+      confirmToken !== captured.token
+      || generation !== captured.generation
+      || after.view !== 'article'
+      || after.article?.itemId !== captured.itemId
+      || after.article?.contentVersion !== captured.contentVersion
+      || after.translateTarget !== captured.target
+    ) return
     await beginSession('fresh', geometry)
   }
 
   /** 取消外发确认（spec §4.2）：什么都不做，不留状态 —— 不写 settings、不发 rpc。 */
   const cancelTranslate = (): void => {
+    confirmToken += 1
     if (get().translateConfirm === undefined) return
     set({ translateConfirm: undefined })
   }

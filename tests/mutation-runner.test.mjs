@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { MUTATIONS } from '../scripts/mutation/table.mjs'
+import { judgeSpec } from '../scripts/mutation/suite.mjs'
 
 /**
  * 结构判据：入口 + scripts/mutation/ 下全部模块。
@@ -175,4 +176,14 @@ test('恢复后基线未恢复干净必须非零退出，不许打印全部被�
   assert.ok(allCaught > contaminated, '!after.ok 分支必须置于「全部被抓到。」之前')
   const guard = entry.slice(contaminated, allCaught)
   assert.ok(guard.includes('process.exitCode = 1') && guard.includes('return'), '!after.ok 必须置 exitCode = 1 并立即返回')
+})
+
+test('judgeTests 零漂移：每条变异声明的测试名都能在 judge 或 helper 里找到', () => {
+  const drifted = []
+  for (const mutation of MUTATIONS) {
+    const spec = judgeSpec(process.cwd(), mutation)
+    assert.ok(spec !== undefined, mutation.id + ' 缺少有效的 judges')
+    if (spec.drift) drifted.push(mutation.id + ' → ' + spec.missing.join('、'))
+  }
+  assert.deepEqual(drifted, [], 'judgeTests 漂移：\n' + drifted.join('\n'))
 })

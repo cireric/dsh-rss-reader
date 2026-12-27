@@ -26,6 +26,8 @@ export interface ArticleLoadDeps {
    * 由调用方传同一份常量（`ARTICLE_REVISION`），避免这里再写一个会漂的副本。
    */
   readonly revision: number
+  /** 外部取消信号（HTTP 断开或插件卸载）。 */
+  readonly signal?: AbortSignal
   /**
    * 抓取实现（测试注入；生产不传）。默认走真实 `fetchArticle` —— 与抽取前端点用的是同一个
    * 函数，不把「测试才关心的接缝」变成生产分支。
@@ -81,8 +83,9 @@ export async function loadArticle(itemId: string, deps: ArticleLoadDeps): Promis
   const fetched = await fetchArticleImpl(existing.link, {
     timeoutMs: deps.config.timeoutMs,
     maxBytes: deps.config.articleMaxBytes,
-  })
+  }, deps.signal)
   if (fetched.kind === 'failed') {
+    if (deps.signal?.aborted) return { kind: 'failed', reason: fetched.reason }
     // 失败原因存进条目：用户重开时能看到，且不必再等一次网络往返。
     // ⚠️ 必须**合并进当前记录**（updateItem），不能用抓取前那份 existing 快照整体写回 ——
     // 抓取窗口里客户端并发发出的 markRead 已经把 readAt 写进去了，用旧快照写回会把它抹掉。

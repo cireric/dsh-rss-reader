@@ -125,3 +125,17 @@ test('范围标读：不存在的源 / 文件夹 / 标签响亮失败（不静�
     assert.equal(result.error.code, 'not-found', JSON.stringify(payload) + ' 的失败码')
   }
 })
+
+test('范围标读：all 不计数也不篡改已退订源的孤儿条目（M11）', async () => {
+  const { store, config } = await fresh()
+  await store.saveItem('a1', item(A))
+  await store.saveItem('orphan', item('https://removed.example/feed'))
+
+  const preview = await mark(store, config, { all: true, dryRun: true })
+  assert.equal(preview.count, 1, 'dryRun 只数在订源未读，不含孤儿条目')
+
+  const applied = await mark(store, config, { all: true })
+  assert.deepEqual(applied.ids, ['a1'], 'all 标读不得把孤儿条目也标已读')
+  assert.equal(isUnread(store, 'a1'), false)
+  assert.equal(isUnread(store, 'orphan'), true, '孤儿条目必须保持原状')
+})

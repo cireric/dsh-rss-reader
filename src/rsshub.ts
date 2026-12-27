@@ -129,7 +129,12 @@ export function matchSource(pattern: string, pathname: string): Record<string, s
         return undefined
       }
       if (decoded === '') return undefined
-      params[param[1]] = decoded
+      Object.defineProperty(params, param[1], {
+        value: decoded,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      })
       continue
     }
     if (template.toLowerCase() !== actual.toLowerCase()) return undefined
@@ -168,14 +173,14 @@ export function buildRoute(target: string, params: Readonly<Record<string, strin
   for (const segment of target.split('/')) {
     const optional = OPTIONAL_PARAM_SEGMENT.exec(segment)
     if (optional !== null) {
-      const value = params[optional[1]]
+      const value = Object.hasOwn(params, optional[1]) ? params[optional[1]] : undefined
       if (value === undefined || value === '') continue
       filled.push(encodeURIComponent(value))
       continue
     }
     const required = PARAM_SEGMENT.exec(segment)
     if (required !== null) {
-      const value = params[required[1]]
+      const value = Object.hasOwn(params, required[1]) ? params[required[1]] : undefined
       if (value === undefined || value === '') return { kind: 'missing' }
       filled.push(encodeURIComponent(value))
       continue
@@ -262,7 +267,7 @@ export function candidatesFromRules(
   const origin = base.replace(/\/+$/, '')
 
   for (const bucket of bucketKeys(page.hostname, domain)) {
-    const bucketRules = rules[bucket]
+    const bucketRules = Object.hasOwn(rules, bucket) ? rules[bucket] : undefined
     // `_name` 与桶数组共用一层键：不是数组的键（含缺失的桶）跳过，不假设「非 _name 即数组」
     if (!Array.isArray(bucketRules)) continue
     for (const rule of bucketRules) {

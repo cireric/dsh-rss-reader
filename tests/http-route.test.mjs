@@ -77,3 +77,41 @@ test('HTTP 壳：dispatch 抛错或 body 超限 → bad-request 信封（不抛�
     assert.deepEqual(big.seen, [], 'body 没过就不许进 dispatch')
   } finally { await big.close() }
 })
+
+test('HTTP 壳：长耗时端点在响应提前断开时中止 signal（M9）', async () => {
+  const { request } = await import('node:http')
+  for (const endpoint of ['searchItems', 'translateBatch', 'backfillHistory', 'article']) {
+    let aborted = false
+    let markStarted
+    const started = new Promise((resolve) => { markStarted = resolve })
+    const s = await serve({
+      dispatch: async (_ep, _payload, signal) => {
+        markStarted()
+        await new Promise((resolve) => {
+          if (signal?.aborted) { aborted = true; resolve(); return }
+          signal?.addEventListener('abort', () => { aborted = true; resolve() }, { once: true })
+          setTimeout(resolve, 1000)
+        })
+        return { ok: false, error: { code: 'cancelled', message: 'cancelled', details: {} } }
+      },
+    })
+    try {
+      const payload = JSON.stringify({ endpoint, payload: {} })
+      const req = request(s.url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) },
+      })
+      req.on('error', () => {})
+      req.end(payload)
+      await started
+      req.destroy()
+      const deadline = Date.now() + 500
+      while (!aborted && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+      assert.equal(aborted, true, endpoint + ' 在客户端断开后必须触发 abort')
+    } finally {
+      await s.close()
+    }
+  }
+})

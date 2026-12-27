@@ -169,16 +169,19 @@ export function createSettingsActions(host: SettingsActionHost) {
    * 增 / 删 / 上下移各自提交整份数组；连点时晚提交的顺序才是权威顺序。
    */
   let rsshubChain: Promise<unknown> = Promise.resolve()
-  let latestRsshubSave = 0
 
-  const runRsshubSave = (payload: RsshubSettingsWirePatch): Promise<SaveRsshubSettingsResult> => {
-    const ticket = ++latestRsshubSave
+  const runRsshubSave = (
+    build: (latest: RsshubSettingsSnapshot | undefined) => RsshubSettingsWirePatch | { readonly error: string },
+  ): Promise<SaveRsshubSettingsResult> => {
     const run = rsshubChain.then(async (): Promise<SaveRsshubSettingsResult> => {
+      // 在串行链内部现取最新快照：连点两次 hide/nsfw 时第二条不会用旧快照盖掉第一条。
+      const payload = build(get().rsshubSettings)
+      if ('error' in payload) return { ok: false, message: payload.error }
       try {
         const result = await rpc('saveRsshubSettings', payload)
         const snapshot = result?.rsshub
         if (snapshot === undefined) throw new Error('saveRsshubSettings 回包缺少 rsshub 字段')
-        if (ticket === latestRsshubSave) set({ rsshubSettings: snapshot, rsshubSettingsError: undefined })
+        set({ rsshubSettings: snapshot, rsshubSettingsError: undefined })
         return { ok: true, rsshub: snapshot }
       } catch (failure) {
         const message = errorMessageOf(failure)
@@ -194,7 +197,7 @@ export function createSettingsActions(host: SettingsActionHost) {
   }
 
   const saveRsshubInstances = (instances: readonly string[]): Promise<SaveRsshubSettingsResult> =>
-    runRsshubSave({ instances: [...instances] })
+    runRsshubSave(() => ({ instances: [...instances] }))
 
   /**
    * 保存探索页的「显示 NSFW」开关（R15 06）：hideNsfw 住在 config.rsshub，写路径与实例池共用一条串行链。
@@ -203,13 +206,11 @@ export function createSettingsActions(host: SettingsActionHost) {
    * 会因缺 instances 被判坏入参；带上旧池子才能只改这一位。快照还没到手时明确失败，绝不发空数组
    * —— 那会把「用户配好的池子」静默清空（功能被关闭）。
    */
-  const saveRsshubHideNsfw = (hideNsfw: boolean): Promise<SaveRsshubSettingsResult> => {
-    const instances = get().rsshubSettings?.instances
-    if (instances === undefined) {
-      return Promise.resolve({ ok: false, message: '实例池快照尚未加载，无法保存 NSFW 偏好' })
-    }
-    return runRsshubSave({ instances: [...instances], hideNsfw })
-  }
+  const saveRsshubHideNsfw = (hideNsfw: boolean): Promise<SaveRsshubSettingsResult> =>
+    runRsshubSave((latest) => {
+      if (latest === undefined) return { error: '实例池快照尚未加载，无法保存 NSFW 偏好' }
+      return { instances: [...latest.instances], hideNsfw }
+    })
 
   /**
    * 保存隐藏列表（R15 07）：与 NSFW 开关共用同一条串行链和同一条约束 —— 必须带上当前实例池。
@@ -217,25 +218,21 @@ export function createSettingsActions(host: SettingsActionHost) {
    * `saveRsshubSettings` 是整份 `rsshub` 快照语义：只发 hiddenNamespaces 会因缺 instances 被判
    * 坏入参；发空 instances 则会把用户配好的池子静默清空（功能关闭）。快照未到手时明确失败。
    */
-  const saveRsshubHiddenNamespaces = (hiddenNamespaces: readonly string[]): Promise<SaveRsshubSettingsResult> => {
-    const snapshot = get().rsshubSettings
-    if (snapshot === undefined) {
-      return Promise.resolve({ ok: false, message: '实例池快照尚未加载，无法保存隐藏列表' })
-    }
-    return runRsshubSave({ instances: [...snapshot.instances], hiddenNamespaces: [...hiddenNamespaces] })
-  }
+  const saveRsshubHiddenNamespaces = (hiddenNamespaces: readonly string[]): Promise<SaveRsshubSettingsResult> =>
+    runRsshubSave((latest) => {
+      if (latest === undefined) return { error: '实例池快照尚未加载，无法保存隐藏列表' }
+      return { instances: [...latest.instances], hiddenNamespaces: [...hiddenNamespaces] }
+    })
 
   /** 隐藏一个站点（R15 07）：已隐藏时不重复追加（写盘侧也去重，这里少发一次无意义的写）。 */
-  const hideRsshubNamespace = (namespace: string): Promise<SaveRsshubSettingsResult> => {
-    const snapshot = get().rsshubSettings
-    if (snapshot === undefined) {
-      return Promise.resolve({ ok: false, message: '实例池快照尚未加载，无法隐藏站点' })
-    }
-    const next = snapshot.hiddenNamespaces.includes(namespace)
-      ? [...snapshot.hiddenNamespaces]
-      : [...snapshot.hiddenNamespaces, namespace]
-    return saveRsshubHiddenNamespaces(next)
-  }
+  const hideRsshubNamespace = (namespace: string): Promise<SaveRsshubSettingsResult> =>
+    runRsshubSave((latest) => {
+      if (latest === undefined) return { error: '实例池快照尚未加载，无法隐藏站点' }
+      const next = latest.hiddenNamespaces.includes(namespace)
+        ? [...latest.hiddenNamespaces]
+        : [...latest.hiddenNamespaces, namespace]
+      return { instances: [...latest.instances], hiddenNamespaces: next }
+    })
 
   /** 全部恢复（R15 07）：空列表 = 不隐藏任何站点，与加这个字段之前的行为一致。 */
   const restoreHiddenNamespaces = (): Promise<SaveRsshubSettingsResult> => saveRsshubHiddenNamespaces([])

@@ -148,9 +148,12 @@ export function FeedsView({
   const [tagDraft, setTagDraft] = useState('')
   const [tagRenaming, setTagRenaming] = useState<TagRenameDraft | undefined>(undefined)
   const [tagConfirmingDelete, setTagConfirmingDelete] = useState<string | undefined>(undefined)
+  const [confirmingRemove, setConfirmingRemove] = useState<string | undefined>(undefined)
   const renameButtons = useRef(new Map<string, HTMLButtonElement | null>())
   const deleteButtons = useRef(new Map<string, HTMLButtonElement | null>())
+  const removeButtons = useRef(new Map<string, HTMLButtonElement | null>())
   const tagRenameButtons = useRef(new Map<string, HTMLButtonElement | null>())
+  const tagDeleteButtons = useRef(new Map<string, HTMLButtonElement | null>())
   /**
    * 回溯相关状态（R9 03）。结果 / 原因按源保存：一次运行结束后收起表单也要能回看，
    * 而且每个源的结果互不覆盖（上层允许对不同的源各跑一次）。
@@ -228,6 +231,7 @@ export function FeedsView({
 
   const pickFile = (event: { target: { files?: ArrayLike<File> | null; value?: string } }): void => {
     const file = event.target.files?.[0]
+    event.target.value = ''
     if (file === undefined || file === null) return
     const reader = new FileReader()
     reader.onload = () => {
@@ -553,7 +557,9 @@ export function FeedsView({
                 disabled={busy}
                 onClick={() => setTagRenaming({ id: tag.id, draft: tag.name })}>重命名</button>
               <button type="button" className="dsh-rss-btn dsh-rss-btn--ghost"
-                data-rss-tag-delete={tag.id} disabled={busy}
+                data-rss-tag-delete={tag.id}
+                ref={(node) => { tagDeleteButtons.current.set(tag.id, node) }}
+                disabled={busy}
                 onClick={() => setTagConfirmingDelete(tag.id)}>删除</button>
             </div>
             {tagRenaming?.id === tag.id && (
@@ -585,12 +591,19 @@ export function FeedsView({
             )}
             {tagConfirmingDelete === tag.id && (
               <div role="alertdialog" aria-label={'删除标签 ' + tag.name} data-rss-tag-confirm={tag.id}
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape') {
+                    event.preventDefault(); event.stopPropagation()
+                    setTagConfirmingDelete(undefined)
+                    tagDeleteButtons.current.get(tag.id)?.focus()
+                  }
+                }}
                 style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 6, padding: '6px 8px', background: 'color-mix(in srgb, currentColor 6%, transparent)', borderRadius: 6 }}>
                 <span style={{ flex: '1 1 260px', fontSize: 12 }}>删除标签「{tag.name}」？只清除文章关联，不删除文章。</span>
                 <button type="button" className="dsh-rss-btn" data-rss-tag-confirm-yes={tag.id}
                   disabled={busy} onClick={() => { setTagConfirmingDelete(undefined); onDeleteTag(tag.id) }}>确认删除</button>
                 <button type="button" className="dsh-rss-btn dsh-rss-btn--ghost" data-rss-tag-confirm-no={tag.id}
-                  onClick={() => setTagConfirmingDelete(undefined)}>取消</button>
+                  onClick={() => { setTagConfirmingDelete(undefined); tagDeleteButtons.current.get(tag.id)?.focus() }}>取消</button>
               </div>
             )}
           </div>
@@ -707,13 +720,30 @@ export function FeedsView({
                   }}>回溯</button>
                 <button type="button" className="dsh-rss-btn dsh-rss-btn--ghost"
                   data-rss-feed-remove={feed.id}
+                  ref={(node) => { removeButtons.current.set(feed.id, node) }}
                   title="退订并删除该源的全部条目（含星标，不可撤销）"
                   disabled={busy || backfillBusy}
-                  onClick={() => {
-                    if (window.confirm('退订该源并删除它的全部条目？\n\n' + feed.id +
-                      '\n\n全部条目（包括你星标的）会被永久删除，此操作不可撤销。')) onRemove(feed.id)
-                  }}>退订</button>
+                  onClick={() => { setConfirmingRemove(feed.id) }}>退订</button>
               </div>
+
+              {confirmingRemove === feed.id && (
+                <div role="alertdialog" aria-label={'退订 ' + (feed.title ?? feed.id)} data-rss-feed-remove-confirm={feed.id}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Escape') {
+                      event.preventDefault(); event.stopPropagation()
+                      setConfirmingRemove(undefined)
+                      removeButtons.current.get(feed.id)?.focus()
+                    }
+                  }}
+                  style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 6, padding: '6px 8px', background: 'color-mix(in srgb, currentColor 6%, transparent)', borderRadius: 6 }}>
+                  <span style={{ flex: '1 1 260px', fontSize: 12 }}>退订该源并永久删除它的全部条目（含星标，不可撤销）？</span>
+                  <button type="button" className="dsh-rss-btn" data-rss-feed-remove-yes={feed.id}
+                    disabled={busy || backfillBusy}
+                    onClick={() => { setConfirmingRemove(undefined); onRemove(feed.id) }}>确认退订</button>
+                  <button type="button" className="dsh-rss-btn dsh-rss-btn--ghost" data-rss-feed-remove-no={feed.id}
+                    onClick={() => { setConfirmingRemove(undefined); removeButtons.current.get(feed.id)?.focus() }}>取消</button>
+                </div>
+              )}
 
               {draft !== undefined && (
                 <form data-rss-backfill-form="" onSubmit={(event) => { event.preventDefault(); void submitBackfill(feed.id) }}

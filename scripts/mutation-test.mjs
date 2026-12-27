@@ -17,7 +17,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { MUTATIONS } from './mutation/table.mjs'
 import { ROOT, defaultWorkers } from './mutation/host.mjs'
-import { classify, crashName, judgesFromFails, runSuite } from './mutation/suite.mjs'
+import { classify, crashName, judgesFromFails, judgeSpec, runSuite } from './mutation/suite.mjs'
 import { applyMutation, partitionMutations, runWorker, seedWorkerCopy } from './mutation/worker.mjs'
 import { affectedPredicate, gitChangedFiles, loadCache, mutationCacheKey, saveCache, scriptVersion } from './mutation/incremental.mjs'
 import { collectResults, exitCodeFor, writeJudgesDump, writeTimings } from './mutation/report.mjs'
@@ -66,22 +66,24 @@ async function runFast(args, selected) {
       console.log('fast：基线绿。只跑 judges 并集（' + selected.length + ' 条；建议通道，gate 永远权威）：')
       console.log('')
       for (const m of selected) {
-        const declared = [...new Set(m.judges ?? [])]
-        const files = declared.filter((f) => existsSync(path.join(sub, 'tests', f)))
-        if (declared.length === 0 || files.length !== declared.length) {
+        const spec = judgeSpec(sub, m)
+        if (spec === undefined) {
           console.log('  ?  ' + m.id.padEnd(26) + ' judges 缺失或指向不存在的测试文件——计「未应用」（漂移兜底：重跑 mutation:calibrate）')
           results.push({ id: m.id, status: 'unapplied', fails: [], judges: [] })
           continue
         }
+        const files = spec.files.map((f) => f.replace(/^tests\//, ''))
         const applied = applyMutation(sub, m)
         if (!applied.ok) {
           console.log('  ?  ' + m.id.padEnd(26) + ' 未应用（产物里形状与预期不符，请同步更新本条）')
           results.push({ id: m.id, status: 'unapplied', fails: [], judges: [] })
           continue
         }
+        if (spec.drift) {
+          console.log('  !  ' + m.id.padEnd(26) + ' judgeTests 漂移（缺失：' + spec.missing.join('、') + '），回退整文件')
+        }
         let res
-        const patterns = (m.judgeTests ?? []).filter((name) => typeof name === 'string' && name.length > 0)
-        try { res = runSuite(sub, { files: files.map((f) => 'tests/' + f), patterns }) } finally { writeFileSync(path.join(sub, m.file), applied.original) }
+        try { res = runSuite(sub, spec) } finally { writeFileSync(path.join(sub, m.file), applied.original) }
         const fails = res.out.split('\n').filter((l) => /^\s*✖/.test(l)).map((l) => l.trim().replace(/\s*\(\d.*$/, ''))
         const verdict = classify(res, m)
         const redJudges = judgesFromFails(res.out).filter((j) => files.includes(j))

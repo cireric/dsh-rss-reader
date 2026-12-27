@@ -69,8 +69,8 @@ link_pkg() {
 }
 
 echo "=== Linking build dependencies (checkout: $CHECKOUT) ==="
+node -e "const fs=require('fs');fs.rmSync('node_modules/@deepseek-ai',{recursive:true,force:true});fs.rmSync('node_modules/@standard-schema',{recursive:true,force:true})"
 mkdir -p node_modules/@deepseek-ai
-node -e "const fs=require('fs');fs.rmSync('node_modules/@standard-schema',{recursive:true,force:true})"
 link_pkg cordis vendor/cordis
 # vendor/cordis 的真实包名是 @deepseek-ai/cordis：socket 增强（declare module '@deepseek-ai/cordis'）
 # 是按带 scope 的名字写的，所以两个名字都要在
@@ -92,12 +92,12 @@ link_pkg @types/node node_modules/@types/node
 
 # @types/react（客户端半的类型检查需要它）。checkout 的 .pnpm 里用的是 @types+react@x.y.z 这种
 # 扁平名，不能走 link_pkg 直链，照下面 @standard-schema 的先例用 find 定位再链。
-TYPES_REACT=$(find "$CHECKOUT/node_modules/.pnpm" -maxdepth 1 -type d -iname '@types+react@*' 2>/dev/null | head -1)
+TYPES_REACT=$(find "$CHECKOUT/node_modules/.pnpm" -maxdepth 1 -type d -iname '@types+react@*' 2>/dev/null | LC_ALL=C sort | head -1)
 if [ -z "$TYPES_REACT" ]; then
   echo "build: 找不到 @types/react —— 客户端半的类型检查需要它（checkout 里没有？）" >&2
   exit 1
 fi
-link_pkg @types/react "${TYPES_REACT#$CHECKOUT/}/node_modules/@types/react"
+link_pkg @types/react "${TYPES_REACT#"$CHECKOUT"/}/node_modules/@types/react"
 
 # 本插件自己的运行时依赖（不联网安装）：优先链 checkout 顶层的中间层链接，其次才落到 .pnpm 的版本目录。
 # ⚠️ 顶层 `node_modules/<pkg>` 是 pnpm install 每次都会重写的中间层（`zod -> .pnpm/zod@<ver>/…`），
@@ -109,7 +109,7 @@ link_pnpm() {
   if [ -e "$CHECKOUT/node_modules/$dest" ]; then
     target="$CHECKOUT/node_modules/$dest"
   else
-    found=$(find "$CHECKOUT/node_modules/.pnpm" -maxdepth 1 -type d -name "$pattern@*" 2>/dev/null | head -1)
+    found=$(find "$CHECKOUT/node_modules/.pnpm" -maxdepth 1 -type d -name "$pattern@*" 2>/dev/null | LC_ALL=C sort | head -1)
     if [ -z "$found" ]; then
       echo "build: 找不到 pnpm 包 ${pattern}（checkout 里没有？）" >&2
       exit 1
@@ -134,6 +134,7 @@ if [ ! -e "$TSD_BIN" ]; then
 fi
 mkdir -p node_modules/.bin
 ln -sfn "$TSD_BIN" node_modules/.bin/tsdown
+ln -sfn "$TSC" node_modules/.bin/tsc
 # 自持存储的路径解析（resolveDshHome）：$DSH_HOME 的优先级语义（空白视为未设置）只有官方实现里
 # 有，src/storage/paths.ts 曾手抄过一份，在 DSH_HOME 为纯空白时会把数据落到 CWD 上（Task 7 已删）
 # ⚠️ 这条 link **不只是编译期**：src/storage/paths.ts 在**运行期** import 它（storageRoot 每次装载都会走），
@@ -142,7 +143,7 @@ ln -sfn "$TSD_BIN" node_modules/.bin/tsdown
 link_pkg @deepseek-ai/dsh-home-paths packages/util/home-paths
 link_pkg @deepseek-ai/dsh-host-webserver packages/host/webserver
 
-STD_SCHEMA=$(find "$CHECKOUT/node_modules/.pnpm" -maxdepth 1 -type d -iname '@standard-schema+spec@*' 2>/dev/null | head -1)
+STD_SCHEMA=$(find "$CHECKOUT/node_modules/.pnpm" -maxdepth 1 -type d -iname '@standard-schema+spec@*' 2>/dev/null | LC_ALL=C sort | head -1)
 if [ -n "$STD_SCHEMA" ]; then
   node -e "
     const fs = require('fs');
@@ -154,6 +155,17 @@ if [ -n "$STD_SCHEMA" ]; then
 fi
 
 echo "=== Compiling src → lib ==="
+# 清理陈旧编译产物（保留 client bundle，避免只跑 npm run build 时丢掉 lib/client.js）
+node -e "
+  const fs = require('fs');
+  const path = require('path');
+  if (!fs.existsSync('lib')) process.exit(0);
+  const keep = new Set(['client.js', 'client.js.map']);
+  for (const entry of fs.readdirSync('lib')) {
+    if (keep.has(entry)) continue;
+    fs.rmSync(path.join('lib', entry), { recursive: true, force: true });
+  }
+"
 "$TSC" -p tsconfig.json
 # ── 客户端半：类型检查 + 声明产出 ──
 # 这条原先是个启发式闸门（--noResolve 只把 TS2304/2551/2552 当致命，因为当时没有 react 类型）。

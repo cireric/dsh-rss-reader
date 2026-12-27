@@ -219,6 +219,10 @@ test('R11 06 AGENT_HELP：四条固定顺序，每条是工具名 + 一句话 + 
     assert.ok(entry.example.trim().length > 0, entry.name + ' 缺示例问法')
   }
   assert.equal(AGENT_APPROVAL_NOTE, '写操作（标记已读 / 星标 / 改标签）每次都需要你批准。')
+  const searchHelp = AGENT_HELP.find((entry) => entry.name === 'rss_search')
+  assert.ok(searchHelp !== undefined)
+  assert.equal(searchHelp.what.includes('文件夹'), false, 'rss_search 不支持按文件夹筛选，文案不得虚报')
+  assert.equal(searchHelp.what.includes('标签'), false, 'rss_search 不支持按标签筛选，文案不得虚报')
 })
 
 test('R11 06 关于区数据由宿主下发：版本运行时取自 package.json，路径与 12 个只读值同源', () => {

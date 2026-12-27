@@ -236,3 +236,17 @@ test('P3-2 同名多值参数保持原序：顺序不同的 URL 不是同一个�
   // 不同名参数的顺序仍然无关（既有规则不能丢）
   assert.equal(linkKeyOf('https://example.com/a?b=1&a=2'), linkKeyOf('https://example.com/a?a=2&b=1'))
 })
+
+test('duplicateHints 端点：已退订源的孤儿条目不得作为候选暴露（M11）', async () => {
+  const { store, db, dir } = freshStore('endpoint-orphan')
+  try {
+    await store.saveItem('a1', item('a1', FEED_A, 'https://example.com/shared'))
+    await store.saveItem('orphan', item('orphan', 'https://removed.example/feed', 'https://example.com/shared'))
+    const dispatch = makeDispatch(store)
+    const result = await dispatch('duplicateHints', { itemIds: ['a1', 'orphan'] })
+    assert.equal(result.ok, true)
+    assert.deepEqual(result.value.hints, [], '孤儿条目既不作为可见源也不作为候选暴露')
+  } finally {
+    db.close(); rmSync(dir, { recursive: true, force: true })
+  }
+})

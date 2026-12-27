@@ -19,6 +19,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { articleCharsOf } from '../lib/retention.js'
 import { createDispatch } from '../lib/endpoints.js'
+import { countUnreadPerFeed } from '../lib/unread.js'
 import { Config } from '../lib/config.js'
 import { deps } from './helpers/reader-store-memory.mjs'
 import { createMemoryStore } from '../lib/memory-store.js'
@@ -556,4 +557,12 @@ test('截断场景下撤销：同样以宿主回包为准', async () => {
   assert.equal(after.perFeedUnread.feedB, 0, '撤销的是本批，不是外部漂移：feedB 必须仍是 0')
   assert.equal(after.unread, 17, '总数同样以宿主回包为准')
   assert.equal(sumPerFeed(after), after.unread, '往返之后守恒式仍须成立')
+})
+
+test('原型链防护：countUnreadPerFeed 不把 toString / constructor 计入未读账目', () => {
+  assert.deepEqual(
+    countUnreadPerFeed([], [{ feedId: 'toString' }, { feedId: 'constructor' }]),
+    {},
+    'feedId 命中原型链属性时必须跳过，不得拼接函数源码',
+  )
 })

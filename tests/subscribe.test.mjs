@@ -275,3 +275,26 @@ test('发现：一次重定向不能把候选升级成可信目标（落点只�
   assert.ok(candidate, '相对候选要按最终页面 URL 解析')
   assert.equal(candidate.trusted, false, '信任只从用户给的 URL 继承；重定向目标按不可信处理')
 })
+
+test('M12：validateSubscriptions 自动发现按 finalUrl 解析相对链接，但信任继承不跟重定向', async () => {
+  const seen = []
+  const fetchImpl = async (url, _headers, limits) => {
+    seen.push({ url, trusted: limits.trustedTarget === true })
+    if (url === 'https://site.test/') {
+      return { kind: 'ok', body: htmlPage(feedLink('/feed.xml')), finalUrl: 'https://mirror.test/' }
+    }
+    if (url === 'https://mirror.test/feed.xml') {
+      return {
+        kind: 'ok',
+        body: '<rss version="2.0"><channel><title>镜像</title><item><title>1</title><link>https://mirror.test/1</link></item></channel></rss>',
+        finalUrl: url,
+      }
+    }
+    return { kind: 'failed', reason: 'unexpected: ' + url }
+  }
+  const [outcome] = await validateSubscriptions(['https://site.test/'], { limits: LIMITS, concurrency: 1, fetchImpl })
+  assert.equal(outcome.ok, true)
+  assert.equal(outcome.url, 'https://mirror.test/feed.xml', '必须按 finalUrl 解析相对 feed 链接')
+  assert.equal(seen.find((entry) => entry.url === 'https://mirror.test/feed.xml')?.trusted, false,
+    '302 重定向后的候选绝不能继承 trustedTarget')
+})

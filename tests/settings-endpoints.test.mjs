@@ -872,3 +872,26 @@ test('R7 02：翻译设置的坏值（非字符串 / 超长 / 非布尔）回 ba
     h.cleanup()
   }
 })
+
+test('M12：save() 与 resetToDefaults() 成功落盘后清除旧的 warning', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-settings-warn-'))
+  try {
+    const settingsPath = join(dir, 'settings.json')
+    writeFileSync(settingsPath, JSON.stringify({ refreshFeedsPerRound: 12, unknownKey: 1 }))
+    const control = createSettingsControl({ config: Config({}), settingsPath, log: () => {} })
+    assert.ok(control.snapshot().warning !== undefined, '未知键必须触发初始告警')
+
+    const saved = control.save({ refreshFeedsPerRound: 8 })
+    assert.equal(saved.ok, true)
+    assert.equal(saved.snapshot.warning, undefined, 'save() 成功覆写后必须清除旧告警')
+
+    writeFileSync(settingsPath, '{bad json')
+    const corrupt = createSettingsControl({ config: Config({ refreshFeedsPerRound: 15 }), settingsPath, log: () => {} })
+    assert.ok(corrupt.snapshot().warning !== undefined, '损坏文件必须触发初始告警')
+    const reset = corrupt.resetToDefaults()
+    assert.equal(reset.ok, true)
+    assert.equal(reset.snapshot.warning, undefined, 'resetToDefaults() 成功重写后必须清除旧告警')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

@@ -162,6 +162,8 @@ export function createSettingsControl(deps: SettingsControlDeps): SettingsContro
     }
     // ② 落盘成功后才认这份覆盖：之后即使本进程崩掉，重启读到的也是刚写下的值。
     overrides = next
+    // 已成功落盘覆盖旧文件：此前的读取/隔离/未知键告警不再代表磁盘现状。
+    warning = undefined
     for (const key of TUNABLE_KEYS) {
       const value = patch[key]
       if (value === undefined) continue
@@ -207,6 +209,8 @@ export function createSettingsControl(deps: SettingsControlDeps): SettingsContro
     }
     // ② 落盘成功后才认这份状态：四项一起回到默认值（删覆盖的键由基线回落，写覆盖的键由覆盖给出）。
     overrides = next
+    // 已成功重写 settings.json：旧的读取/隔离/未知键告警不再适用。
+    warning = undefined
     for (const key of NUMBER_TUNABLE_KEYS) config[key] = defaults[key]
     for (const action of actions) {
       // D8：删覆盖记结果值（括号里的默认值）；写覆盖记旧的生效值 → 新的默认值。

@@ -1156,3 +1156,65 @@ test('字符统计：SQL 侧算出的 articleChars 含表格，且等于 article
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('原型链防护：toString / constructor 作为 feedId 或 itemId 不穿透', async () => {
+  const { store, db, dir } = freshStore('proto-guard')
+  try {
+    assert.equal(store.feed('toString'), undefined, 'store.feed 不应返回 Object.prototype.toString')
+    assert.equal(store.feed('constructor'), undefined, 'store.feed 不应返回 Object.prototype.constructor')
+    await assert.rejects(
+      () => store.updateFeed('toString', { kind: 'record-attempt', at: '2026-10-11T10:00:00.000Z' }),
+      /源不存在/,
+      'updateFeed 不应把原型属性当成已存在的源',
+    )
+    await store.saveItem('proto-item', item('toString', { publishedAt: '2026-10-11T09:00:00.000Z' }))
+    assert.deepEqual(store.unreadPerFeed([]), {}, 'unreadPerFeed 不得把原型键计入账目')
+    assert.deepEqual(store.tagIdsForItems(['toString']), { toString: [] }, 'tagIdsForItems 仅认自有键')
+    assert.deepEqual(store.tagIdsForItems([]), {}, '空列表返回空对象')
+  } finally {
+    db.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('M12/M13：upsert-subscription 保留 contentRevision，批量标读/撤销/删除不碰 texts，AFTER_CURSOR 走范围界定', async () => {
+  const { store, db, dir } = freshStore('m12-m13-batch')
+  try {
+    const feedUrl = 'https://site.example/feed.xml'
+    await store.saveFeed(feedUrl, { url: feedUrl, title: '旧标题', contentRevision: 3 })
+    await store.updateFeed(feedUrl, { kind: 'upsert-subscription', url: feedUrl, title: '新标题' })
+    assert.equal(store.feed(feedUrl)?.contentRevision, 3, '重复添加 / OPML 重导不得清空 contentRevision')
+
+    await store.saveItem('b1', item(feedUrl, {
+      publishedAt: '2026-10-11T09:00:00.000Z',
+      article: { fetchedAt: '2026-10-11T09:00:00.000Z', revision: 1, blocks: [{ kind: 'p', text: '正文一' }] },
+    }))
+    await store.saveItem('b2', item(feedUrl, {
+      publishedAt: '2026-10-11T09:00:00.000Z',
+      keptUnread: true,
+    }))
+    const scoped = store.selectUnreadIdsForScope({ feedIds: [feedUrl], skipKept: true })
+    assert.deepEqual(scoped, ['b1'])
+    const beforeScoped = store.selectUnreadIdsForScope({ feedIds: [feedUrl], before: '2026-10-11T09:00:00.000Z' })
+    assert.deepEqual(beforeScoped, [], 'before 阈值是严格小于：等于阈值的 b1 不得命中')
+    const afterScoped = store.selectUnreadIdsForScope({ feedIds: [feedUrl], before: '2026-10-11T09:00:01.000Z' })
+    assert.deepEqual(afterScoped, ['b1', 'b2'], '早于阈值的未读条目必须命中')
+    const marked = await store.markItemsRead(['b1', 'b2'], '2026-10-11T10:00:00.000Z', { skipKept: true })
+    assert.deepEqual(marked, ['b1'])
+    assert.equal(store.item('b1')?.article?.blocks?.[0]?.text, '正文一', 'markItemsRead 不得破坏正文缓存')
+    assert.equal(await store.unmarkItemsRead(['b1', 'b2']), 1)
+    assert.equal(store.item('b1')?.readAt, undefined)
+    assert.equal(store.item('b1')?.article?.blocks?.[0]?.text, '正文一', 'unmarkItemsRead 不得破坏正文缓存')
+
+    const plan = db.prepare(
+      'EXPLAIN QUERY PLAN SELECT id FROM items i WHERE (i.recency <= ? AND (i.recency < ? OR (i.recency = ? AND i.id > ?))) ORDER BY i.recency DESC, i.id ASC LIMIT 10',
+    ).all('2026-10-11T09:00:00.000Z', '2026-10-11T09:00:00.000Z', '2026-10-11T09:00:00.000Z', 'b1')
+    assert.match(plan.map((r) => String(r.detail)).join(' '), /SEARCH/, 'AFTER_CURSOR 补 recency <= ? 后应命中索引 SEARCH')
+
+    assert.equal(await store.deleteItems(['b1', 'b2', 'missing']), 2)
+    assert.equal(store.item('b1'), undefined)
+  } finally {
+    db.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

@@ -52,6 +52,10 @@ export const FOLDERS_MAX = 100
 export const TAGS_MAX = 100
 /** 单次搜索词上限，与端点侧 searchQuerySchema 同值（两处都是「模型输入」，口径要一致）。 */
 const QUERY_MAX_CHARS = 120
+/** 分页游标上限：防止模型传入超长字符串耗尽解析/日志资源。 */
+const CURSOR_MAX_CHARS = 2048
+/** 审批提示中的 itemId 展示上限（截断并去控制字符，避免提示注入/刷屏）。 */
+const APPROVAL_ID_MAX_CHARS = 120
 
 /** `YYYY-MM-DD` 的**形状**（真实性另判，见 isRealDay）。 */
 const DAY = /^\d{4}-\d{2}-\d{2}$/
@@ -202,6 +206,9 @@ function searchTool(deps: ReadToolDeps): ToolDefinition {
       const unread = optionalBoolean(args, 'unread') === true
       const starred = optionalBoolean(args, 'starred') === true
       const rawCursor = optionalString(args, 'cursor')
+      if (rawCursor !== undefined && rawCursor.length > CURSOR_MAX_CHARS) {
+        throw new Error('cursor 过长：上限 ' + CURSOR_MAX_CHARS + ' 个字符')
+      }
       const rawLimit = args.limit
       if (rawLimit !== undefined && (typeof rawLimit !== 'number' || !Number.isInteger(rawLimit) || rawLimit <= 0)) {
         throw new Error('limit 必须是正整数')
@@ -285,6 +292,7 @@ function articleTool(deps: ReadToolDeps): ToolDefinition {
     parameters: {
       type: 'object',
       additionalProperties: false,
+      required: ['itemId'],
       properties: { itemId: { type: 'string', description: 'Item id from rss_search.' } },
     },
     output: { schema: { type: 'object', additionalProperties: true }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
@@ -312,7 +320,7 @@ function articleTool(deps: ReadToolDeps): ToolDefinition {
         itemId,
         ...field('title', record.title, TITLE_MAX_CHARS),
         ...field('url', record.link, URL_MAX_CHARS),
-        feedId: record.feedId,
+        ...field('feedId', record.feedId, URL_MAX_CHARS),
         publishedAt: record.publishedAt ?? null,
         // 与摘要同一条投影：搜索里看得到作者，读正文时不能丢（模型往往先搜后读）。
         ...optionalField('author', record.author, LABEL_MAX_CHARS),
@@ -324,7 +332,7 @@ function articleTool(deps: ReadToolDeps): ToolDefinition {
           cached: false,
           reason: record.articleFailure === undefined
             ? '尚未缓存正文（阅读器里还没打开过这篇，本工具不联网抓取）'
-            : '上次取正文失败：' + record.articleFailure,
+            : '上次取正文失败：' + clip(record.articleFailure, FAILURE_MAX_CHARS).text,
         }
       }
       if (article.revision !== EXTRACTOR_REVISION) {
@@ -360,6 +368,7 @@ function updateTool(deps: ReadToolDeps): ToolDefinition {
     parameters: {
       type: 'object',
       additionalProperties: false,
+      required: ['itemId'],
       properties: {
         itemId: { type: 'string', description: 'Item id from rss_search.' },
         setRead: { type: 'boolean', description: 'true = mark as read, false = mark as unread. Omit to leave unchanged.' },
@@ -450,10 +459,19 @@ export function registerAgentTools(ctx: Context, deps: ReadToolDeps): void {
   // 逐次审批：挂插件自己的 ctx ⇒ 卸载时随 fiber 一起撤掉（不留残余门禁）。
   ctx.on('tools/pre-execute', (exec, next) => {
     if (exec.name !== 'rss_update_item') return next()
-    const args = (exec.arguments ?? {}) as { itemId?: unknown }
+    const args = (exec.arguments ?? {}) as { itemId?: unknown; setRead?: unknown; setStarred?: unknown }
+    const cleaned = typeof args.itemId === 'string'
+      ? args.itemId.replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ').trim()
+      : ''
+    const clipped = cleaned === '' ? { text: '(未知)', truncated: false } : clip(cleaned, APPROVAL_ID_MAX_CHARS)
+    const displayId = clipped.truncated ? clipped.text + '…' : clipped.text
+    const actions: string[] = []
+    if (typeof args.setRead === 'boolean') actions.push('setRead=' + String(args.setRead))
+    if (typeof args.setStarred === 'boolean') actions.push('setStarred=' + String(args.setStarred))
+    const actionText = actions.length > 0 ? actions.join('、') : '未指定有效动作'
     return Promise.resolve({
       kind: 'ask' as const,
-      reason: 'rss_update_item 请求修改条目 ' + String(args.itemId ?? '(未知)') + ' 的阅读状态，请确认是否允许',
+      reason: 'rss_update_item 请求修改条目 ' + displayId + '（' + actionText + '），请确认是否允许',
     })
   })
 }

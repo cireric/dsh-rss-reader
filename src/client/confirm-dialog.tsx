@@ -59,6 +59,7 @@ export function ConfirmDialog(props: ConfirmDialogProps): ReactNode {
     confirmLabel, cancelLabel = '取消', busy = false, confirmDisabled = false, confirmRef,
     children, error, returnFocus, onCancel, onConfirm,
   } = props
+  const cardRef = useRef<HTMLDivElement | null>(null)
   const localConfirmRef = useRef<HTMLButtonElement | null>(null)
   const confirmButton = confirmRef ?? localConfirmRef
   // Esc 处理器在 effect 生命周期里；回调走 ref 读取最新值，避免把 onCancel 的闭包钉在
@@ -77,7 +78,27 @@ export function ConfirmDialog(props: ConfirmDialogProps): ReactNode {
   useEffect(() => {
     const onKeyDown = (event: Event): void => {
       // EventTarget 的监听器签名是 Event；键盘事件在这里用结构判据收窄，不用全局 instanceof。
-      if (!('key' in event) || event.key !== 'Escape') return
+      if (!('key' in event)) return
+      if (event.key === 'Tab') {
+        const card = cardRef.current
+        if (card === null) return
+        const selector = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        const focusables = [...card.querySelectorAll<HTMLElement>(selector)]
+        if (focusables.length === 0) { event.preventDefault(); return }
+        const first = focusables[0]
+        const last = focusables[focusables.length - 1]
+        const active = document.activeElement
+        const shift = 'shiftKey' in event && event.shiftKey === true
+        const inside = active !== null && card.contains(active)
+        if (shift) {
+          if (!inside || active === first) { event.preventDefault(); last.focus() }
+        } else if (!inside || active === last) {
+          event.preventDefault()
+          first.focus()
+        }
+        return
+      }
+      if (event.key !== 'Escape') return
       // 先断开传播再判断 busy：正在写盘的确认框也不许把 Esc 漏给 routeKey。
       event.preventDefault()
       event.stopPropagation()
@@ -93,7 +114,7 @@ export function ConfirmDialog(props: ConfirmDialogProps): ReactNode {
 
   return (
     <div className="dsh-rss-confirm" {...rootAttrs}>
-      <div className="dsh-rss-confirm-card" role="dialog" aria-modal="true" aria-labelledby={titleId} {...cardAttrs}>
+      <div ref={cardRef} className="dsh-rss-confirm-card" role="dialog" aria-modal="true" aria-labelledby={titleId} {...cardAttrs}>
         <div className="dsh-rss-confirm-title" id={titleId} {...titleAttrs}>{title}</div>
         {children}
         {error}

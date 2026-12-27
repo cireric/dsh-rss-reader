@@ -156,6 +156,8 @@ export function applyFeedIntent(previous: FeedRecord | undefined, intent: FeedIn
         lastModified: previous?.lastModified,
         lastFetchedAt: previous?.lastFetchedAt,
         lastAttemptedAt: previous?.lastAttemptedAt,
+        // 内容版本同样是历史事实：重复添加 / OPML 重导不得清掉它，否则已升级的源会被迫绕开 304 重抓。
+        contentRevision: previous?.contentRevision,
         // 订阅落库（重复添加 / OPML 重导）**不是一次抓取结果**，所以它既不能清失败历史，
         // 也不能改计数：清了就等于「把源重新加一遍 = 修好了」，而源其实还是坏的（M4 02 的验收项）。
         // ⚠️ 这条在 2026-11-13 之前是反的（白名单不含 lastFailure ⇒ 落库会抹掉它），属**语义修正**，

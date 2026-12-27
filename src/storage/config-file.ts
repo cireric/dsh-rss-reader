@@ -163,6 +163,10 @@ function validateConfig(parsed: unknown, path: string, warn?: (line: string) => 
 
   const valid: Record<string, FeedRecord> = {}
   for (const [feedId, raw] of Object.entries(feeds as Record<string, unknown>)) {
+    // 禁止 __proto__ 作为源 ID，并以 defineProperty 写入，杜绝 JSON.parse 传入畸形键污染原型链
+    if (feedId === '__proto__') {
+      throw new Error(`订阅文件 ${path} 里的源 ID 不合法：${feedId}`)
+    }
     const result = feedRecordSchema.safeParse(raw)
     if (!result.success) {
       throw new Error(
@@ -170,7 +174,12 @@ function validateConfig(parsed: unknown, path: string, warn?: (line: string) => 
         { cause: result.error },
       )
     }
-    valid[feedId] = result.data
+    Object.defineProperty(valid, feedId, {
+      value: result.data,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    })
   }
   // 文件夹目录：显式项必须逐条是字符串；随后与当前非空成员分组取并集。
   // 这一步放在读侧而不是只在写侧，是为了让「旧配置（没有 folders 字段）也能读出目录」成立。

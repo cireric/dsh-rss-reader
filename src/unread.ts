@@ -51,7 +51,7 @@ export function countUnreadPerFeed(
   // 先按 feeds 表铺 0：左栏按 feeds 表逐行渲染时无条件命中，不必区分「缺键」与「0」
   for (const feedId of feedIds) unread[feedId] = 0
   for (const item of items) {
-    if (unread[item.feedId] === undefined) continue
+    if (!Object.hasOwn(unread, item.feedId)) continue
     if (!isUnread(item)) continue
     // 窗口判据只此一份（src/display-window.ts 的 inDisplayWindow）：与 listRecent 的 JS 半边同源。
     if (window !== undefined && !inDisplayWindow(item, window)) continue

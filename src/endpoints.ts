@@ -113,6 +113,12 @@ type OptionalSeams =
 
 export type EndpointDeps = Omit<EndpointCtx, 'store' | 'signal' | 'backfillInFlight' | OptionalSeams>
   & Partial<Pick<EndpointCtx, OptionalSeams>>
+  & {
+    /** 当前代的中止信号：热重载/卸载时与外部取消信号合并，中止所有在途端点。 */
+    readonly generationSignal?: () => AbortSignal | undefined
+    /** 在途端点追踪：teardown 关库前等待其落定。 */
+    readonly track?: <T>(promise: Promise<T>) => Promise<T>
+  }
 
 /**
  * `rsshubSettings` 缺省时的**只读兜底**：把遗留的 `config.rsshubBase` 当成单元素池。
@@ -157,6 +163,7 @@ const loadArticleOf = (ctx: EndpointCtx) => (itemId: string): Promise<ArticleLoa
     articleAttempts: ctx.articleAttempts,
     config: ctx.config,
     log: ctx.log,
+    signal: ctx.signal,
     fetchArticleImpl: ctx.fetchArticleImpl,
   })
 
@@ -233,8 +240,6 @@ function accountFrameOf(
  *（ADR-0004），不在这里另写一套 SQL。库规模到十万级再换成宿主直查 —— 那是性能决定，
  * 不是语义决定。
  */
-const SCOPE_MARK_PAGE = 500
-
 function scopeMarkCandidates(
   ctx: EndpointCtx,
   input: {
@@ -260,21 +265,17 @@ function scopeMarkCandidates(
     }
     tagId = input.tagId
   }
-  const ids: string[] = []
-  let cursor: Cursor | undefined
-  for (;;) {
-    const rows = ctx.store.listRecent(SCOPE_MARK_PAGE, cursor, feedIds, tagId, filter.window)
-    for (const [itemId, record] of rows) {
-      if (record.readAt !== undefined) continue
-      if (filter.skipKept && record.keptUnread === true) continue
-      if (filter.starred && record.starred !== true) continue
-      if (filter.before !== undefined && recencyOf(record) >= filter.before) continue
-      ids.push(itemId)
-    }
-    if (rows.length < SCOPE_MARK_PAGE) break
-    const last = rows[rows.length - 1]
-    cursor = { recency: recencyOf(last[1]), id: last[0] }
-  }
+  const knownFeedIds = ctx.store.listFeeds().map(([id]) => id)
+  // 孤儿条目（已退订源的残留行）不属于任何在订源，绝不纳入范围标读或 dryRun 计数
+  const scopedFeedIds = feedIds ?? knownFeedIds
+  const ids = ctx.store.selectUnreadIdsForScope({
+    feedIds: scopedFeedIds,
+    ...(tagId === undefined ? {} : { tagId }),
+    ...(filter.window === undefined ? {} : { window: filter.window }),
+    ...(filter.before === undefined ? {} : { before: filter.before }),
+    ...(filter.skipKept ? { skipKept: true } : {}),
+    ...(filter.starred ? { starred: true } : {}),
+  })
   return { ids }
 }
 
@@ -524,24 +525,16 @@ const ENDPOINTS_IMPL = {
         targets = itemIds
       }
       const stamp = new Date().toISOString()
-      let changed = 0
-      const changedIds: string[] = []
-      for (const itemId of targets) {
-        const existing = ctx.store.item(itemId)
-        if (existing === undefined || existing.readAt !== undefined) continue
-        // 范围路径的筛条件**只在 `scopeMarkCandidates` 里判一次**（ADR-0001：一条判据一个裁决者）。
-        // 这里不再复判：两处都判会让「删掉其中一处」变成等价变异，变异门槛就看不见真正的缺口。
-        // itemIds 路径没有那一段求值，所以它的筛条件必须在这里。
-        if (!bulk) {
-          if (skipKept && existing.keptUnread === true) continue
-          // 判据与排序同源（recency = 发布时间优先、缺则抓取时间），ISO 字符串可直接比大小
-          if (before !== undefined && recencyOf(existing) >= before) continue
-        }
-        // 幂等：已读的原时间戳不动。用 rebuildItem 是为了同时把 kept-unread 去掉
-        await ctx.store.saveItem(itemId, rebuildItem(existing, { omit: ['keptUnread'], set: { readAt: stamp } }))
-        changed += 1
-        changedIds.push(itemId)
-      }
+      // 单事务窄批量更新（不碰 texts 表）：范围路径的筛条件只在 scopeMarkCandidates 里判一次。
+      const changedIds = await ctx.store.markItemsRead(
+        targets,
+        stamp,
+        bulk ? undefined : {
+          ...(skipKept ? { skipKept: true } : {}),
+          ...(before === undefined ? {} : { before }),
+        },
+      )
+      const changed = changedIds.length
       // 回包**必须带 perFeedUnread**：客户端在截断场景下看不见全量条目，只能靠这份整体覆盖
       // （spec §4 不变量 1；任务 9 实测：本地 3 条/宿主 20，外部把本地不可见的源标空 ⇒ 差 3）。
       // 账目由分发核按 carriesAccount 统一合并 —— 这条不变量不再由本 handler 承担。
@@ -556,17 +549,8 @@ const ENDPOINTS_IMPL = {
     carriesAccount: true,
     accountFrameOf,
     to: async (input, ctx) => {
-      // 只服务于「全部标记已读」的短时撤销
-      const itemIds = input.itemIds
-      let changed = 0
-      for (const itemId of itemIds) {
-        const existing = ctx.store.item(itemId)
-        if (existing === undefined || existing.readAt === undefined) continue
-        // 只去掉 readAt：原先这里调的那个 helper 按 7 个字段重建，会把 article 缓存
-        // 一起丢掉——撤销「全部已读」不该动内容缓存（2026-10-07 随三处重建收敛时修掉）
-        await ctx.store.saveItem(itemId, rebuildItem(existing, { omit: ['readAt'] }))
-        changed += 1
-      }
+      // 只服务于「全部标记已读」的短时撤销：单事务只改 read_at，不碰 texts 正文缓存。
+      const changed = await ctx.store.unmarkItemsRead(input.itemIds)
       // 同上：撤销也要把每源账目一并下发，客户端才不必拿本地增量去猜（同一个不变量）。
       return ok({ changed })
     },
@@ -662,6 +646,7 @@ const ENDPOINTS_IMPL = {
           fetchFeedImpl: ctx.fetchImpl,
           fetchArticleImpl: ctx.fetchArticleImpl,
           log: ctx.log,
+          signal: ctx.signal,
         })
         return ok(report)
       } finally {
@@ -678,11 +663,13 @@ const ENDPOINTS_IMPL = {
       // 不做「每次渲染扫全库」：客户端一次 load 调一次，宿主按 link_key 走索引查候选。
       const ids = input.itemIds ?? []
       if (ids.length === 0) return ok({ hints: [] })
+      // 源标题表兼作在订源集合：孤儿条目（已退订源的残留行）既不作为可见源也不作为候选暴露
+      const titles = new Map(ctx.store.listFeeds().map(([feedId, feed]) => [feedId, feed.title ?? feedId]))
       // 一屏最多几百条；超出的直接截断而不是报错 —— 提示是锦上添花，不该让面板红一次
       const visible: DuplicateRow[] = []
       for (const itemId of ids.slice(0, 200)) {
         const record = ctx.store.item(itemId)
-        if (record === undefined) continue
+        if (record === undefined || !titles.has(record.feedId)) continue
         visible.push({
           id: itemId, feedId: record.feedId, title: record.title, link: record.link,
           ...(record.readAt === undefined ? {} : { readAt: record.readAt }),
@@ -693,10 +680,10 @@ const ENDPOINTS_IMPL = {
         const key = linkKeyOf(row.link)
         if (key !== '') keys.add(key)
       }
-      const candidates = keys.size === 0 ? [] : ctx.store.itemsByLinkKeys([...keys])
+      const candidates = keys.size === 0
+        ? []
+        : ctx.store.itemsByLinkKeys([...keys]).filter((row) => titles.has(row.feedId))
       const hints = duplicateHintsOf(visible, candidates)
-      // 源标题由这里补（客户端不该为了提示再拉一次订阅表）
-      const titles = new Map(ctx.store.listFeeds().map(([feedId, feed]) => [feedId, feed.title ?? feedId]))
       const view: DuplicateHintView[] = hints.map((hint) => ({
         itemId: hint.itemId,
         others: hint.others.map((other) => ({
@@ -927,7 +914,7 @@ const ENDPOINTS_IMPL = {
           freedChars + ' 字符）')
         return ok({ deleted: doomed.size, freedChars, cutoff, dryRun: true })
       }
-      for (const itemId of doomed) await ctx.store.deleteItem(itemId)
+      await ctx.store.deleteItems([...doomed])
       ctx.log('清理：删除 ' + doomed.size + ' 条已读旧条目（阈值 ' + ctx.config.cleanupAfterDays + ' 天，释放约 ' +
         freedChars + ' 字符）')
       return ok({ deleted: doomed.size, freedChars, cutoff, dryRun: false })
@@ -1089,6 +1076,7 @@ const ENDPOINTS_IMPL = {
       selection: translateRouteSelectionOf(ctx.config),
       prober: ctx.translateProber,
       deadlineMs: ctx.translateDeadlineMs,
+      signal: ctx.signal,
     }),
   }),
 
@@ -1234,55 +1222,65 @@ export function createDispatch(deps: EndpointDeps): (endpoint: string, payload: 
   /** 同一订阅源的在途回溯闸门：归属本代 dispatch（热重载 teardown 会先关旧库）。 */
   const backfillInFlight = new Set<string>()
 
-  return async (endpoint: string, payload: unknown, signal?: AbortSignal): Promise<RpcResult<unknown>> => {
-    try {
-      const target = deps.ready()
-      if (!target) return fail('not-ready', '存储域尚未就绪，稍后重试')
+  return (endpoint: string, payload: unknown, signal?: AbortSignal): Promise<RpcResult<unknown>> => {
+    const genSignal = deps.generationSignal?.()
+    const mergedSignal = signal !== undefined && genSignal !== undefined
+      ? AbortSignal.any([signal, genSignal])
+      : (signal ?? genSignal)
+    const run = (async (): Promise<RpcResult<unknown>> => {
+      try {
+        const target = deps.ready()
+        if (!target) return fail('not-ready', '存储域尚未就绪，稍后重试')
 
-      // Object.hasOwn 而不是 `ENDPOINTS[endpoint]`：后者对 'constructor' / 'toString' /
-      // '__proto__' 会沿原型链取到 Object.prototype 上的函数，把「未知端点」变成一次真实调用。
-      const spec = typeof endpoint === 'string' && Object.hasOwn(ENDPOINTS, endpoint)
-        ? ENDPOINTS[endpoint as Endpoint]
-        : undefined
-      if (spec === undefined) return fail('unknown-endpoint', '未知端点：' + endpoint)
+        // Object.hasOwn 而不是 `ENDPOINTS[endpoint]`：后者对 'constructor' / 'toString' /
+        // '__proto__' 会沿原型链取到 Object.prototype 上的函数，把「未知端点」变成一次真实调用。
+        const spec = typeof endpoint === 'string' && Object.hasOwn(ENDPOINTS, endpoint)
+          ? ENDPOINTS[endpoint as Endpoint]
+          : undefined
+        if (spec === undefined) return fail('unknown-endpoint', '未知端点：' + endpoint)
 
-      const ctx: EndpointCtx = {
-        ...deps,
-        store: target,
-        signal,
-        rsshubSettings,
-        translateServices,
-        loadCatalog,
-        lookupRadarRules,
-        loadWeeklyTests,
-        translateProber,
-        probeFeeds,
-        backfillInFlight,
-        fetchImpl: deps.fetchImpl ?? fetchFeed,
-        fetchArticleImpl: deps.fetchArticleImpl ?? fetchArticle,
-        translateDeadlineMs: deps.translateDeadlineMs ?? TRANSLATE_DEADLINE_MS,
+        const ctx: EndpointCtx = {
+          ...deps,
+          store: target,
+          signal: mergedSignal,
+          rsshubSettings,
+          translateServices,
+          loadCatalog,
+          lookupRadarRules,
+          loadWeeklyTests,
+          translateProber,
+          probeFeeds,
+          backfillInFlight,
+          fetchImpl: deps.fetchImpl ?? fetchFeed,
+          fetchArticleImpl: deps.fetchArticleImpl ?? fetchArticle,
+          translateDeadlineMs: deps.translateDeadlineMs ?? TRANSLATE_DEADLINE_MS,
+        }
+        const outcome = await spec.to(payload, ctx)
+        const { result } = outcome
+        if (spec.carriesAccount === true && result.ok) {
+          // 异步 handler 完成后重检 ready()：关停途中绝不对已关闭句柄调 accountOf。
+          const live = deps.ready()
+          if (!live) return fail('not-ready', '存储域尚未就绪，稍后重试')
+          // 视野来自 defineEndpoint 那一次解析的同一份入参（EndpointOutcome.accountFrame）——
+          // 不在这里重新解析 payload，也不让 handler 自己算账（R1 02 决策 21）。
+          const account = accountOf(live, outcome.accountFrame)
+          return ok({
+            ...(result.value as object),
+            unread: account.unread,
+            perFeedUnread: account.perFeedUnread,
+            ...(account.unreadSplit === undefined ? {} : { unreadSplit: account.unreadSplit }),
+          })
+        }
+        return result
+      } catch (error) {
+        if (mergedSignal?.aborted) return fail('cancelled', '请求已取消')
+        // 可预期领域失败（FolderError / TagError / BackfillError）在此单点转信封，不进 internal 日志。
+        if (error instanceof DomainError) return fail(error.code, error.message)
+        deps.log('请求失败（' + endpoint + '）：' + String(error))
+        return fail('internal', error instanceof Error ? error.message : String(error))
       }
-      const outcome = await spec.to(payload, ctx)
-      const { result } = outcome
-      if (spec.carriesAccount === true && result.ok) {
-        // 视野来自 defineEndpoint 那一次解析的同一份入参（EndpointOutcome.accountFrame）——
-        // 不在这里重新解析 payload，也不让 handler 自己算账（R1 02 决策 21）。
-        const account = accountOf(target, outcome.accountFrame)
-        return ok({
-          ...(result.value as object),
-          unread: account.unread,
-          perFeedUnread: account.perFeedUnread,
-          ...(account.unreadSplit === undefined ? {} : { unreadSplit: account.unreadSplit }),
-        })
-      }
-      return result
-    } catch (error) {
-      if (signal?.aborted) return fail('cancelled', '请求已取消')
-      // 可预期领域失败（FolderError / TagError / BackfillError）在此单点转信封，不进 internal 日志。
-      if (error instanceof DomainError) return fail(error.code, error.message)
-      deps.log('请求失败（' + endpoint + '）：' + String(error))
-      return fail('internal', error instanceof Error ? error.message : String(error))
-    }
+    })()
+    return deps.track ? deps.track(run) : run
   }
 }
 /**
@@ -1316,6 +1314,9 @@ async function readJsonBody(req: import('node:http').IncomingMessage): Promise<u
  * **刻意不含路由注册**（ctx.webServer.register）与热重载撞 duplicate prefix 时的响亮失败：
  * 那两条依赖 ctx，留在 index.ts。
  */
+/** 支持 HTTP 响应断开即中止的长耗时端点。 */
+const ABORTABLE_ENDPOINTS = new Set(['searchItems', 'translateBatch', 'backfillHistory', 'article'])
+
 export function createHttpHandler(
   dispatch: (endpoint: string, payload: unknown, signal?: AbortSignal) => Promise<RpcResult<unknown>>,
 ): (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => Promise<void> {
@@ -1332,7 +1333,7 @@ export function createHttpHandler(
       // 缺省落成空串 ⇒ dispatch 回 unknown-endpoint（而不是把 undefined 传下去）。
       const endpoint = String(body?.endpoint ?? '')
       if (res.destroyed) return
-      if (endpoint === 'searchItems') {
+      if (ABORTABLE_ENDPOINTS.has(endpoint)) {
         const controller = new AbortController()
         res.once('close', () => { if (!res.writableEnded) controller.abort() })
         result = await dispatch(endpoint, body?.payload, controller.signal)

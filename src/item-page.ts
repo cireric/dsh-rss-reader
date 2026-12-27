@@ -224,6 +224,7 @@ export interface ItemPage {
  */
 export function buildItemPage(source: PageSource, request: PageRequest): ItemPage {
   const { scope, cursor, window, pageSize, knownFeedIds } = request
+  if (pageSize <= 0) return { rows: [] }
   // 范围落到 listRecent 的两个可选参数上（映射本身是一个穷尽 switch，见 listRecentArgsOf）。
   const { feedIds, tagId } = listRecentArgsOf(scope)
 
@@ -234,28 +235,33 @@ export function buildItemPage(source: PageSource, request: PageRequest): ItemPag
   let lastDelivered = -1
   // 存储侧是否已给不出更多行（请求 window + 1 行却只拿到 ≤ window 行）
   let exhausted = false
+  // 是否已**实际见到**第 pageSize + 1 条非孤儿行：防止尾部孤儿触发幽灵空页 nextCursor。
+  let hasMoreKnown = false
   while (true) {
     fetched = source.listRecent(fetchSize + 1, cursor, feedIds, tagId, window)
     rows = []
     lastDelivered = -1
+    hasMoreKnown = false
     for (let index = 0; index < fetched.length; index += 1) {
       const row = fetched[index]
       if (!knownFeedIds.has(row[1].feedId)) continue
-      // 这一页取满就停：后面的行只用来判断「还有没有下一行」，不再收进结果
-      if (rows.length >= pageSize) break
+      // 这一页取满后若又见到一条非孤儿行，就已确证「后面还有下一页」，不必再放大重取
+      if (rows.length >= pageSize) {
+        hasMoreKnown = true
+        break
+      }
       rows.push(row)
       lastDelivered = index
     }
     exhausted = fetched.length <= fetchSize
-    if (rows.length >= pageSize || exhausted) break
+    if (hasMoreKnown || exhausted) break
     fetchSize *= 2
   }
 
-  // 续页游标 = 下发批次的**最后一行**（recency + id 一对值）。判据是「它后面还有行」：
-  // 要么同一批里还有（lastDelivered 不是最后一个下标），要么存储侧还没给完（!exhausted）。
-  // 两者都不成立 ⇒ 到底，nextCursor 缺省 —— 客户端据此停止翻页（Overview 契约）。
+  // 续页游标 = 下发批次的**最后一行**（recency + id 一对值）。判据是「已确认后面还有非孤儿行」：
+  // 孤儿行既不算进本页，也不许撑出一个指向空页的幽灵游标。
   const boundary = rows[rows.length - 1]
-  const nextCursor = lastDelivered >= 0 && (lastDelivered + 1 < fetched.length || !exhausted)
+  const nextCursor = lastDelivered >= 0 && hasMoreKnown
     ? encodePageCursor(scope, { recency: recencyOf(boundary[1]), id: boundary[0] }, window)
     : undefined
   return nextCursor === undefined ? { rows } : { rows, nextCursor }

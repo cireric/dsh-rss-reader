@@ -117,7 +117,7 @@ export const MUTATIONS = [
   // 正文 base 回落到请求 URL：301 换路径后相对图片会解析到旧地址（P1-1 的病象）。
   { id: 'article-正文base回落到请求URL', file: 'lib/article.js',
     judges: ['article.test.mjs'],
-    judgeTests: ['正文 base 用重定向落点 finalUrl：相对图片按落点解析，而不是请求 URL'],
+    judgeTests: ['正文 base 用重定向落点 finalUrl：相对图片与相对链接都按落点解析，而不是请求 URL'],
     from: 'extractArticle(result.body, result.finalUrl)',
     to: 'extractArticle(result.body, url)' },
   // 去掉落盘转义：message 里的换行会伪造日志行（发布前真机判据按行读）。
@@ -186,11 +186,11 @@ export const MUTATIONS = [
     from: "return 'refreshCount';", to: "return 'toggleRender';" },
   // 2026-11-21（ADR-0008）重锚：A 的候选改由宿主在库全量上求值，`before` 的闸门也在宿主里。
   // 客户端那条 `markAllPlan` 的过滤只剩搜索态 / 单条路径在用，判据换到宿主用例上。
-  { id: 'client-A 的范围阈值过滤', file: 'lib/endpoints.js',
-    judges: ['endpoint-mark-scope.test.mjs'],
-    judgeTests: ['范围标读：all + before 只标早于阈值的条目'],
-    from: 'if (filter.before !== undefined && recencyOf(record) >= filter.before)\n                continue;',
-    to: 'if (false)\n                continue;' },
+  { id: 'client-A 的范围阈值过滤', file: 'lib/store-sqlite.js',
+    judges: ['store-sqlite.test.mjs'],
+    judgeTests: ['M12/M13：upsert-subscription 保留 contentRevision，批量标读/撤销/删除不碰 texts，AFTER_CURSOR 走范围界定'],
+    from: "            if (filter.before !== undefined) {\n                conditions.push('i.recency < ?');\n                args.push(filter.before);\n            }",
+    to: "            if (false) {\n                conditions.push('i.recency < ?');\n                args.push(filter.before);\n            }" },
   // ⚠️ 2026-11-13（M4 01）重锚：判据从 discoverAndValidate 收进 limitsForCandidate 之后，
   // 「options.limits」变成了参数「limits」—— 旧 from 会报**未应用**（比幸存更隐蔽，pitfalls 二、2.7）。
   // 语义不变，仍是「只要可信目标就全都继承」；覆盖面从 addFeed 的首个有效源**扩到**发现列表，
@@ -323,7 +323,7 @@ export const MUTATIONS = [
   { id: 'dupes-只查这一页', file: 'lib/endpoints.js',
     judges: ['duplicates.test.mjs'],
     judgeTests: ['duplicateHints 端点：候选来自别的页、别的源；同源那条不报；读/星标互不影响'],
-    from: "const candidates = keys.size === 0 ? [] : ctx.store.itemsByLinkKeys([...keys]);",
+    from: "const candidates = keys.size === 0\n                ? []\n                : ctx.store.itemsByLinkKeys([...keys]).filter((row) => titles.has(row.feedId));",
     to: "const candidates = visible;" },
   // 升级回填必须**归一化**：直接把 link 原样写进 link_key，老条目会因为 ?utm_/#fragment 而永远匹配不上。
   // 判据是 v2→v5 的升级用例（夹具链接带 utm 与 fragment）。
@@ -1095,8 +1095,8 @@ export const MUTATIONS = [
   { id: 'endpoints-标读回包不带每源账目', file: 'lib/endpoints.js',
     judges: ['overview-scale.test.mjs', 'unread-accounting.test.mjs'],
     judgeTests: ['10 万行：标读回包（accountOf）也不物化全表，回包与 overview 同口径', '10 万行：cleanup 的候选集由 SQL 选（不再全表），且释放量与删除数如实', 'host：markRead / unmarkRead 的回包必须带 perFeedUnread（客户端在截断场景下只能靠它）'],
-    from: 'return ok({\n                    ...result.value,\n                    unread: account.unread,\n                    perFeedUnread: account.perFeedUnread,\n                    ...(account.unreadSplit === undefined ? {} : { unreadSplit: account.unreadSplit }),\n                });',
-    to: 'return ok({\n                    ...result.value,\n                    unread: account.unread,\n                    ...(account.unreadSplit === undefined ? {} : { unreadSplit: account.unreadSplit }),\n                });' },
+    from: 'return ok({\n                        ...result.value,\n                        unread: account.unread,\n                        perFeedUnread: account.perFeedUnread,\n                        ...(account.unreadSplit === undefined ? {} : { unreadSplit: account.unreadSplit }),\n                    });',
+    to: 'return ok({\n                        ...result.value,\n                        unread: account.unread,\n                        ...(account.unreadSplit === undefined ? {} : { unreadSplit: account.unreadSplit }),\n                    });' },
   // 客户端这一侧的承重点：回包到手必须**整体覆盖**。退回「只覆盖 unread」= 又用本地那份
   // 看不见全量的账当真相，与上面那条是同一个不变式的两端，各自都要有人看着。
   // from 照**编译产物**的真实形状写：lib/client.js:416-421 的 applyAccount，独立实测 OCCURRENCES=1。
@@ -1603,8 +1603,8 @@ export const MUTATIONS = [
     // 判据：tests/overview-paging.test.mjs 的「页边界正好压在 recency 打平组上」。
     // ⚠️ 2026-11-18 阶段 6：三个范围变体共用一个 AFTER_CURSOR 片段（ADR-0004 决定 4），
     // 锚点从「某个 SELECT 的 WHERE 尾巴」改成「这个常量本身」。
-    from: "const AFTER_CURSOR = '(i.recency < ? OR (i.recency = ? AND i.id > ?))'",
-    to: "const AFTER_CURSOR = '(i.recency < ? OR (i.recency = ? AND i.id < ?))'" },
+    from: "const AFTER_CURSOR = '(i.recency <= ? AND (i.recency < ? OR (i.recency = ? AND i.id > ?)))'",
+    to: "const AFTER_CURSOR = '(i.recency <= ? AND (i.recency < ? OR (i.recency = ? AND i.id < ?)))'" },
   { id: 'paging-游标不校验形状（垃圾当第一页）', file: 'lib/cursor.js',
     judges: ['overview-paging.test.mjs'],
     judgeTests: ['游标编解码：格式 "<recency>|<id>"，认不出的必须返回 undefined（不许当成从头开始）', 'overview：游标认不出时响亮拒绝（bad-request），绝不静默从头开始'],
@@ -1633,8 +1633,8 @@ export const MUTATIONS = [
     ],
     // 到底时还给游标 ⇒ 客户端一直显示「加载更多」，点下去得到空页（界面上的死按钮）。
     // 判据：tests/overview-paging.test.mjs 的「末页没有 nextCursor」。
-    // ⚠️ 2026-11-18 阶段 6：判尾搬进 src/item-page.ts；批次变量改名 fetched。
-    from: 'const nextCursor = lastDelivered >= 0 && (lastDelivered + 1 < fetched.length || !exhausted)',
+    // ⚠️ 2026-11-18 阶段 6：判尾搬进 src/item-page.ts；M11 改为显式 hasMoreKnown。
+    from: 'const nextCursor = lastDelivered >= 0 && hasMoreKnown',
     to: 'const nextCursor = lastDelivered >= 0' },
   // ── 一页条目：分页协议自己的失效面（2026-11-18 阶段 6 / ADR-0004）──────────────
   // 搬迁后这四条守的是**模块内部**的判定：围栏、孤儿过滤、判尾依据、JS 续页方向。
@@ -1669,7 +1669,7 @@ export const MUTATIONS = [
     ],
     // 代码注释点名的那条错法：拿「这一页取满/取不满」反推还有没有下一页。恰好取满的末页会多给一个
     // 游标 ⇒ 界面上是「加载更多」死按钮，点下去得到空页。
-    from: 'const nextCursor = lastDelivered >= 0 && (lastDelivered + 1 < fetched.length || !exhausted)',
+    from: 'const nextCursor = lastDelivered >= 0 && hasMoreKnown',
     to: 'const nextCursor = lastDelivered >= 0 && rows.length >= pageSize' },
   { id: 'page-JS 续页谓词方向写反', file: 'lib/item-page.js',
     judges: ['item-page.test.mjs', 'overview-paging.test.mjs'],
@@ -1717,8 +1717,8 @@ export const MUTATIONS = [
     judgeTests: ['not-ready 先于 unknown-endpoint：未就绪时任何名字都回 not-ready'],
     // 病象：守卫被绕过 ⇒ 存储没起来时先撞「未知端点」或直接抛错，而不是稳定回 not-ready。
     // 判据：endpoint-registry.test.mjs 的「not-ready 先于 unknown-endpoint」用例（三个名字都试）。
-    from: "            if (!target)\n                return fail('not-ready', '存储域尚未就绪，稍后重试');",
-    to: "            if (false)\n                return fail('not-ready', '存储域尚未就绪，稍后重试');" },
+    from: "                if (!target)\n                    return fail('not-ready', '存储域尚未就绪，稍后重试');",
+    to: "                if (false)\n                    return fail('not-ready', '存储域尚未就绪，稍后重试');" },
   // FR-02：单源刷新的存在性预检被绕过 ⇒ 未知 refreshFeedId 被交给 refreshNow，生命周期按
   // 「请求前被退订」的竞态兜底回 ran/0，界面会把「一个请求都没发」显示成「抓过了」。
   // 判据：endpoint-registry.test.mjs 的「未知 refreshFeedId ⇒ not-found，零请求」用例。
@@ -1951,7 +1951,7 @@ export const MUTATIONS = [
     judges: ['keyboard-routing.test.mjs'],
     judgeTests: ['C4-b 判定：弹层开着时按键被弹层守卫挡住（closest dialog/modal）'],
     // from 照产物 :1448 的真实字节（双引号包 selector、内层转义引号）——首版锚到 :1439 注释里的单引号形状，「改了不生效的行」照样全绿（幸存清单教训：注释不是判定）。
-    from: 'if (target.closest("[role=\\\"dialog\\\"], [aria-modal=\\\"true\\\"], dialog") !== null) return true;',
+    from: 'if (target.closest("[role=\\\"dialog\\\"], [role=\\\"alertdialog\\\"], [aria-modal=\\\"true\\\"], dialog") !== null) return true;',
     to: 'if (false) return true;' },
   { id: 'client-probe-isContentEditable', file: 'lib/client.js',
     judges: ['keyboard-routing.test.mjs'],
@@ -2408,8 +2408,8 @@ export const MUTATIONS = [
     // 「窗内标读后数字被打回全量」在界面上正是本票要修的病象（验收 12 翻红）。
     // ⚠️ 2026-11-20（R1 04）重锚：视野从 accountWindow 扩成 accountFrame（窗口 + todayFrom），
     // 对应产物是 `accountOf(target, outcome.accountFrame)`。语义不变：dispatch 不传视野 ⇒ 账目回全量。
-    from: 'const account = accountOf(target, outcome.accountFrame);',
-    to: 'const account = accountOf(target);' },
+    from: 'const account = accountOf(live, outcome.accountFrame);',
+    to: 'const account = accountOf(live);' },
   { id: '显示窗-账目SQL忽略窗口', file: 'lib/store-sqlite.js',
     judges: ['store-contract.test.mjs', 'time-window-endpoints.test.mjs'],
     judgeTests: ['unreadPerFeed：带窗时与窗口取数同一判据（无日期不进窗），键域不变、各源之和 = 窗内总数', 'overview 带窗账目：只算窗内未读，键域 = feeds 表（0 未读留键），各源之和 = 总未读'],
@@ -3294,8 +3294,8 @@ export const MUTATIONS = [
   { id: 'history-文章页放行内网', file: 'lib/backfill.js',
     judges: ['backfill.test.mjs'],
     judgeTests: ['A12 私网：归档页按可信目标放行，文章页 127.0.0.1 被真实抓取层拒绝并进失败清单'],
-    from: '            maxBytes: config.articleMaxBytes,\n        });',
-    to: '            maxBytes: config.articleMaxBytes,\n            trustedTarget: true,\n        });' },
+    from: '            maxBytes: config.articleMaxBytes,\n        }, deps.signal);',
+    to: '            maxBytes: config.articleMaxBytes,\n            trustedTarget: true,\n        }, deps.signal);' },
 
   // deadline 失效：单轮 120s 预算不再拦住后续请求。A11 的假时钟到点后本应停在 3 篇，
   // 变异后 5 篇全抓、stoppedBy 缺省 —— 这条守的是「预算真的在请求前检查」。
@@ -3537,8 +3537,8 @@ export const MUTATIONS = [
   { id: 'translate-取消确认仍发请求', file: 'lib/client.js',
     judges: ['translate-confirm.test.mjs'],
     judgeTests: ['R7 06 首次点「译」：确认框写清路由与字符数；取消零副作用'],
-    from: '\t\t\tconst cancelTranslate = () => {\n\t\t\t\tif (get().translateConfirm === void 0) return;\n\t\t\t\tset({ translateConfirm: void 0 });\n\t\t\t};',
-    to: '\t\t\tconst cancelTranslate = () => {\n\t\t\t\tif (get().translateConfirm === void 0) return;\n\t\t\t\tset({ translateConfirm: void 0 });\n\t\t\t\tvoid beginSession("fresh");\n\t\t\t};' },
+    from: '\t\t\tconst cancelTranslate = () => {\n\t\t\t\tconfirmToken += 1;\n\t\t\t\tif (get().translateConfirm === void 0) return;\n\t\t\t\tset({ translateConfirm: void 0 });\n\t\t\t};',
+    to: '\t\t\tconst cancelTranslate = () => {\n\t\t\t\tconfirmToken += 1;\n\t\t\t\tif (get().translateConfirm === void 0) return;\n\t\t\t\tset({ translateConfirm: void 0 });\n\t\t\t\tvoid beginSession("fresh");\n\t\t\t};' },
   // 「继续翻译」不把已译块放进 settled：点一次继续会把前几批原样重发，用户为同一段文字付第二遍钱。
   // 判据是中止用例里「继续只补剩余块，已译块不重发」。
   { id: 'translate-继续重发已译块', file: 'lib/client.js',
@@ -3767,7 +3767,7 @@ export const MUTATIONS = [
   // from 照 lib/client.js 的产物字节写；`hideNamespace` 在这个对象字面量里是简写属性。
   { id: 'client-探索隐藏失败静默', file: 'lib/client.js',
     judges: ['explore-hide-failure.test.mjs'],
-    judgeTests: ['F2：探索页隐藏站点写盘失败 ⇒ 全局 error 必须给出「隐藏站点失败」'],
+    judgeTests: ['F2：探索页隐藏站点写盘失败 ⇒ error 通知必须给出「隐藏站点失败」'],
     from: '\t\t\t\tsaveRsshubHideNsfw: settingsActions.saveRsshubHideNsfw,\n\t\t\t\thideNamespace\n\t\t\t});',
     to: '\t\t\t\tsaveRsshubHideNsfw: settingsActions.saveRsshubHideNsfw,\n\t\t\t\thideNamespace: settingsActions.hideRsshubNamespace\n\t\t\t});' },
 
@@ -4020,8 +4020,8 @@ export const MUTATIONS = [
   { id: 'dispatch-DomainError 当成 internal', file: 'lib/endpoints.js',
     judges: ['endpoint-registry.test.mjs'],
     judgeTests: ['createDispatch 单点拦截 DomainError，非预期异常仍兜成 internal'],
-    from: 'if (error instanceof DomainError)\n                return fail(error.code, error.message);',
-    to: 'if (false)\n                return fail(error.code, error.message);' },
+    from: 'if (error instanceof DomainError)\n                    return fail(error.code, error.message);',
+    to: 'if (false)\n                    return fail(error.code, error.message);' },
   // ── config.json 唯一写口（2026-11-30，架构改进候选 1）────────────────────
   // updateConfigFile 若退化成「不读旧文件、只拿空基线」，连续两次改不同键时后一次会把
   // 前一次整份盖掉。判据在 tests/config-file-update.test.mjs 的第一、二条。
@@ -4234,4 +4234,102 @@ export const MUTATIONS = [
     judgeTests: ['settings.json：合法通过；损坏拒绝恢复且保持只读不改名隔离'],
     from: "    if (!quarantine)\n        return { status: 'corrupt', reason };",
     to: "    if (false)\n        return { status: 'corrupt', reason };" },
+  // ── P1 第一批（M5–M8）新增变异 ───────────────────────────────────────────
+  { id: 'fetch-SSRF漏掉IPv6过渡段', file: 'lib/feed/fetch.js',
+    judges: ['fetch.test.mjs'],
+    judgeTests: ['出网策略：协议与内网段的判定'],
+    from: '        const nat64 = groups[0] === 0x0064 && groups[1] === 0xff9b && groups[2] === 0\n            && groups[3] === 0 && groups[4] === 0 && groups[5] === 0;',
+    to: '        const nat64 = false;' },
+  { id: 'fetch-SSRF漏掉保留IPv4段', file: 'lib/feed/fetch.js',
+    judges: ['fetch.test.mjs'],
+    judgeTests: ['出网策略：协议与内网段的判定'],
+    from: '    if (a === 192 && b === 0 && c === 0)\n        return true; // 192.0.0.0/24 IETF 协议保留',
+    to: '    if (false)\n        return true; // 192.0.0.0/24 IETF 协议保留' },
+  { id: 'rsshub-buildRoute原型链穿透', file: 'lib/rsshub.js',
+    judges: ['rsshub.test.mjs'],
+    judgeTests: ['原型链防护：buildRoute 不读取原型属性，matchSource 不污染原型'],
+    from: '            const value = Object.hasOwn(params, required[1]) ? params[required[1]] : undefined;',
+    to: '            const value = params[required[1]];' },
+  { id: 'unread-原型链键穿透', file: 'lib/unread.js',
+    judges: ['unread-accounting.test.mjs'],
+    judgeTests: ['原型链防护：countUnreadPerFeed 不把 toString / constructor 计入未读账目'],
+    from: '        if (!Object.hasOwn(unread, item.feedId))\n            continue;',
+    to: '        if (unread[item.feedId] === undefined)\n            continue;' },
+  { id: 'tools-cursor不限长', file: 'lib/tools.js',
+    judges: ['tools.test.mjs'],
+    judgeTests: ['M7：schema required、cursor 上限、feedId/articleFailure 截断与审批提示清洗'],
+    from: '            if (rawCursor !== undefined && rawCursor.length > CURSOR_MAX_CHARS) {',
+    to: '            if (false) {' },
+  { id: 'tools-审批提示不清洗控制字符', file: 'lib/tools.js',
+    judges: ['tools.test.mjs'],
+    judgeTests: ['M7：schema required、cursor 上限、feedId/articleFailure 截断与审批提示清洗'],
+    from: "            ? args.itemId.replace(/[\\u0000-\\u001f\\u007f-\\u009f]+/g, ' ').trim()",
+    to: '            ? args.itemId.trim()' },
+  { id: 'client-正文图片跳过协议白名单', file: 'lib/client.js',
+    judges: ['scroll-dom.test.mjs'],
+    judgeTests: ['正文图片：非 http(s) 协议（javascript: / data:）不渲染 img 元素（M8）'],
+    from: '\t\t\t\tconst src = typeof block["src"] === "string" ? httpUrlOrEmpty(block["src"]) : "";',
+    to: '\t\t\t\tconst src = typeof block["src"] === "string" ? block["src"] : "";' },
+  { id: 'opml-放行非http协议xmlUrl', file: 'lib/opml.js',
+    judges: ['opml.test.mjs'],
+    judgeTests: ['M8 安全加固：非 http(s) 协议过滤、HTML 数字实体解码与深嵌套防护'],
+    from: '                const safeXmlUrl = httpUrlOrEmpty(xmlUrl);',
+    to: '                const safeXmlUrl = xmlUrl;' },
+  // ── P1 第二批（M9–M11）新增变异 ───────────────────────────────────────────
+  { id: 'teardown-不等在途端点就关库', file: 'lib/lifecycle.js',
+    judges: ['teardown-race.test.mjs'],
+    judgeTests: ['在途写端点受 teardown 排空保护：stop 等它落定再关库，且完成时不向已关闭句柄算账（M9）'],
+    from: '        while (activeDispatches.size > 0) {\n            await Promise.allSettled([...activeDispatches]);\n        }',
+    to: '        void activeDispatches;' },
+  { id: 'endpoints-回包算账不重检ready', file: 'lib/endpoints.js',
+    judges: ['teardown-race.test.mjs'],
+    judgeTests: ['在途写端点受 teardown 排空保护：stop 等它落定再关库，且完成时不向已关闭句柄算账（M9）'],
+    from: "                    const live = deps.ready();\n                    if (!live)\n                        return fail('not-ready', '存储域尚未就绪，稍后重试');",
+    to: '                    const live = target;' },
+  { id: 'nav-feeds视图放行阅读快捷键', file: 'lib/client.js',
+    judges: ['keyboard-routing.test.mjs'],
+    judgeTests: ['M10：feeds 视图屏蔽 V/r/s/m/A；alertdialog 拦截输入；aria-modal 屏蔽背景快捷键'],
+    from: '\t\tfunction isNonReadingView(view) {\n\t\t\treturn view === "feeds" || view === "settings" || view === "explore" || view === "sourcePack";',
+    to: '\t\tfunction isNonReadingView(view) {\n\t\t\treturn view === "settings" || view === "explore" || view === "sourcePack";' },
+  { id: 'rsshub-串行写读旧快照', file: 'lib/client.js',
+    judges: ['explore-hide-failure.test.mjs'],
+    judgeTests: ['M10：连续两次 hideRsshubNamespace 串行执行均基于最新快照保留两者'],
+    from: '\t\t\t\tconst run = rsshubChain.then(async () => {\n\t\t\t\t\tconst payload = build(get().rsshubSettings);',
+    to: '\t\t\t\tconst prebuilt = build(get().rsshubSettings);\n\t\t\t\tconst run = rsshubChain.then(async () => {\n\t\t\t\t\tconst payload = prebuilt;' },
+  { id: 'payload-日期进位放行', file: 'lib/endpoint-payloads.js',
+    judges: ['endpoint-payloads.test.mjs'],
+    judgeTests: ['显示窗时刻拒绝日历进位（2026-02-30 不得滚成 3 月 2 日，M11）'],
+    from: '    return !Number.isNaN(time) && new Date(time).toISOString() === value;',
+    to: '    return !Number.isNaN(time);' },
+  { id: 'mark-all包含孤儿条目', file: 'lib/endpoints.js',
+    judges: ['endpoint-mark-scope.test.mjs'],
+    judgeTests: ['范围标读：all 不计数也不篡改已退订源的孤儿条目（M11）'],
+    from: '    const scopedFeedIds = feedIds ?? knownFeedIds;',
+    to: '    const scopedFeedIds = feedIds;' },
+  { id: 'dupes-暴露退订源孤儿', file: 'lib/endpoints.js',
+    judges: ['duplicates.test.mjs'],
+    judgeTests: ['duplicateHints 端点：已退订源的孤儿条目不得作为候选暴露（M11）'],
+    from: '                : ctx.store.itemsByLinkKeys([...keys]).filter((row) => titles.has(row.feedId));',
+    to: '                : ctx.store.itemsByLinkKeys([...keys]);' },
+  // ── P1 Batch C (M12 / M13) ───────────────────────────────────────────
+  { id: 'feed-intent-重导清contentRevision', file: 'lib/feed-intent.js',
+    judges: ['store-sqlite.test.mjs'],
+    judgeTests: ['M12/M13：upsert-subscription 保留 contentRevision，批量标读/撤销/删除不碰 texts，AFTER_CURSOR 走范围界定'],
+    from: '                contentRevision: previous?.contentRevision,',
+    to: '                contentRevision: undefined,' },
+  { id: 'settings-保存不清warning', file: 'lib/settings-control.js',
+    judges: ['settings-endpoints.test.mjs'],
+    judgeTests: ['M12：save() 与 resetToDefaults() 成功落盘后清除旧的 warning'],
+    from: '        // 已成功落盘覆盖旧文件：此前的读取/隔离/未知键告警不再代表磁盘现状。\n        warning = undefined;',
+    to: '        // 已成功落盘覆盖旧文件：此前的读取/隔离/未知键告警不再代表磁盘现状。' },
+  { id: 'backfill-remaining双重扣减', file: 'lib/backfill.js',
+    judges: ['backfill.test.mjs'],
+    judgeTests: ['M12：循环内命中 seenIds 不得对 remaining 双重扣减'],
+    from: '    const remaining = Math.max(0, matchedLinks.length - initialExisting - attempted);',
+    to: '    const remaining = Math.max(0, matchedLinks.length - existing - attempted);' },
+  { id: 'fetch-忽略ContentType字符集', file: 'lib/feed/fetch.js',
+    judges: ['fetch.test.mjs'],
+    judgeTests: ['解码与资源清理：Content-Type 与 meta charset 生效，302/304/非2xx 取消响应体'],
+    from: '    const headerCharset = contentType\n        ? /;\\s*charset\\s*=\\s*["\']?([A-Za-z0-9._-]+)["\']?/i.exec(contentType)?.[1]?.toLowerCase()\n        : undefined;',
+    to: '    const headerCharset = undefined;' },
 ]

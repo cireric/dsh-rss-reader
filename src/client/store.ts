@@ -658,6 +658,7 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
   }
 
   let listVersion = 0
+  let duplicatesVersion = 0
   /**
    * 拉一次跨源重复提示（M5 03）。
    *
@@ -666,6 +667,7 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
    * 失败只留痕不弹错：提示是附加信息，不该让列表红一次。
    */
   const refreshDuplicateHints = (): void => {
+    const version = ++duplicatesVersion
     const itemIds = state.items.slice(0, 200).map((item) => item.id)
     if (itemIds.length === 0) {
       if (Object.keys(state.duplicates).length > 0) set({ duplicates: {} })
@@ -673,6 +675,7 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
     }
     void deps.rpc('duplicateHints', { itemIds })
       .then((result) => {
+        if (version !== duplicatesVersion) return
         const next: Record<string, DuplicateHintView['others']> = {}
         for (const hint of result.hints ?? []) next[hint.itemId] = hint.others
         set({ duplicates: next })
@@ -949,6 +952,8 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
     // 本地冷却时刻随面板关闭一起丢掉（重开是新的会话）。刷新结果自 FR-03 05 起是通知，
     // 由下面的 clearNotices() 一并清掉，不再有常驻结果行。
     clearFeedRefreshCountdown()
+    clearUndo()
+    searchActions.abort()
     if (Object.keys(state.feedRefreshNextAt).length > 0) set({ feedRefreshNextAt: {} })
     // 通知是**面板会话**的一部分：卸载后重开必须是干净的一屏，也不许留下 10 秒后才来改
     // 已卸载面板 state 的定时器。与上面的写盘 / 冷却复位同一个 cleanup，但职责分开。
@@ -1028,7 +1033,7 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
 
   // 列表域工厂：setFilter 要清搜索结果（reset 只能经搜索域的入口），所以建在搜索域之后；
   // 导航域又反过来借它的 setFilter / relocateSelection —— 工厂之间只传闭包，不含执行期副作用。
-  const { actions: listActions, relocateSelection, clearFeedRefreshCountdown } = createListActions({
+  const { actions: listActions, relocateSelection, clearFeedRefreshCountdown, clearUndo } = createListActions({
     get, set, persistView, rpc: deps.rpc, log: deps.log,
     now: deps.now, setTimeout: deps.setTimeout, clearTimeout: deps.clearTimeout, open: deps.open,
     rememberSelection,

@@ -277,4 +277,41 @@ export interface ReaderStore {
    * **不自己再归一化一遍**（否则同一个规则会有两份写法）。
    */
   itemsByLinkKeys(keys: readonly string[]): DuplicateRow[]
+
+  /**
+   * 按范围/窗口/条件直查未读条目 id（ADR-0008 / 零迁移性能优化）。
+   *
+   * 只读 items 列、不关联 texts，避免范围标读与 dryRun 在大库下分页物化整表正文。
+   * 传空 `feedIds` 数组 = 空结果，绝不回落成全库。
+   */
+  selectUnreadIdsForScope(filter: {
+    readonly feedIds?: readonly string[]
+    readonly tagId?: string
+    readonly window?: DisplayWindowBounds
+    readonly before?: string
+    readonly skipKept?: boolean
+    readonly starred?: boolean
+  }): string[]
+
+  /**
+   * 单事务批量标已读（不碰 texts 表、跳过已读行、同步清 keptUnread）。
+   * 返回本次真正改为已读的 id 列表，供撤销条与 changed 计数使用。
+   */
+  markItemsRead(
+    itemIds: readonly string[],
+    readAt: string,
+    options?: { readonly skipKept?: boolean; readonly before?: string },
+  ): Promise<string[]>
+
+  /**
+   * 单事务批量撤销已读（不碰 texts 表、跳过本就未读的行）。
+   * 返回本次真正改为未读的条数。
+   */
+  unmarkItemsRead(itemIds: readonly string[]): Promise<number>
+
+  /**
+   * 单事务批量删除条目（子表由 FK CASCADE 清理）。
+   * 返回实际删除的条数。
+   */
+  deleteItems(itemIds: readonly string[]): Promise<number>
 }

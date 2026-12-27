@@ -362,6 +362,64 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): MemoryStore
       }
       return rows
     },
+
+    selectUnreadIdsForScope: (filter) => {
+      if (filter.feedIds !== undefined && filter.feedIds.length === 0) return []
+      const allowedFeeds = filter.feedIds === undefined ? undefined : new Set(filter.feedIds)
+      const matched: Array<[string, ItemRecord]> = []
+      for (const [id, record] of items.entries()) {
+        if (record.readAt !== undefined) continue
+        if (allowedFeeds !== undefined && !allowedFeeds.has(record.feedId)) continue
+        if (filter.tagId !== undefined && !(itemTagIds.get(id) ?? []).includes(filter.tagId)) continue
+        if (filter.window !== undefined && !inDisplayWindow(record, filter.window)) continue
+        if (filter.skipKept === true && record.keptUnread === true) continue
+        if (filter.starred === true && record.starred !== true) continue
+        if (filter.before !== undefined && recencyOf(record) >= filter.before) continue
+        matched.push([id, record])
+      }
+      matched.sort(([idA, a], [idB, b]) =>
+        recencyOf(b).localeCompare(recencyOf(a)) || idA.localeCompare(idB))
+      return matched.map(([id]) => id)
+    },
+
+    markItemsRead: async (itemIds, readAt, options) => {
+      const changedIds: string[] = []
+      for (const itemId of itemIds) {
+        const existing = items.get(itemId)
+        if (existing === undefined || existing.readAt !== undefined) continue
+        if (options?.skipKept === true && existing.keptUnread === true) continue
+        if (options?.before !== undefined && recencyOf(existing) >= options.before) continue
+        const next: ItemRecord = { ...existing, readAt }
+        delete next.keptUnread
+        items.set(itemId, next)
+        changedIds.push(itemId)
+      }
+      return changedIds
+    },
+
+    unmarkItemsRead: async (itemIds) => {
+      let changed = 0
+      for (const itemId of itemIds) {
+        const existing = items.get(itemId)
+        if (existing === undefined || existing.readAt === undefined) continue
+        const next: ItemRecord = { ...existing }
+        delete next.readAt
+        items.set(itemId, next)
+        changed += 1
+      }
+      return changed
+    },
+
+    deleteItems: async (itemIds) => {
+      let deleted = 0
+      for (const itemId of itemIds) {
+        if (!items.delete(itemId)) continue
+        progress.delete(itemId)
+        itemTagIds.delete(itemId)
+        deleted += 1
+      }
+      return deleted
+    },
   }
 
   return store

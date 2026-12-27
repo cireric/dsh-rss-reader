@@ -242,6 +242,10 @@ export function createListActions(host: ListActionHost) {
       undoExpiry = undefined
     }
   }
+  const clearUndo = (): void => {
+    clearUndoExpiry()
+    if (get().undo !== undefined) set({ undo: undefined })
+  }
   const armUndoExpiry = (): void => {
     clearUndoExpiry()
     undoExpiry = setTimeout(() => {
@@ -292,10 +296,13 @@ export function createListActions(host: ListActionHost) {
    */
   const shiftPerFeedUnread = (ids: readonly string[], delta: number): Record<string, number> => {
     const state = get()
+    const idSet = new Set(ids)
     const next: Record<string, number> = { ...state.perFeedUnread }
-    for (const id of ids) {
-      const feedId = state.items.find((item) => item.id === id)?.feedId
-      if (feedId === undefined || next[feedId] === undefined) continue
+    // 一次遍历 items 配合 Set 查找，避免大批量标读/撤销时退化为 O(N×M)。
+    for (const item of state.items) {
+      if (!idSet.has(item.id)) continue
+      const feedId = item.feedId
+      if (next[feedId] === undefined) continue
       next[feedId] = Math.max(0, next[feedId] + delta)
     }
     return next
@@ -541,10 +548,11 @@ export function createListActions(host: ListActionHost) {
         },
         optimistic: () => {
           if (optimisticIds.length === 0) return
+          const optimisticSet = new Set(optimisticIds)
           // 乐观更新只覆盖**已加载**的可见条目：读者眼前先变，未加载的由宿主处理。
           // 账目也按这一批当场减 —— 左栏角标要跟手；回包随后按宿主全量整体覆盖（不变量 ①）。
           set({
-            items: get().items.map((item) => (optimisticIds.includes(item.id) ? { ...item, readAt: stamp } : item)),
+            items: get().items.map((item) => (optimisticSet.has(item.id) ? { ...item, readAt: stamp } : item)),
             unread: Math.max(0, get().unread - optimisticIds.length),
             perFeedUnread: shiftPerFeedUnread(optimisticIds, -1),
           })
@@ -573,8 +581,9 @@ export function createListActions(host: ListActionHost) {
       endpoint: 'markRead',
       payload: { itemIds: ids, skipKept: true, before },
       optimistic: () => {
+        const idSet = new Set(ids)
         set({
-          items: get().items.map((item) => (ids.includes(item.id) ? { ...item, readAt: stamp } : item)),
+          items: get().items.map((item) => (idSet.has(item.id) ? { ...item, readAt: stamp } : item)),
           unread: Math.max(0, get().unread - ids.length),
           // 乐观更新也要带上每源账目：否则从按下 A 到宿主回包之间，左栏角标停在旧数上。
           // 基线用宿主下发的那份（含截断之外的账），只按本批 ids 增量减。
@@ -604,10 +613,11 @@ export function createListActions(host: ListActionHost) {
       endpoint: 'unmarkRead',
       payload: { itemIds: undo.ids },
       optimistic: () => {
+        const undoSet = new Set(undo.ids)
         clearUndoExpiry()
         set({ undo: undefined })
         set({
-          items: get().items.map((item) => (undo.ids.includes(item.id) ? { ...item, readAt: undefined } : item)),
+          items: get().items.map((item) => (undoSet.has(item.id) ? { ...item, readAt: undefined } : item)),
           perFeedUnread: shiftPerFeedUnread(undo.ids, 1),
         })
       },
@@ -1211,5 +1221,7 @@ export function createListActions(host: ListActionHost) {
     relocateSelection,
     /** 面板卸载时清掉冷却倒计时（FR-02 §3.8：不留泄漏的定时器）。 */
     clearFeedRefreshCountdown,
+    /** 面板卸载时清掉撤销条及其 5s 定时器。 */
+    clearUndo,
   }
 }

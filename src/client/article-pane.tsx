@@ -326,7 +326,7 @@ function ArticleBlockView({ block, onOpenImage }: {
   const inline = (fallback: string): ReactNode => runs === undefined ? fallback : <InlineRunsView runs={runs} />
 
   if (kind === 'img') {
-    const src = typeof block['src'] === 'string' ? block['src'] : ''
+    const src = typeof block['src'] === 'string' ? httpUrlOrEmpty(block['src']) : ''
     if (src === '') return null
     const alt = typeof block['alt'] === 'string' ? block['alt'] : ''
     const caption = typeof block['caption'] === 'string' ? block['caption'] : ''
@@ -557,9 +557,11 @@ function Lightbox({ src, onClose }: {
   src: string
   onClose: () => void
 }): ReactNode {
+  const safeSrc = httpUrlOrEmpty(src)
+  if (safeSrc === '') return null
   return (
     <div
-      {...{ [LIGHTBOX_ATTR]: src }}
+      {...{ [LIGHTBOX_ATTR]: safeSrc }}
       role="region"
       aria-label="图片查看"
       // tabIndex 让覆盖层可聚焦：读者用鼠标点进来之后 Esc 仍要有落点可发（与浮窗同一条约定）。
@@ -577,7 +579,7 @@ function Lightbox({ src, onClose }: {
       }}
     >
       <img
-        src={src}
+        src={safeSrc}
         alt=""
         // 与正文图同一条策略（2026-11-21 防盗链回归）：见正文图那段注释。
         // 两处必须一致 —— 各写一个会出现「正文能显示、点开却失败」。
@@ -592,7 +594,7 @@ function Lightbox({ src, onClose }: {
         }}
       />
       <a
-        href={src}
+        href={safeSrc}
         target="_blank"
         rel="noreferrer"
         // 与正文图同一条策略：新标签打开也是一次请求，策略不一致会让「正文能看、点原图打不开」。

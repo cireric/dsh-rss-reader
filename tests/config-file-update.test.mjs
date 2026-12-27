@@ -12,7 +12,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -134,4 +134,16 @@ test('守门：src/** 只有 storage/config-file.ts 能 import writeConfigFile�
     .filter((file) => IMPORTS_WRITE.test(readFileSync(file, 'utf8')))
     .map((file) => relative(SRC, file))
   assert.deepEqual(offenders, [], '生产代码只能经 updateConfigFile 写 config.json：' + offenders.join(', '))
+})
+
+test('原型链防护：config.json 含 __proto__ 源 ID 时拒绝装载且不污染原型', () => {
+  const { dir, path } = tempConfig()
+  try {
+    // JSON.stringify 不会序列化普通对象的 __proto__；直接手写原始文本模拟恶意文件
+    writeFileSync(path, '{"version":1,"feeds":{"__proto__":{"url":"https://evil.example/feed.xml","title":"Evil"}}}')
+    assert.throws(() => readConfigFile(path), /源 ID 不合法：__proto__/)
+    assert.equal(({}).url, undefined, 'Object.prototype 不得被污染')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

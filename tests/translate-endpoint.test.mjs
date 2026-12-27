@@ -335,3 +335,21 @@ test('TR-03 durationMs：从发起 stream 到 finish 的墙钟，受控时钟钉
   assert.equal(result.value.durationMs, 234)
   assert.ok(result.value.durationMs > 0, 'spec §5：durationMs 存在且为正')
 })
+
+test('M9 外部 signal 提前中止时返回 cancelled（而非 timeout）', async () => {
+  const external = new AbortController()
+  const hangingLlm = fakeLlm([], { never: true })
+  const pending = translateBatch(PAYLOAD, {
+    services: {
+      llm: hangingLlm,
+      sessionController: { modelCatalog: async () => ({ default: { provider: 'p', model: 'm' } }) },
+      agentDefaultModel: route(),
+    },
+    deadlineMs: 5000,
+    signal: external.signal,
+  })
+  setTimeout(() => external.abort(), 15)
+  const result = await pending
+  assert.equal(result.ok, false)
+  assert.equal(result.error.code, 'cancelled', '外部取消必须区分于模型 timeout')
+})

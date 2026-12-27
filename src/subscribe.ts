@@ -83,10 +83,12 @@ async function validateOne(
     return { url: feedUrl, ok: false, reason: '校验请求收到了 304（不应发生）' }
   }
 
-  const parsed = parseFeed(fetched.body, feedUrl)
+  const finalUrl = fetched.finalUrl ?? feedUrl
+  const parsed = parseFeed(fetched.body, finalUrl)
   if (parsed.format === 'unknown') {
-    // 不是 feed —— 也许用户给的是**站点首页**：按 §3.1 找它自己声明的 feed（auto-discovery）
-    return await discoverAndValidate(feedUrl, fetched.body, options, fetchImpl)
+    // 不是 feed —— 也许用户给的是**站点首页**：按 §3.1 找它自己声明的 feed（auto-discovery）。
+    // 相对链接按重定向落点 finalUrl 解析，但信任继承仍绑定用户给的 feedUrl（防 302 越权升级信任）。
+    return await discoverAndValidate(feedUrl, finalUrl, fetched.body, options, fetchImpl)
   }
   return {
     url: feedUrl,
@@ -106,11 +108,12 @@ async function validateOne(
  */
 async function discoverAndValidate(
   pageUrl: string,
+  finalUrl: string,
   html: string,
   options: SubscribeOptions,
   fetchImpl: typeof fetchFeed,
 ): Promise<SubscribeOutcome> {
-  const candidates = discoverFeedUrls(html, pageUrl)
+  const candidates = discoverFeedUrls(html, finalUrl)
   if (candidates.length === 0) {
     return { url: pageUrl, ok: false, reason: '不是可识别的 feed（RSS 2.0 / RSS 1.0 / Atom 皆不匹配），页面里也没声明 feed' }
   }

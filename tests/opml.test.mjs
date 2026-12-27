@@ -100,3 +100,25 @@ test('导出 → 导入 往返：订阅集合与分组保持不变', () => {
     if (feed.folder !== undefined) assert.equal(found.folder, feed.folder, feed.url + ' 的分组在往返中变了')
   }
 })
+
+test('M8 安全加固：非 http(s) 协议过滤、HTML 数字实体解码与深嵌套防护', () => {
+  const opml = '<?xml version="1.0" encoding="UTF-8"?><opml version="2.0"><body>'
+    + '<outline text="Bad JS" xmlUrl="javascript:alert(1)" />'
+    + '<outline text="Bad Data" xmlUrl="data:text/xml,&lt;rss/&gt;" />'
+    + '<outline text="A &#8217; B" title="A &#8217; B" xmlUrl="https://ok.example/feed.xml" htmlUrl="javascript:alert(2)" />'
+    + '</body></opml>'
+  const result = parseOpml(opml)
+  assert.equal(result.subscriptions.length, 1, '只有合法 http(s) 的 xmlUrl 允许通过')
+  assert.equal(result.subscriptions[0].xmlUrl, 'https://ok.example/feed.xml')
+  assert.equal(result.subscriptions[0].title, 'A ’ B', 'HTML 数字实体 &#8217; 应正确解码')
+  assert.equal(result.subscriptions[0].htmlUrl, undefined, '非 http(s) 的 htmlUrl 必须归一为 undefined')
+  assert.equal(result.skipped.length, 2, 'javascript: 与 data: 的 xmlUrl 都必须进入 skipped')
+
+  const nested = '<opml version="2.0"><body>'
+    + '<outline text="d">'.repeat(270)
+    + '</outline>'.repeat(270)
+    + '</body></opml>'
+  const deepResult = parseOpml(nested)
+  assert.deepEqual(deepResult.subscriptions, [])
+  assert.ok(deepResult.skipped.length > 0, '深嵌套 XML 必须被安全拒绝并给出跳过原因')
+})

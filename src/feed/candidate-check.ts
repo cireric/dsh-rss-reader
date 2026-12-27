@@ -24,7 +24,7 @@ export async function checkCandidate(
   const attempt = await fetchImpl(candidate, {}, limits)
   if (attempt.kind === 'failed') return { ok: false, reason: attempt.reason }
   if (attempt.kind === 'not-modified') return { ok: false, reason: '校验请求收到了 304（不应发生）' }
-  const parsed = parseFeed(attempt.body, candidate)
+  const parsed = parseFeed(attempt.body, attempt.finalUrl ?? candidate)
   if (parsed.format === 'unknown') return { ok: false, reason: NOT_A_FEED_REASON }
   return { ok: true, title: parsed.title, format: parsed.format, itemCount: parsed.items.length }
 }

@@ -70,7 +70,7 @@ function isTypingTarget(target: EventTarget | null): boolean {
   if (!isElementNode(target)) return false
   try {
     if (target.isContentEditable) return true
-    if (target.closest('[role="dialog"], [aria-modal="true"], dialog') !== null) return true
+    if (target.closest('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog') !== null) return true
     const tag = target.tagName
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true
   } catch (error) {
@@ -111,6 +111,8 @@ export function routeKey(event: KeyboardEvent, ctx: KeyRoutingCtx): void {
   // 面板没真正显示时不响应，否则你在对话里按 j/k 会去动一个看不见的列表。
   // 用 getClientRects().length 判可见：display:none 或未挂载时为 0，且不受定位方式影响。
   if (ctx.root === null || ctx.root.getClientRects().length === 0) return
+  // 模态确认框开启时屏蔽全部背景快捷键（ConfirmDialog 自己负责 Esc 与 Tab 循环）
+  if (ctx.root.querySelector('[aria-modal="true"]') !== null) return
   if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return
   const store = ctx.store
   const view = store.get().view

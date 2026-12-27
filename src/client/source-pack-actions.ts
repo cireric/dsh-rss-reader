@@ -141,20 +141,25 @@ function withSnapshot(state: SourcePackState, snapshot: SourcePackSnapshot): Sou
 
 export function createSourcePackActions(host: SourcePackActionHost) {
   const { get, set, rpc, now, reload, notify, enterManagement } = host
+  let loadVersion = 0
+  let probeVersion = 0
 
   const load = async (): Promise<void> => {
     const current = get().sourcePack
     if (current === undefined) return
+    const version = ++loadVersion
     // 不在重取开始时清 loadError：常驻红字只由**同类取数成功**清空（ADR-0012），
     // 否则一次失败的重试会让「为什么空着」在请求在飞时先消失再回来。
     set({ sourcePack: { ...current, loading: true } })
     try {
       const result = await rpc('sourcePack')
+      if (version !== loadVersion) return
       const state = get().sourcePack
       if (state === undefined) return
       // 清单回包落地 = 同类取数成功：清掉上一次的常驻失败说明。
       set({ sourcePack: { ...withSnapshot(state, result.sourcePack), loadError: undefined } })
     } catch (failure) {
+      if (version !== loadVersion) return
       const state = get().sourcePack
       if (state === undefined) return
       // 取数失败不是「空清单」：错误原样留在视图里，不弹通知。
@@ -175,6 +180,7 @@ export function createSourcePackActions(host: SourcePackActionHost) {
    */
   const openSourcePack = (): void => {
     if (!enterManagement('sourcePack')) return
+    probeVersion += 1
     // 保留上一次的清单，打开时后台刷新：79+ 条不算大，但「每次打开都先闪一屏空清单」是可感知的。
     const existing = get().sourcePack
     set({
@@ -182,7 +188,9 @@ export function createSourcePackActions(host: SourcePackActionHost) {
         ? emptySourcePack()
         : {
             ...existing, loading: true,
-            formOpen: false, probe: undefined, probing: false, saving: false,
+            formOpen: false, probe: undefined, probing: false,
+            // 保留 saving：在飞保存不应因切走重开而被重置为 false
+            saving: existing.saving,
             editing: undefined,
             // 不清 importing：离开视图不会中止在飞请求，重开时必须如实显示「导入中…」。
             importReport: undefined,
@@ -204,6 +212,7 @@ export function createSourcePackActions(host: SourcePackActionHost) {
   }
 
   const openSourcePackForm = (): void => {
+    probeVersion += 1
     const state = get().sourcePack
     if (state === undefined) return
     set({
@@ -215,6 +224,7 @@ export function createSourcePackActions(host: SourcePackActionHost) {
   }
 
   const closeSourcePackForm = (): void => {
+    probeVersion += 1
     const state = get().sourcePack
     if (state === undefined) return
     set({ sourcePack: { ...state, formOpen: false, probe: undefined, probing: false } })
@@ -227,6 +237,7 @@ export function createSourcePackActions(host: SourcePackActionHost) {
     // 它不再描述任何东西。留着它，保存时会把一个从未验证过的地址标成「已验证」（评审 F3）。
     // 只改标题 / 分类 / 备注不动 probe —— 那几项不影响「这个地址能不能当 feed」。
     const urlChanged = patch.url !== undefined && patch.url !== state.draft.url
+    if (urlChanged) probeVersion += 1
     set({
       sourcePack: {
         ...state,
@@ -249,9 +260,11 @@ export function createSourcePackActions(host: SourcePackActionHost) {
       set({ sourcePack: { ...state, probe: { ok: false, url, reason: '地址必须是绝对 http(s) 链接' } } })
       return
     }
+    const version = ++probeVersion
     set({ sourcePack: { ...state, probing: true, probe: undefined } })
     try {
       const result = await rpc('discoverFeeds', { url })
+      if (version !== probeVersion) return
       const current = get().sourcePack
       if (current === undefined) return
       const candidate = result.candidates.find((entry) => entry.url === result.url)
@@ -283,6 +296,7 @@ export function createSourcePackActions(host: SourcePackActionHost) {
         },
       })
     } catch (failure) {
+      if (version !== probeVersion) return
       const current = get().sourcePack
       if (current === undefined) return
       set({

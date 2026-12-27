@@ -288,3 +288,26 @@ test('窗口透传：窗口原样交给取数，与 folder / tag 范围正交（
   buildItemPage(source, { pageSize: 5, knownFeedIds: new Set(['a']) })
   assert.equal(source.calls.at(-1).window, undefined, '无窗口时必须传 undefined —— 旧行为逐字不变')
 })
+
+test('尾部孤儿：不签发指向空页的幽灵 nextCursor（M11）', () => {
+  const ghostOnly = fakeSource(sorted([
+    ['o1', item('orphan', { publishedAt: T(4) })],
+    ['a1', item('a', { publishedAt: T(3) })],
+    ['a2', item('a', { publishedAt: T(2) })],
+    ['o2', item('orphan', { publishedAt: T(1) })],
+  ]))
+  const tailPage = buildItemPage(ghostOnly, { pageSize: 2, knownFeedIds: new Set(['a']) })
+  assert.deepEqual(tailPage.rows.map(([id]) => id), ['a1', 'a2'])
+  assert.equal(tailPage.nextCursor, undefined, '尾部只剩孤儿时不得签发幽灵游标')
+
+  const withMore = fakeSource(sorted([
+    ['o1', item('orphan', { publishedAt: T(5) })],
+    ['a1', item('a', { publishedAt: T(4) })],
+    ['a2', item('a', { publishedAt: T(3) })],
+    ['o2', item('orphan', { publishedAt: T(2) })],
+    ['a3', item('a', { publishedAt: T(1) })],
+  ]))
+  const nextPage = buildItemPage(withMore, { pageSize: 2, knownFeedIds: new Set(['a']) })
+  assert.deepEqual(nextPage.rows.map(([id]) => id), ['a1', 'a2'])
+  assert.equal(typeof nextPage.nextCursor, 'string', '孤儿之后仍有合法条目 a3 ⇒ 必须签发 nextCursor')
+})

@@ -12,6 +12,8 @@ import { tableToText } from './article-text.js'
 import { normalizeAuthor } from './author.js'
 
 const db = new DatabaseSync(workerData, { readOnly: true })
+// 只读线程也要等写锁：避免主线程批量写入/迁移期间搜索直接抛 SQLITE_BUSY。
+db.exec('PRAGMA busy_timeout = 5000')
 const port = parentPort
 if (!port) throw new Error('搜索必须在独立线程运行')
 
@@ -22,8 +24,15 @@ db.function('rss_search_text', { deterministic: true }, (body) => {
   if (typeof body !== 'string') return ''
   const cached = projections.get(body)
   if (cached !== undefined) return cached
-  const blocks: unknown = JSON.parse(body)
-  if (!Array.isArray(blocks)) throw new Error('缓存正文格式无效')
+  let blocks: unknown
+  try {
+    blocks = JSON.parse(body)
+  } catch (error) {
+    // 单行正文损坏时降级为空串，避免一条坏缓存拖垮整次搜索。
+    console.warn('[rss-reader] 搜索跳过损坏的正文缓存 JSON', error)
+    return ''
+  }
+  if (!Array.isArray(blocks)) return ''
   const value = blocks.flatMap((block: unknown) => {
     if (block === null || typeof block !== 'object') return []
     if ('kind' in block && block.kind === 'img') {

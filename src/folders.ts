@@ -191,7 +191,7 @@ export function moveFeedToFolder<T extends FolderConfigSlice>(
   if (typeof rawFeedId !== 'string' || rawFeedId === '') {
     throw new FolderError('bad-request', '移动订阅需要 feedId')
   }
-  const current = file.feeds[rawFeedId]
+  const current = Object.hasOwn(file.feeds, rawFeedId) ? file.feeds[rawFeedId] : undefined
   if (current === undefined) {
     throw new FolderError('not-found', '订阅不存在：' + rawFeedId)
   }

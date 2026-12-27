@@ -77,6 +77,7 @@ export async function mount({
   // 01–05 的用例关注的是分批 / 失败 / 三态，不该被 06 的首次确认框统一改变前置条件；
   // 06 自己的确认用例显式传 false。
   noticeAck = true,
+  onSaveSettings = undefined,
 } = {}) {
   const storedItems = items.map((entry) => ({ ...entry }))
   const overviewNow = () => {
@@ -115,6 +116,7 @@ export async function mount({
       if (endpoint === 'viewPreferences') return { preferences }
       if (endpoint === 'saveViewPreferences') return { preferences: payload?.preferences }
       if (endpoint === 'saveSettings') {
+        if (onSaveSettings !== undefined) await onSaveSettings(payload)
         Object.assign(settings.effective, payload?.patch ?? {})
         return { settings }
       }

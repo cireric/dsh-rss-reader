@@ -74,6 +74,10 @@ export interface Lifecycle {
   refreshNow(options?: { force?: boolean; signal?: AbortSignal; feedId?: string }): Promise<RefreshRun>
   /** 上一轮**轮转**完成时刻（从未完成过 = undefined）—— 端点的 refreshedAt 读它 */
   lastRefreshCompletedAt(): number | undefined
+  /** 当前代的中止信号（用于与外部 HTTP 取消信号合并）。 */
+  signal(): AbortSignal | undefined
+  /** 登记一个在途异步操作（如写端点）：stop() 会在关库前等它落定。 */
+  track<T>(promise: Promise<T>): Promise<T>
   /** 正文抓取尝试时刻（内存态，每代一份；重启后允许再抓一次） */
   readonly articleAttempts: Map<string, number>
 }
@@ -96,6 +100,14 @@ export function createLifecycle(deps: LifecycleDeps): Lifecycle {
   let controller: AbortController | undefined
 
   const articleAttempts = new Map<string, number>()
+  /** 在途端点集合：stop() 关库前必须排空，避免在途写端点撞 database is not open。 */
+  const activeDispatches = new Set<Promise<unknown>>()
+  const track = <T>(promise: Promise<T>): Promise<T> => {
+    activeDispatches.add(promise)
+    const done = (): void => { activeDispatches.delete(promise) }
+    promise.then(done, done)
+    return promise
+  }
   /** RSSHub 实例切换冷却表：每代一份，热重载后不再残留上一代的连败计数。 */
   const rsshubCooldown = createRsshubCooldown()
 
@@ -414,6 +426,10 @@ export function createLifecycle(deps: LifecycleDeps): Lifecycle {
     } catch (error) {
       log('等待在途刷新结束时出错（句柄仍会被关闭，不影响本次回收）：' + String(error))
     }
+    // 排空在途异步端点（如写盘中的 markRead / backfillHistory）：直到最后一个落定才关库。
+    while (activeDispatches.size > 0) {
+      await Promise.allSettled([...activeDispatches])
+    }
     if (database) {
       try {
         database.close()
@@ -432,6 +448,8 @@ export function createLifecycle(deps: LifecycleDeps): Lifecycle {
     ready,
     refreshNow,
     lastRefreshCompletedAt: () => lastCompletedAt,
+    signal: () => generationSignal,
+    track,
     articleAttempts,
   }
 }

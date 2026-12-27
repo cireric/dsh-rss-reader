@@ -6,7 +6,7 @@
  * 里那段 require 头与序列化常量（`runSuite` 依赖 execFileSync/readdirSync/path 与三个 SUITE_*）。
  */
 import { execFileSync } from 'node:child_process'
-import { readdirSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { SUITE_CONCURRENCY, SUITE_HEAP_MB, SUITE_TIMEOUT_MS } from './host.mjs'
 
@@ -82,4 +82,30 @@ export function judgesFromFails(out) {
     }
   })
   return [...judges].sort()
+}
+
+// 判据入口（gate 与 fast 共享）：judges（文件级，权威）+ 可选 judgeTests（测试名子串）。
+// 漂移校验必须在跑之前做：node --test 在 pattern 0 命中时照样报 pass。
+// 除 judge 文件本身外，也扫描 tests/helpers/*.mjs 里的共享契约名（`name: '...'` / `name: "..."`）。
+export function judgeSpec(root, m) {
+  const declared = [...new Set(m.judges ?? [])]
+  if (declared.length === 0) return undefined
+  const files = declared.filter((f) => existsSync(path.join(root, 'tests', f)))
+  if (files.length !== declared.length) return undefined
+  const patterns = (m.judgeTests ?? []).filter((name) => typeof name === 'string' && name.length > 0)
+  if (patterns.length === 0) return { files: files.map((f) => 'tests/' + f), patterns: [], drift: false }
+  const sources = files.map((f) => readFileSync(path.join(root, 'tests', f), 'utf8'))
+  const helpersDir = path.join(root, 'tests', 'helpers')
+  if (existsSync(helpersDir)) {
+    for (const entry of readdirSync(helpersDir)) {
+      if (entry.endsWith('.mjs')) sources.push(readFileSync(path.join(helpersDir, entry), 'utf8'))
+    }
+  }
+  const missing = patterns.filter((name) => !sources.some((src) =>
+    src.includes("test('" + name + "'")
+    || src.includes('test("' + name + '"')
+    || src.includes("name: '" + name + "'")
+    || src.includes('name: "' + name + '"')))
+  if (missing.length > 0) return { files: files.map((f) => 'tests/' + f), patterns: [], drift: true, missing }
+  return { files: files.map((f) => 'tests/' + f), patterns, drift: false }
 }

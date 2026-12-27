@@ -87,7 +87,7 @@ function backLabelOf(stack: readonly ReturnView[]): string {
  * 与键盘路由层共享同一处定义：加一种管理视图时不必在开关表外再维护一份平行集合。
  */
 export function isNonReadingView(view: ReaderView): boolean {
-  return view === 'settings' || view === 'explore' || view === 'sourcePack'
+  return view === 'feeds' || view === 'settings' || view === 'explore' || view === 'sourcePack'
 }
 
 export function createViewNavigation(host: ViewNavigationHost) {

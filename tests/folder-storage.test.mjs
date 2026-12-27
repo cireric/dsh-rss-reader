@@ -342,3 +342,15 @@ test('视图记忆可保存文件夹选中；文件夹删除后回落虚拟视�
       '目录里已不存在的文件夹不能让记忆继续指向它')
   } finally { dispose(ctx) }
 })
+
+test('原型链防护：moveFeedToFolder 对 toString 抛 not-found 而非 TypeError', async () => {
+  const ctx = fresh('folder-proto', {})
+  try {
+    await ctx.store.createFolder('Tech')
+    await assert.rejects(
+      () => ctx.store.moveFeedToFolder('toString', 'Tech'),
+      asFolderError('not-found'),
+      '原型属性名必须按不存在处理',
+    )
+  } finally { dispose(ctx) }
+})

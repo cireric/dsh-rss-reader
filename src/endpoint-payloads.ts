@@ -38,8 +38,11 @@ export const noPayload = z.unknown()
  */
 const transferInstant = z.string()
   .regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)
-  // 形状对、日期不存在的串（如 2026-02-30T00:00:00.000Z）也必须挡住：Date.parse 给 NaN。
-  .refine((value) => !Number.isNaN(Date.parse(value)))
+  // 形状对、日期不存在的串（如 2026-02-30T00:00:00.000Z）会进位成 3 月 2 日：用 toISOString 往返拦截。
+  .refine((value) => {
+    const time = Date.parse(value)
+    return !Number.isNaN(time) && new Date(time).toISOString() === value
+  })
 
 /**
  * 显示窗入参片段（ADR-0005 决定 2）：overview / refresh 与五个带账端点**共用同一段**声明。

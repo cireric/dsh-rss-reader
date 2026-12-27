@@ -166,3 +166,73 @@ test('面板触发（RPC）的在飞刷新同样受 teardown 保护：不得写�
     await host.close()
   }
 })
+
+test('在途写端点受 teardown 排空保护：stop 等它落定再关库，且完成时不向已关闭句柄算账（M9）', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rss-teardown-dispatch-'))
+  const lines = []
+  const configFile = join(dir, 'config.json')
+  const config = Config({ feeds: [], refreshOnStart: false })
+  const lifecycle = createLifecycle({
+    config,
+    storagesRoot: dir,
+    configFile,
+    log: (line) => lines.push(line),
+    summarize: (outcomes) => '刷新完成，共 ' + outcomes.length + ' 源',
+  })
+  try {
+    await lifecycle.start()
+    const store = lifecycle.ready()
+    assert.ok(store !== undefined)
+    await store.saveFeed('https://a.example/feed.xml', { url: 'https://a.example/feed.xml', title: 'A' })
+    await store.saveItem('i1', {
+      feedId: 'https://a.example/feed.xml',
+      title: 'T',
+      link: 'https://a.example/1',
+      fetchedAt: '2026-10-11T09:00:00.000Z',
+      starred: false,
+    })
+
+    // 包装 ready 返回的 store，让 markItemsRead 卡在手动闸门上以制造「异步写端点正在飞」。
+    let releaseWrite
+    let markEntered
+    const entered = new Promise((resolve) => { markEntered = resolve })
+    const gate = new Promise((resolve) => { releaseWrite = resolve })
+    let sawStoppedBeforeWriteDone = false
+    const wrapped = {
+      ...store,
+      markItemsRead: async (itemIds, readAt, options) => {
+        markEntered()
+        await gate
+        sawStoppedBeforeWriteDone = lifecycle.ready() === undefined
+        return store.markItemsRead(itemIds, readAt, options)
+      },
+    }
+    const dispatch = createDispatch({
+      config,
+      log: (line) => lines.push(line),
+      ready: () => (lifecycle.ready() === undefined ? undefined : wrapped),
+      refreshNow: lifecycle.refreshNow,
+      lastRefreshCompletedAt: lifecycle.lastRefreshCompletedAt,
+      generationSignal: lifecycle.signal,
+      track: lifecycle.track,
+      articleAttempts: lifecycle.articleAttempts,
+    })
+
+    const pendingWrite = dispatch('markRead', { itemIds: ['i1'] })
+    await entered
+    let stopResolved = false
+    const stopping = lifecycle.stop().then(() => { stopResolved = true })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    assert.equal(stopResolved, false, 'stop 必须在在途写端点落定前保持等待，不得提前关库')
+
+    releaseWrite()
+    const result = await pendingWrite
+    await stopping
+    assert.equal(sawStoppedBeforeWriteDone, true, '确认确实在 stop 途中完成了写盘')
+    assert.equal(result.ok, false, 'handler 完成后 ready() 已为空，必须回 not-ready 而非撞 database is not open')
+    assert.equal(result.error.code, 'not-ready')
+    assert.equal(lines.some((line) => line.includes('database is not open')), false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

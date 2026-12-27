@@ -88,3 +88,36 @@ test('F2：探索页隐藏成功 ⇒ 不许留下错误，且要用新筛选重�
   const after = calls.filter(([endpoint]) => endpoint === 'exploreCatalog').length
   assert.equal(after, before + 1, '隐藏是筛选条件的一部分 ⇒ 必须重取第一页（游标整份作废）')
 })
+
+test('M10：连续两次 hideRsshubNamespace 串行执行均基于最新快照保留两者', async () => {
+  const longTimers = captureLongTimers()
+  const { exports } = loadClientModule({ AbortController, setTimeout: longTimers.setTimeout, clearTimeout: longTimers.clearTimeout, URL })
+  let current = { instances: ['https://hub.test'], hiddenNamespaces: [], hideNsfw: true }
+  const sent = []
+  let releaseFirst
+  const firstGate = new Promise((resolve) => { releaseFirst = resolve })
+  const store = exports.createReaderStore({
+    rpc: async (endpoint, payload) => {
+      if (endpoint === 'rsshubSettings') return { rsshub: current }
+      if (endpoint === 'saveRsshubSettings') {
+        sent.push([...(payload.hiddenNamespaces ?? [])])
+        if (sent.length === 1) await firstGate
+        current = {
+          ...current,
+          hiddenNamespaces: [...(payload.hiddenNamespaces ?? current.hiddenNamespaces)],
+        }
+        return { rsshub: current }
+      }
+      return { changed: 0, unread: 0 }
+    },
+  })
+  await store.loadRsshubSettings()
+  const first = store.hideRsshubNamespace('github')
+  const second = store.hideRsshubNamespace('zhihu')
+  releaseFirst()
+  await Promise.all([first, second])
+  assert.deepEqual([...store.get().rsshubSettings.hiddenNamespaces].sort(), ['github', 'zhihu'],
+    '第二次保存必须在串行链内读取第一次落盘后的最新快照，不得互相覆盖')
+  assert.equal(sent.length, 2)
+  assert.deepEqual(sent[1].sort(), ['github', 'zhihu'])
+})

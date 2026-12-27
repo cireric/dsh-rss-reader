@@ -120,11 +120,24 @@ test('出网策略：协议与内网段的判定', () => {
   assert.ok(blocked('http://169.254.169.254/latest/meta-data/'))
   assert.ok(blocked('http://[::1]/feed'))
   assert.ok(blocked('http://[::ffff:127.0.0.1]/feed'))
+  assert.ok(blocked('http://[64:ff9b::169.254.169.254]/'))
+  assert.ok(blocked('http://[64:ff9b::127.0.0.1]/'))
+  assert.ok(blocked('http://[64:ff9b:1::1]/'))
+  assert.ok(blocked('http://[::ffff:0:127.0.0.1]/'))
+  assert.ok(blocked('http://[2002:7f00:1::]/'))
+  assert.ok(blocked('http://[100::1]/'))
+  assert.ok(blocked('http://[fec0::1]/'))
+  assert.ok(blocked('http://198.18.0.1/'))
+  assert.ok(blocked('http://192.0.0.1/'))
   assert.ok(blocked('http://nas.local/feed'))
   // 怪写法的 IPv4 不用单独处理：WHATWG URL 先把它归一成点分四段
   assert.ok(blocked('http://2130706433/feed'))
   assert.ok(!blocked('http://example.com/feed'))
   assert.ok(!blocked('https://example.com:8443/feed'))
+  assert.ok(!blocked('http://[2606:2800:220:1:248:1893:25c8:1946]/'))
+  assert.ok(!blocked('http://[2002:5db8:d822::1]/'))
+  assert.ok(!blocked('http://198.20.0.1/'))
+  assert.ok(!blocked('http://192.0.1.1/'))
   assert.equal(blockedReason('http://127.0.0.1/feed', true), undefined, '测试开关打开后放行')
 })
 
@@ -192,4 +205,68 @@ test('出网策略：域名解析到内网地址也要拒（rebinding 的前置�
 
   // 字面量地址不查 DNS：blockedReason 已经判过
   assert.match(String(await resolvedBlockedReason('http://169.254.169.254/latest/', false, fakeLookup)), /内网地址/)
+})
+
+test('出网策略：超过 5 跳重定向被拒', async () => {
+  const realFetch = globalThis.fetch
+  let hops = 0
+  globalThis.fetch = async () => {
+    hops += 1
+    return new Response(null, { status: 302, headers: { location: '/hop-' + hops } })
+  }
+  try {
+    const result = await fetchFeed('http://93.184.216.34/hop-0', {}, { timeoutMs: 2000, maxBytes: 1_000_000, trustedTarget: true })
+    assert.equal(result.kind, 'failed')
+    assert.match(result.reason, /重定向超过 5 跳/)
+    assert.equal(hops, 6, 'hop 0..5 共发 6 次请求，第 6 次仍为重定向即拒绝')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+test('解码与资源清理：Content-Type 与 meta charset 生效，302/304/非2xx 取消响应体', async () => {
+  // GBK 编码的 "中文" = [0xD6, 0xD0, 0xCE, 0xC4]
+  const gbkHello = Buffer.from([0x3c, 0x70, 0x3e, 0xd6, 0xd0, 0xce, 0xc4, 0x3c, 0x2f, 0x70, 0x3e])
+  const decodedHeader = decodeXmlBody(gbkHello, 'text/html; charset=gbk')
+  assert.equal(decodedHeader, '<p>中文</p>', 'Content-Type 声明 GBK 时必须按 GBK 解码')
+  const metaBytes = Buffer.concat([
+    Buffer.from('<meta charset="gbk"><p>', 'latin1'),
+    Buffer.from([0xd6, 0xd0, 0xce, 0xc4]),
+    Buffer.from('</p>', 'latin1'),
+  ])
+  assert.match(decodeXmlBody(metaBytes), /中文/, 'HTML meta charset=gbk 必须生效')
+
+  const realFetch = globalThis.fetch
+  const cancelled = []
+  const trackedResponse = (label, status, headers = {}) => {
+    const stream = new ReadableStream({
+      cancel() { cancelled.push(label) },
+    })
+    return new Response(stream, { status, headers })
+  }
+  try {
+    let step = 0
+    globalThis.fetch = async () => {
+      step += 1
+      if (step === 1) return trackedResponse('302', 302, { location: 'http://93.184.216.34/final' })
+      // Fetch 规范禁止 `new Response(stream, { status: 304 })`；用最小响应对象验证 304 也会 cancel 未读流。
+      return {
+        status: 304,
+        ok: false,
+        headers: new Headers(),
+        body: new ReadableStream({ cancel() { cancelled.push('304') } }),
+      }
+    }
+    const notMod = await fetchFeed('http://93.184.216.34/start', {}, LIMITS)
+    assert.equal(notMod.kind, 'not-modified')
+    assert.deepEqual(cancelled, ['302', '304'], '重定向跳与 304 响应体都必须显式 cancel')
+
+    cancelled.length = 0
+    globalThis.fetch = async () => trackedResponse('500', 500)
+    const errRes = await fetchFeed('http://93.184.216.34/err', {}, LIMITS)
+    assert.equal(errRes.kind, 'failed')
+    assert.deepEqual(cancelled, ['500'], '非 2xx 响应体必须显式 cancel')
+  } finally {
+    globalThis.fetch = realFetch
+  }
 })

@@ -620,3 +620,42 @@ test('确认框开着时 Esc 只关它，不连带关灯箱或退出正文', { s
   assert.deepEqual(confirmCalls, [false], 'Esc 必须先关确认框')
   assert.equal(store.calls.filter(([name]) => name === 'closeArticle').length, 0, '确认框开着时 Esc 不得穿透到正文')
 })
+
+test('M10：feeds 视图屏蔽 V/r/s/m/A；alertdialog 拦截输入；aria-modal 屏蔽背景快捷键', { skip }, () => {
+  const feeds = makeCtx({ state: { view: 'feeds' } })
+  for (const [key, shiftKey] of [['V', true], ['r', false], ['s', false], ['m', false], ['A', true]]) {
+    routeKey(keyEvent(key, { shiftKey }), feeds.ctx)
+  }
+  assert.equal(feeds.store.calls.length, 0, 'feeds 视图不得触发阅读/列表写动作：' + JSON.stringify(feeds.store.calls))
+  assert.deepEqual(feeds.confirmCalls, [], 'feeds 视图不得打开全部标读确认框')
+
+  // [role="alertdialog"] 内按键被 isTypingTarget 拦截
+  const doc = dom.window.document
+  const dialog = doc.createElement('div')
+  dialog.setAttribute('role', 'alertdialog')
+  const btn = doc.createElement('button')
+  dialog.appendChild(btn)
+  doc.body.appendChild(dialog)
+  try {
+    const inside = makeCtx()
+    routeKey({ ...keyEvent('j'), target: btn }, inside.ctx)
+    assert.equal(inside.store.calls.length, 0, 'alertdialog 内的按键不得穿透')
+  } finally {
+    dialog.remove()
+  }
+
+  // 存在 [aria-modal="true"] 时背景快捷键被屏蔽
+  const root = doc.createElement('div')
+  root.getClientRects = () => [{}]
+  const modal = doc.createElement('div')
+  modal.setAttribute('aria-modal', 'true')
+  root.appendChild(modal)
+  doc.body.appendChild(root)
+  try {
+    const behind = makeCtx()
+    routeKey(keyEvent('j'), { ...behind.ctx, root })
+    assert.equal(behind.store.calls.length, 0, 'aria-modal 开启时背景快捷键必须屏蔽')
+  } finally {
+    root.remove()
+  }
+})

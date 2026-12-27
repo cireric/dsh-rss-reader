@@ -1001,6 +1001,118 @@ test('阅读进度：卸载离屏节点几何归零时，离开仍落盘已滚�
   }
 })
 
+test('正文图片：非 http(s) 协议（javascript: / data:）不渲染 img 元素（M8）', skip, async () => {
+  const h = await mountReader({
+    items: [item({ id: 'a' })],
+    article: {
+      itemId: 'a',
+      title: 'IMG',
+      blocks: [
+        { kind: 'img', src: 'javascript:alert(1)', alt: 'js' },
+        { kind: 'img', src: 'data:image/svg+xml,<svg></svg>', alt: 'data' },
+        { kind: 'p', text: '安全正文' },
+      ],
+      contentVersion: '5:img',
+    },
+  })
+  try {
+    await h.store.load('overview')
+    await h.settle()
+    h.press('V', true)
+    await h.waitFor(() => h.box('article') !== null, { timeout: 300, label: '正文容器出现' })
+    await h.settle()
+    const imgs = h.box('article').querySelectorAll('img')
+    assert.equal(imgs.length, 0, '非 http(s) 协议的图片块不得渲染出 <img>')
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('M10：退订改为应用内确认条（Esc/取消归还焦点，确认才 removeFeed）', skip, async () => {
+  const h = await mountReader({
+    items: [item({ id: 'a1', feedId: 'f1' })],
+    feeds: [{ id: 'f1', title: '源一' }],
+  })
+  try {
+    await h.store.load('overview')
+    await h.settle()
+    assert.equal(h.press('F'), true)
+    await h.waitFor(() => h.store.get().view === 'feeds', { label: '进入订阅管理页' })
+    await h.settle()
+
+    const origConfirm = h.win.confirm
+    let nativeConfirmCalled = false
+    h.win.confirm = () => { nativeConfirmCalled = true; return true }
+    try {
+      const removeBtn = h.win.document.querySelector('[data-rss-feed-remove="f1"]')
+      assert.ok(removeBtn !== null)
+      removeBtn.click()
+      await h.settle()
+      assert.equal(nativeConfirmCalled, false, '不得再调用原生 window.confirm')
+
+      const bar = h.win.document.querySelector('[data-rss-feed-remove-confirm="f1"]')
+      assert.ok(bar !== null, '应显示应用内退订确认条')
+      assert.equal(bar.getAttribute('role'), 'alertdialog')
+
+      // Esc 关闭确认条并归还焦点到退订按钮
+      bar.dispatchEvent(new h.win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      await h.settle()
+      assert.equal(h.win.document.querySelector('[data-rss-feed-remove-confirm="f1"]') !== null, false)
+      assert.equal(h.win.document.activeElement, removeBtn, 'Esc 后焦点应归还退订按钮')
+      assert.equal(h.requests.filter((r) => r.endpoint === 'removeFeed').length, 0)
+
+      // 再次打开并点取消
+      removeBtn.click()
+      await h.settle()
+      h.win.document.querySelector('[data-rss-feed-remove-no="f1"]').click()
+      await h.settle()
+      assert.equal(h.win.document.querySelector('[data-rss-feed-remove-confirm="f1"]') !== null, false)
+      assert.equal(h.win.document.activeElement, removeBtn, '取消后焦点应归还退订按钮')
+      assert.equal(h.requests.filter((r) => r.endpoint === 'removeFeed').length, 0)
+
+      // 再次打开并点确认
+      removeBtn.click()
+      await h.settle()
+      h.win.document.querySelector('[data-rss-feed-remove-yes="f1"]').click()
+      await h.settle()
+      assert.equal(h.requests.filter((r) => r.endpoint === 'removeFeed').length, 1)
+    } finally {
+      h.win.confirm = origConfirm
+    }
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('M10：ConfirmDialog Tab / Shift+Tab 焦点循环', skip, async () => {
+  const h = await mountReader({
+    items: [item({ id: 'a1', feedId: 'f1' })],
+    feeds: [{ id: 'f1', title: '源一' }],
+  })
+  try {
+    await h.store.load('overview')
+    await h.settle()
+    h.press('A', true)
+    await h.settle()
+    const card = h.win.document.querySelector('[aria-modal="true"]')
+    assert.ok(card !== null, '确认框应当打开')
+    const focusables = [...card.querySelectorAll('button:not([disabled]), select:not([disabled]), input:not([disabled])')]
+    assert.ok(focusables.length >= 2, '确认框至少包含取消与确认按钮')
+    const first = focusables[0]
+    const last = focusables[focusables.length - 1]
+
+    last.focus()
+    h.win.dispatchEvent(new h.win.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+    assert.equal(h.win.document.activeElement, first, '在末元素按 Tab 应循环到首元素')
+
+    first.focus()
+    h.win.dispatchEvent(new h.win.KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }))
+    assert.equal(h.win.document.activeElement, last, '在首元素按 Shift+Tab 应循环到末元素')
+  } finally {
+    h.cleanup()
+  }
+})
+
 test('跨源重复提示：行内可展开看别的来源，且展开不会把那篇标成已读（M5 03）', skip, async () => {
   const h = await mountReader({
     items: [item({ id: 'a' }), item({ id: 'b', feedId: 'g', feedTitle: '源 G' })],

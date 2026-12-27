@@ -12,7 +12,7 @@ import { cpSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { Worker } from 'node:worker_threads'
 import { HOST_FLOOR_MB, ROOT, SUITE_CONCURRENCY, SUITE_HEAP_MB, SUITE_TIMEOUT_MS, WORKER_BUDGET_MS, hostFreeMB } from './host.mjs'
-import { classify, crashName, judgesFromFails, runSuite } from './suite.mjs'
+import { classify, crashName, judgesFromFails, judgeSpec, runSuite } from './suite.mjs'
 
 // 隔离副本骨架（docs/pitfalls.md §1.3：变异门槛绝不在源目录改 lib/）。
 // 副本必须忠实于「测试可见面」（两条实测教训，2026-10-15 校准轮）：
@@ -77,6 +77,7 @@ const runSuite = ${runSuite.toString()}
 const classify = ${classify.toString()}
 const crashName = ${crashName.toString()}
 const judgesFromFails = ${judgesFromFails.toString()}
+const judgeSpec = ${judgeSpec.toString()}
 const applyMutation = ${applyMutation.toString()}
 // 副本基线卫兵：副本不忠实（如 mtime 反超让 client-bundle:265 必红）⇒ 每条变异的套件必红 ⇒
 // 「幸存 0」就是空洞判据。基线红 ⇒ 本副本全部变异记 worker_error，主进程计入失败清单。
@@ -85,24 +86,6 @@ const applyMutation = ${applyMutation.toString()}
 //（helpOpen/Esc 的 scroll-dom 挂死形态拖过 120s 悬崖的现场），也让 fast 绿 ≠ gate 绿。
 // 保守回落：judges 缺失（漂移）⇒ 回落全量 —— 判据变窄比判定无效更危险，漂移兜底交给
 // 主进程的「未应用」通道与 mutation:calibrate。
-// 判据入口：judges（文件级，权威）+ 可选 judgeTests（测试名子串，P1 的细化）。
-// 漂移兜底与以前一致：judges 缺失或指向不存在的文件 ⇒ 回落全量。
-// judgeTests 缺失/为空 ⇒ 整文件（老行为）；有则交给 runSuite 走 --test-name-pattern。
-function judgeSpec(m) {
-  const declared = [...new Set(m.judges ?? [])]
-  if (declared.length === 0) return undefined
-  const files = declared.filter((f) => existsSync(path.join(root, 'tests', f)))
-  if (files.length !== declared.length) return undefined
-  const patterns = (m.judgeTests ?? []).filter((name) => typeof name === 'string' && name.length > 0)
-  if (patterns.length === 0) return { files: files.map((f) => 'tests/' + f), patterns: [], drift: false }
-  // 漂移校验必须在跑之前做：node --test 在「pattern 一条都没匹配上」时**照样报 pass**
-  // （它把文件本身算成一条通过的测试，实测 tests=1 / pass=1），所以靠输出识别不出来。
-  // 判据取「名字字面量是否还在这些 judge 文件里」—— 改名/删除都会当场被抓到。
-  const sources = files.map((f) => readFileSync(path.join(root, 'tests', f), 'utf8'))
-  const missing = patterns.filter((name) => !sources.some((src) => src.includes("test('" + name + "'") || src.includes('test("' + name + '"')))
-  if (missing.length > 0) return { files: files.map((f) => 'tests/' + f), patterns: [], drift: true, missing }
-  return { files: files.map((f) => 'tests/' + f), patterns, drift: false }
-}
 // 副本基线卫兵：基线红 = 本副本的判定全部无效。先重试一次（与单条变异的超时重试同一条理由：
 // 并行负载下偶发超时，重试即愈），并给 baseline 更宽的 timeout；仍红才报告，
 // 同时把失败用例带回去，避免「136 条幸存」这种不可诊断的结论。
@@ -120,7 +103,7 @@ if (!base.ok) {
   try {
     const applied = applyMutation(root, m)
     if (!applied.ok) { parentPort.postMessage({ id: m.id, status: 'unapplied' }); continue }
-    const spec = judgeSpec(m)
+    const spec = judgeSpec(root, m)
     let res
     let narrowed = false
     const startedAt = Date.now()

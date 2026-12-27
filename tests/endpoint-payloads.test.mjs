@@ -533,3 +533,11 @@ test('坏入参：统一 bad-request 信封、details.issues 指出字段，且�
     }
   }
 })
+
+test('显示窗时刻拒绝日历进位（2026-02-30 不得滚成 3 月 2 日，M11）', () => {
+  const result = ENDPOINTS.overview.payload.safeParse({
+    from: '2026-02-30T00:00:00.000Z',
+    to: '2026-03-05T00:00:00.000Z',
+  })
+  assert.equal(result.success, false, '不存在的日历日期必须被拒绝')
+})

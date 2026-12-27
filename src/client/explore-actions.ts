@@ -279,7 +279,10 @@ export function createExploreActions(host: ExploreActionHost) {
    * prefillValues 返回空对象，表单要据此提示按官方文档填写，而不是给一排空 input 让人
    * 以为实例没提供任何信息（spec §4.5）。
    */
+  let buildVersion = 0
+
   const selectExploreRoute = (route: ExploreRouteView): void => {
+    buildVersion += 1
     const explore = get().explore
     if (explore === undefined) return
     const template = parsePathTemplate(route.path)
@@ -299,6 +302,7 @@ export function createExploreActions(host: ExploreActionHost) {
   }
 
   const setExploreDraftValue = (name: string, value: string): void => {
+    buildVersion += 1
     const explore = get().explore
     if (explore === undefined) return
     set({
@@ -333,6 +337,7 @@ export function createExploreActions(host: ExploreActionHost) {
       set({ explore: { ...explore, missing } })
       return
     }
+    const version = ++buildVersion
     set({ explore: { ...explore, building: true, missing: [] } })
     // 回包落地前重判「用户还在看同一站点的同一条路由」。只比 path 不够：两个站点可以有
     // 同一条 path（如都是 `/`），切换站点后旧回包会把 A 的 URL 写进 B 的表单。
@@ -348,14 +353,14 @@ export function createExploreActions(host: ExploreActionHost) {
         values: explore.draft,
       })
       const current = get().explore
-      if (!sameRouteSelected(current)) return
+      if (version !== buildVersion || !sameRouteSelected(current)) return
       if (typeof result?.url !== 'string' || result.url === '') {
         throw new Error('exploreBuildUrl 回包缺少 url')
       }
       set({ explore: { ...current, building: false, builtUrl: result.url, receipt: undefined } })
     } catch (failure) {
       const current = get().explore
-      if (!sameRouteSelected(current)) return
+      if (version !== buildVersion || !sameRouteSelected(current)) return
       set({ explore: { ...current, building: false } })
       // 与既有动作同一条错误通道：顶部通知可见原因，不另造一套探索专用错误位。
       notify('error', errorMessageOf(failure))
