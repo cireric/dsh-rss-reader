@@ -46,7 +46,7 @@ export interface RefreshOptions {
   maxSeenPerFeed: number
   /**
    * 单条正文的存储上限（字符）。正文优先取 content 后，个别源会给出几十万字符的整页 dump，
-   * 而存储域是「打开时全量载入内存」的 KV——不设上限会把 JSON 与内存一起撑爆。
+   * 不设上限会膨胀单条 SQLite 行与传输体积。
    */
   maxContentChars: number
   /**

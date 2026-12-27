@@ -154,7 +154,7 @@ export function normalizeNoticeDurationMs(value: unknown): number {
     : NOTICE_DURATION_DEFAULT_MS
 }
 
-/** 没有任何记忆时的值。同时是存储域 global 槽的 initial（首次 set 才落盘）。 */
+/** 没有任何记忆时的值。缺省时返回此份，首次保存才写入 `config.json.viewPreferences`。 */
 export const DEFAULT_VIEW_PREFERENCES: ViewPreferences = {
   navSelection: { kind: 'virtual' },
   filter: 'all',
@@ -189,7 +189,7 @@ export function validListScrollTop(value: unknown): number | undefined {
  * 为什么必须逐字段独立回落而不是整份二选一：一次坏值不该把另外两项的记忆一起抹掉 ——
  * 那会让「filter 字段写坏」表现为「选中的源也丢了」，用户完全无从理解。
  *
- * @param raw - 任何来源的值（存储域 global、端点回包）。**一律当作不可信**。
+ * @param raw - 任何来源的值（`config.json.viewPreferences`、端点回包）。**一律当作不可信**。
  * @param isKnownFeed - 可选的「这个源还在订吗」判据。给了它，指向已退订源的选中态才回落成虚拟视图。
  *   宿主侧给（它手上有 feeds 表）；客户端恢复时也给（用刚下发的 feeds 表）。
  *   **不给则只验形状** —— 客户端在 feeds 表到手之前空手校验会把正常记忆全吃掉。

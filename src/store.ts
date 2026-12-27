@@ -38,16 +38,11 @@ export interface CleanupCandidate extends CleanupRow {
  * 加一个方法，四份清单都要跟着改，而「两处各写一遍」正是本仓库反复付学费的地方。Pick 从根上
  * 保证切片与主接口永远一致。
  *
- * 用途：调用方只声明自己真正用到的那片，替身也只需要满足自己那一片。逐步替换即可 ——
- * 端点上下文（EndpointCtx.store）目前仍是完整 ReaderStore，收窄它是 33 个端点的活，不在这一轮。
+ * 用途：调用方只声明自己真正用到的那片，替身也只需要满足自己那一片。
+ * 端点上下文（EndpointCtx.store）目前仍是完整 ReaderStore，仅在有实际消费者时才保留对应切片。
  */
-export type PagingStore = Pick<ReaderStore, 'listRecent'>
 /** 未读账：判据来自 unreadPerFeed，**键域**来自 listFeeds（0 未读的源也要留 0）。 */
 export type UnreadStore = Pick<ReaderStore, 'unreadPerFeed' | 'unreadSplit' | 'listFeeds'>
-/** 清理：候选由存储侧成本过滤，删除由调用方按判据执行。 */
-export type CleanupStore = Pick<ReaderStore, 'listCleanupCandidates' | 'deleteItem'>
-/** 标签批量读：列表/搜索页每行一次查询的替代品。 */
-export type TagBatchStore = Pick<ReaderStore, 'tagIdsForItems'>
 
 export interface ReaderStore {
   feed(feedId: string): FeedRecord | undefined
@@ -56,7 +51,7 @@ export interface ReaderStore {
    * **按意图变更**订阅（H4）：字段合并规则收在 src/feed-intent.ts 一处，调用方只声明
    * 「这次是什么事」—— 五个镜像白名单（refresh×3 + opmlImport/addFeed×2）的收拢点。
    * 原子读改写（KvTable.update，与 updateItem 同形）：并发窗口内别的写者不会被旧快照盖掉。
-   * 源不存在时按存储域语义拒绝（与 updateItem 同一条纪律：先确认在，别用「写一次即创建」蒙混）。
+   * 源不存在时按既定契约拒绝（与 updateItem 同一条纪律：先确认在，别用「写一次即创建」蒙混）。
    */
   updateFeed(feedId: string, intent: FeedIntent): Promise<void>
   cursor(feedId: string): CursorRecord | undefined
@@ -86,10 +81,9 @@ export interface ReaderStore {
    *
    * 为什么必须有它（2026-10-10 用户实测的已读丢失）：`saveItem(id, rebuildItem(抓取前的快照, …))`
    * 这种「先取快照 → await 网络 → 整体写回」的写法，会把窗口期内别人写进去的字段（如 readAt）抹掉。
-   * 存储域本来就提供这个语义（KvTable.update：fn 看到队列槽位上的当前值，并发更新不会交错），
-   * 这里只是把它透出来，让「合并进当前记录」成为唯一可行的写法。
+   * 单连接同步 SQLite 事务内执行 fn，确保读到的是当前行状态，并发更新不会交错。
    *
-   * 记录不存在时按存储域的语义拒绝（missing-key）—— 调用方应先确认条目在，
+   * 记录不存在时显式拒绝（missing-key）—— 调用方应先确认条目在，
    * 不要用「写一次就等于创建」蒙混过去。
    */
   updateItem(itemId: string, fn: (current: ItemRecord) => ItemRecord): Promise<void>
@@ -194,7 +188,7 @@ export interface ReaderStore {
    */
   listCleanupCandidates(cutoffIso: string): CleanupCandidate[]
   /**
-   * 全部订阅源（key 即归一化后的 URL）——订阅源以存储域为准，Config 只是种子。
+   * 全部订阅源（key 即归一化后的 URL）——订阅源以 config.json 为准，Config 只是种子。
    *
    * 顺序 = config.json 的 `feedOrder` 派生（src/feed-order.ts）：已列出的按数组序、未列出的按
    * `feeds` 键序追加。三份实现必须回同一个顺序 —— 替身比生产宽松时，用它测出来的绿不算数。

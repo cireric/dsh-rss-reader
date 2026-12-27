@@ -230,10 +230,3 @@ test('articleCharsOf：表格块不再算成 0 字符（否则大表格不占缓
   assert.equal(articleCharsOf({ blocks: [{ kind: 'list', items: ['一二', '三'] }] }), 3)
   assert.equal(articleCharsOf(undefined), 0)
 })
-
-test('articleCharsOf：paragraphs 存在时仍只算 paragraphs（二选一，与既有语义一致）', () => {
-  // 这条钉住「二选一」不被表格分支顺手改成「相加」—— 并存形态经 normalizeLegacyArticle 后
-  // 不该出现，但 schema 允许；口径变化会让旧库的字符数当场翻倍。
-  assert.equal(articleCharsOf({ paragraphs: ['一二三'], blocks: [{ kind: 'table', rows: [['甲乙']] }] }), 3,
-    'paragraphs 在场时只算 paragraphs')
-})

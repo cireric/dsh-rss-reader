@@ -91,7 +91,7 @@ function rpcStub(endpoint) {
     })
   }
   if (endpoint === 'article') {
-    return Promise.resolve({ title: '文章一', paragraphs: ['正文段落'], contentVersion: 'v1' })
+    return Promise.resolve({ title: '文章一', blocks: [{ kind: 'p', text: '正文段落' }], contentVersion: 'v1' })
   }
   if (endpoint === 'searchItems') return Promise.resolve({ items: [] })
   if (endpoint === 'settings') return Promise.resolve({ settings: {} })

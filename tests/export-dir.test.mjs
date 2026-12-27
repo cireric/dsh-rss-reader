@@ -37,7 +37,6 @@ function seedItem(store) {
       fetchedAt: FETCHED_AT,
       revision: EXTRACTOR_REVISION,
       title: TITLE,
-      frameable: true,
       blocks: [{ kind: 'p', text: '导出正文' }],
     },
   })

@@ -727,11 +727,8 @@ export function ArticleView({ article, item, onBack, onRetry, scrollAttr, canPre
       })
   }, [onExport])
 
-  // 新缓存是结构化块；老缓存只有纯文本段落——把后者包成 p 块，走同一条渲染路径。
-  // 这份 blocks **只用于估算阅读时长**，回退段落绝不进来（R4-B5）。
-  const readingBlocks: Array<Record<string, unknown>> = article?.blocks !== undefined
-    ? article.blocks
-    : paragraphBlocks(article?.paragraphs ?? [])
+  // 正文缓存统一为结构化块；这份 blocks **只用于估算阅读时长**，回退段落绝不进来（R4-B5）。
+  const readingBlocks: Array<Record<string, unknown>> = article?.blocks ?? []
   /**
    * 回退内容（R4-B1）：正文区没有可渲染块时，用订阅源自带的摘要兜底。
    *

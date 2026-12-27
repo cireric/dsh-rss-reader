@@ -120,6 +120,7 @@ test('日期归一：非法值返回 undefined 而不编造', () => {
   assert.equal(toIsoUtc('2024-05-01T12:00:00Z'), '2024-05-01T12:00:00.000Z')
   assert.equal(toIsoUtc('Mon, 2 Apr 2018 10:00:00 +0800'), '2018-04-02T02:00:00.000Z')
   assert.equal(toIsoUtc('Thu, 01 Jan 1970 00:00:00 GMT'), '1970-01-01T00:00:00.000Z')
+  assert.equal(toIsoUtc('32 Jan 2024 10:00:00 GMT'), undefined, '1 月 32 日越界进位必须拒绝（走 RFC822 兜底分支）')
 })
 
 test('条目 id 稳定派生：同一输入恒等，不同 guid 不同 id', () => {

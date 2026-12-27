@@ -35,7 +35,6 @@ const cachedArticle = (blocks) => ({
   revision: 1,
   title: '导出标题',
   blocks,
-  frameable: true,
 })
 
 const serviceDeps = (store, load, writeFile, dir = '/tmp/never-used') => ({

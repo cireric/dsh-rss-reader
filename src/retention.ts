@@ -96,11 +96,9 @@ export function selectArticleEvictions(entries: readonly ArticleEntry[], maxChar
  * 共享投影上 —— 「表格的行列怎么摊平」这件事仍然只有一份实现。
  */
 export function articleCharsOf(
-  article: { blocks?: Array<Record<string, unknown>>; paragraphs?: string[] } | undefined,
+  article: { blocks?: Array<Record<string, unknown>> } | undefined,
 ): number {
-  if (article === undefined) return 0
-  if (article.paragraphs !== undefined) return article.paragraphs.reduce((sum, paragraph) => sum + paragraph.length, 0)
-  if (article.blocks === undefined) return 0
+  if (article === undefined || article.blocks === undefined) return 0
   return article.blocks.reduce((sum, block) => {
     // 表格没有 text / items，必须单独认；行列摊平复用共享投影（search-worker 与 SQL 侧同一条）
     if (block['kind'] === 'table') return sum + tableToText(block).length

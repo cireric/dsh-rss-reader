@@ -183,7 +183,7 @@ async function driveStore({
         const stub = overviewStub(items, feeds)
         return refreshRun === undefined ? stub : { ...stub, refresh: refreshRun, refreshed: refreshRun.outcome === 'ran' }
       }
-      if (endpoint === 'article') return article ?? { itemId: payload.itemId, cached: false, paragraphs: ['正文'] }
+      if (endpoint === 'article') return article ?? { itemId: payload.itemId, cached: false, blocks: [{ kind: 'p', text: '正文' }] }
       if (endpoint === 'markRead' || endpoint === 'unmarkRead') {
         const bulk = endpoint === 'markRead' && !Array.isArray(payload?.itemIds)
         if (bulk) {
@@ -431,20 +431,17 @@ test('已读条目在未读筛选下正常不可见（sticky 只作用于当前�
   // setFilter 会把选中项设为过滤后的第一条（b）；已读的 a 不是选中项，不该出现
   assert.ok(!store.visible().some((i) => i.id === 'a'), '非选中的已读条目不该被 sticky 规则带出来')
 })
-test('V 打开：正文只有抽取一条路（原站视图整条路径已删除）', async () => {
-  // 2026-10-08：内嵌原站的 iframe 被删掉了 —— 严格沙箱会让现代站点只剩裸 HTML（用户实测），
-  // 放宽沙箱又要让发布者的脚本跑在 DSH 页面上下文里。想看原样就点「打开原站 ↗」去新标签页。
-  // 可嵌性（frameable）仍从 host 带回、仍留在状态里，但它不再决定任何视图。
-  for (const frameable of [true, false, undefined]) {
-    const harness = await driveStore({
-      items: [item()],
-      article: { itemId: 'item-1', cached: false, paragraphs: ['正文'], ...(frameable === undefined ? {} : { frameable }) },
-    })
-    await harness.store.openArticle()
-    assert.equal(harness.store.get().article.render, undefined,
-      'render 字段随原站视图一起删掉了，不该再出现在状态里（frameable=' + String(frameable) + '）')
-    assert.notEqual(harness.store.get().article.paragraphs, undefined, '正文必须照常拿到')
-  }
+test('V 打开：正文只有抽取一条路（原站视图与 frameable/paragraphs 均已退场）', async () => {
+  // 2026-10-08 删除内嵌原站 iframe；frameable / paragraphs 也已退场。
+  const harness = await driveStore({
+    items: [item()],
+    article: { itemId: 'item-1', cached: false, blocks: [{ kind: 'p', text: '正文' }] },
+  })
+  await harness.store.openArticle()
+  assert.equal(harness.store.get().article.render, undefined, 'render 字段随原站视图一起删掉了')
+  assert.equal(harness.store.get().article.frameable, undefined, 'frameable 字段已退场')
+  assert.equal(harness.store.get().article.paragraphs, undefined, 'paragraphs 字段已退场')
+  assert.deepEqual(harness.store.get().article.blocks, [{ kind: 'p', text: '正文' }], '正文必须照常拿到')
 })
 
 test('V 打开：抓取失败时不进入任何视图，而是显示失败原因', async () => {
@@ -469,7 +466,7 @@ function manyItems(count) {
 test('正文页 j/k：切下一条并标已读（B1 显示即打开）', async () => {
   const { store, endpoints } = await driveStore({
     items: manyItems(3),
-    article: { itemId: 'i0', cached: false, paragraphs: ['正文'], frameable: false },
+    article: { itemId: 'i0', cached: false, blocks: [{ kind: 'p', text: '正文' }] },
   })
   await store.openArticle()
   assert.equal(store.get().article.itemId, 'i0', '前置条件：先打开第一条')
@@ -488,7 +485,7 @@ test('正文页 j/k：切下一条并标已读（B1 显示即打开）', async (
 test('正文页 j/k：边界停住，不回列表（用户选定语义）', async () => {
   const { store } = await driveStore({
     items: manyItems(2),
-    article: { itemId: 'i0', cached: false, paragraphs: ['正文'], frameable: false },
+    article: { itemId: 'i0', cached: false, blocks: [{ kind: 'p', text: '正文' }] },
   })
   await store.openArticle()
   assert.equal(store.stepArticle(-1), false, '第一条再往前应当停住')
@@ -504,7 +501,7 @@ test('正文页 j/k：边界停住，不回列表（用户选定语义）', asyn
 test('正文页 j/k：在途时忽略后续按键（防连按打出一串请求）', async () => {
   const { store, endpoints } = await driveStore({
     items: manyItems(5),
-    article: { itemId: 'i0', cached: false, paragraphs: ['正文'], frameable: false },
+    article: { itemId: 'i0', cached: false, blocks: [{ kind: 'p', text: '正文' }] },
   })
   await store.openArticle()
   await new Promise((resolve) => setTimeout(resolve, 20))
@@ -523,7 +520,7 @@ test('正文页 j/k：尊重当前过滤（未读筛选下不跳到已读条目�
   items[1] = { ...items[1], readAt: '2026-10-01T00:00:00.000Z' }
   const { store } = await driveStore({
     items,
-    article: { itemId: 'i0', cached: false, paragraphs: ['正文'], frameable: false },
+    article: { itemId: 'i0', cached: false, blocks: [{ kind: 'p', text: '正文' }] },
   })
   store.setFilter('unread')
   await store.openArticle()
@@ -560,7 +557,7 @@ test('客户端不得再内嵌原站页面（2026-10-08 删除 iframe 后的守�
 test('详情页按钮：canStepArticle 与 stepArticle 判定必须一致（防「按钮灰着但键盘能切」）', async () => {
   const { store } = await driveStore({
     items: [item({ id: 'a' }), item({ id: 'b' }), item({ id: 'c' })],
-    article: { itemId: 'a', cached: false, paragraphs: ['正文'], frameable: false },
+    article: { itemId: 'a', cached: false, blocks: [{ kind: 'p', text: '正文' }] },
   })
   await store.openArticle()
   await new Promise((resolve) => setTimeout(resolve, 20))
@@ -585,7 +582,7 @@ test('详情页按钮：canStepArticle 与 stepArticle 判定必须一致（防�
 test('详情页按钮：抓取在途时两侧都不可切（防连点堆请求）', async () => {
   const { store } = await driveStore({
     items: [item({ id: 'a' }), item({ id: 'b' })],
-    article: { itemId: 'a', cached: false, paragraphs: ['正文'], frameable: false },
+    article: { itemId: 'a', cached: false, blocks: [{ kind: 'p', text: '正文' }] },
   })
   const pending = store.openArticle()
   // 未 await：此刻 article.loading 为真
@@ -598,7 +595,7 @@ test('详情页按钮：尊重当前过滤（未读筛选下按钮也跳过已�
   const items = [item({ id: 'a' }), { ...item({ id: 'b' }), readAt: '2026-10-01T00:00:00.000Z' }, item({ id: 'c' })]
   const { store } = await driveStore({
     items,
-    article: { itemId: 'a', cached: false, paragraphs: ['正文'], frameable: false },
+    article: { itemId: 'a', cached: false, blocks: [{ kind: 'p', text: '正文' }] },
   })
   store.setFilter('unread')
   await store.openArticle()

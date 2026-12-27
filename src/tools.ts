@@ -344,7 +344,7 @@ function articleTool(deps: ReadToolDeps): ToolDefinition {
       }
       const text = article.blocks !== undefined && article.blocks.length > 0
         ? renderArticleMarkdown(article.blocks, 'agent')
-        : (article.paragraphs ?? []).join('\n\n')
+        : ''
       const clipped = clip(text, ARTICLE_MAX_CHARS)
       return {
         ...base,

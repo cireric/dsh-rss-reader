@@ -8,7 +8,7 @@
 
 ## 当前
 
-**基线 `main` @ `5bfd165`（领先 `origin/main` 9 个提交，未推远端 / 未打新 tag）**：已发布 tag `v0.4.0` = `db2cd0c`；2026-12-27 完成架构收口（`c32419a..f7d4f6e`）、P0（`a9c3fe3`，M1–M4）与 P1（`5bfd165`，M5–M14）修复及真机验收，账目见 [feature-status.md](feature-status.md) 与 [architecture.md](architecture.md)。
+**基线 `main` @ `b2cc285`（已发布 tag `v0.5.0` = `8dd1300`，领先 `origin/main` 1 个本地提交）**：2026-12-27 完成架构收口（`c32419a..f7d4f6e`）、P0（`a9c3fe3`，M1–M4）、P1（`5bfd165`，M5–M14）与第 1 轮优化（`b2cc285`：RSSHub failover 内网策略统一、变异进程组清理、`incremental.mjs` 反向依赖图、`memory-store` 契约对齐、译文缓存上限与带窗 `unreadPerFeed` 基准），账目见 [feature-status.md](feature-status.md) 与 [architecture.md](architecture.md)。
 
 ## 阶段路线
 
@@ -16,18 +16,16 @@
 
 | 项 | 状态 | 范围与前置条件 |
 |---|---|---|
-| 死代码与历史兼容面退场 | 待拍板 | `normalizeLegacyArticle` / `paragraphs` 兼容读、`isFrameable` / `texts.frameable` / `fetch.ts:onResponse`、`ReaderStore.allItems()` 及零调用窄接口/无用导出类型与配置；删前确认真机无旧缓存且无外部引用 |
-| RSSHub failover 内网策略统一 | 待拍板 | 先明确是否允许自建局域网 RSSHub 实例，再对齐 `refresh.ts`、`radar.ts` 与 `testRsshub` 的 `trustedTarget` |
-| 测试与门禁基建加固 | 待开工 | 修复 `tests/scroll-dom.test.mjs:6520,6532` 的 jsdom inspect 断言（[pitfalls §2.8](pitfalls.md#28-断言-jsdom-节点的存在性先转布尔值)）；收齐 `memory-store.ts` 5 处契约分叉进 `reader-store-contract.mjs`；为 19 个 host 模块补变异并加固 `incremental.mjs` 依赖图与 worker 进程组清理 |
+| 测试与门禁基建加固 | 暂缓 | 仅剩按需替换 `tests/scroll-dom.test.mjs` 等 DOM 用例中的 jsdom inspect 断言（[pitfalls §2.8](pitfalls.md#28-断言-jsdom-节点的存在性先转布尔值)）；进程组清理、`incremental.mjs` 依赖图、`memory-store` 契约对齐与 `parse` / `date` / `concurrency` 变异均已落地 |
 
 ### 等触发，不排期（谁先碰谁顺带）
 
 | 项 | 状态 | 触发条件 / 入口 |
 |---|---|---|
-| SQLite `i_unread` 部分覆盖索引与 `i1` 扩展（含 EN-02 大库压测） | 暂缓 | 需升 `SCHEMA_VERSION` 5 → 6（旧插件将打不开），随下一次业务表结构变更合并迁移，并顺带跑真实大库压测基线 |
-| 前端渲染与缓存性能轮 | 暂缓 | `useSyncExternalStore` + selector + `React.memo` 及翻译内存缓存 LRU；出现真实长会话卡顿或内存增长时单开轮并配基准 |
+| SQLite `i_unread` 部分覆盖索引与 `i1` 扩展（含 EN-02 大库压测） | 暂缓 | 10 万行带窗 `unreadPerFeed` 实测 `25.0–25.2 ms`（< 100 ms 预算）；升 `SCHEMA_VERSION` 5 → 6（旧插件将打不开）留待下一次业务表结构变更合并迁移 |
+| 前端渲染性能轮 | 暂缓 | 译文内存缓存 30 篇上限已落地（`b2cc285`）；`useSyncExternalStore` + selector + `React.memo` 待出现真实长会话卡顿时单开轮并配基准 |
 | 巨型文件渐进拆解与 bundle 瘦身 | 暂缓 | 8 个 800–1,720 行文件按变异锚点渐进拆分、`lib/client.js` 剥离注释（参考 draft §4） |
-| 低风险纵深硬化与注释同步 | 暂缓 | `log-file.ts` 文件权限收紧（0600）/ `keepDays` 校验；清理 [architecture.md](architecture.md#矛盾清单) 矛盾清单里的过期源码注释 |
+| 低风险纵深硬化 | 暂缓 | `log-file.ts` 文件权限收紧（0600）/ `keepDays` 校验（[architecture.md](architecture.md#矛盾清单) 里的过期源码注释已清零） |
 | R15-01 + R15-02（实例池 `save()` 合并小票） | 暂缓 | 下次为实例池加功能，或用户报「实例池回退 / 遗留键改了没生效」（draft §4b） |
 | R15-03 周测代次跨重启归零 | 暂缓 | 下次动 `weekly-tests.ts` / 游标栅栏，或真机出现翻页重复 / 漏行（draft §4b） |
 | EN-04 发布脚本 | 暂缓 | 发版节奏稳定后按需补齐（draft §4） |

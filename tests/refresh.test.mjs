@@ -535,7 +535,7 @@ test('正文缓存闸门：超限时清最旧的缓存，但条目本身与已�
       await store.saveItem(id, {
         ...record,
         readAt: index === 1 ? '2024-06-01T00:00:00.000Z' : record.readAt,
-        article: { fetchedAt: '2024-0' + (index + 1) + '-01T00:00:00.000Z', paragraphs: ['x'.repeat(1000)] },
+        article: { fetchedAt: '2024-0' + (index + 1) + '-01T00:00:00.000Z', blocks: [{ kind: 'p', text: 'x'.repeat(1000) }] },
       })
     }
 
@@ -566,7 +566,7 @@ test('正文缓存淘汰同时清掉阅读进度（M5 02 的「缓存淘汰可�
       const record = store.items.get(id)
       await store.saveItem(id, {
         ...record,
-        article: { fetchedAt: '2024-0' + (index + 1) + '-01T00:00:00.000Z', paragraphs: ['x'.repeat(1000)] },
+        article: { fetchedAt: '2024-0' + (index + 1) + '-01T00:00:00.000Z', blocks: [{ kind: 'p', text: 'x'.repeat(1000) }] },
       })
       await store.saveReadingProgress(id, 'v1', 0.5)
     }
@@ -707,7 +707,7 @@ test('正文缓存淘汰期间并发标已读：不得用旧快照整体写回�
       const record = store.items.get(id)
       await store.saveItem(id, {
         ...record,
-        article: { fetchedAt: '2024-0' + (index + 1) + '-01T00:00:00.000Z', paragraphs: ['x'.repeat(1000)] },
+        article: { fetchedAt: '2024-0' + (index + 1) + '-01T00:00:00.000Z', blocks: [{ kind: 'p', text: 'x'.repeat(1000) }] },
       })
     }
     const oldest = ids[0]
@@ -751,7 +751,7 @@ async function seedThreeFeedsWithArticle(store) {
   for (const [index, [, itemId]] of seeded.entries()) {
     await store.saveItem(itemId, {
       ...store.items.get(itemId),
-      article: { fetchedAt: '2024-0' + (index + 1) + '-01T00:00:00.000Z', paragraphs: ['x'.repeat(1000)] },
+      article: { fetchedAt: '2024-0' + (index + 1) + '-01T00:00:00.000Z', blocks: [{ kind: 'p', text: 'x'.repeat(1000) }] },
     })
   }
   return seeded

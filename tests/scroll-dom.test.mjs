@@ -272,7 +272,7 @@ async function mountReader({ items = [], feeds, folders, tags = [], article, hol
       if (endpoint === 'article') {
         if (gate !== undefined) await gate
         const resolved = typeof article === 'function' ? article(payload.itemId) : article
-        return resolved ?? { itemId: payload.itemId, title: 'ART', blocks: [{ kind: 'p', text: '正文' }], paragraphs: ['正文'] }
+        return resolved ?? { itemId: payload.itemId, title: 'ART', blocks: [{ kind: 'p', text: '正文' }] }
       }
       if (endpoint === 'markRead' || endpoint === 'unmarkRead') {
         if (markReadGate !== undefined) await markReadGate
@@ -3755,7 +3755,7 @@ test('正文失败回退：成功但空 blocks 也显示回退，原因行写「
   const paragraph = '订阅源提供了这一段正文，虽然没有 failure，但原站正文块是空的；这句补充说明让它超过四十个字符的门槛。'
   const h = await mountReader({
     items: [item({ id: 'a', summary: '<p>' + paragraph + '</p>' })],
-    article: { itemId: 'a', title: 'ART', blocks: [], paragraphs: [] },
+    article: { itemId: 'a', title: 'ART', blocks: [] },
   })
   await h.store.load('overview')
   await h.settle()

@@ -109,10 +109,6 @@ function describe(value: unknown): string {
   return typeof value
 }
 
-/** 可选布尔 → 列值（true=1 / false=0 / 缺席=NULL）。三个状态都要能表达，缺一不可。 */
-const optionalFlag = (value: boolean | undefined): number | null =>
-  value === undefined ? null : (value ? 1 : 0)
-
 /**
  * 读路径的 select：一次带出 items 行与它的正文行（LEFT JOIN，没有正文就是 NULL 列）。
  *
@@ -135,7 +131,6 @@ const ITEM_SELECT = `
          i.article_failure      AS article_failure,
          t.body                 AS article_body,
          t.revision             AS article_revision,
-         t.frameable            AS article_frameable,
          t.title                AS article_title,
          t.fetched_at           AS article_fetched_at
   FROM items i
@@ -430,9 +425,6 @@ function toItemRecord(row: Record<string, SQLOutputValue>): ItemRecord {
     if (revision !== undefined) article.revision = revision
     const articleTitle = optionalText(row.article_title, 'texts.title')
     if (articleTitle !== undefined) article.title = articleTitle
-    if (row.article_frameable !== null) {
-      article.frameable = booleanAt(row.article_frameable, 'texts.frameable')
-    }
     record.article = article
   }
   // 与 domain.ts 的 rebuildItem 同一先例：按 schema 的字段表逐字段搬运之后，断言「搬出来的
@@ -639,37 +631,17 @@ export function createSqliteStore(db: DatabaseSync, configPath: string): ReaderS
    * 写正文行；article 缺席（或没有 blocks）就把正文行删掉。
    *
    * 「没有 blocks」单独判一次：article.blocks 是可选字段，而 texts.body 是 NOT NULL ——
-   * 一条只有 fetchedAt 的 articleRecord 没有可存的正文。本仓库**没有任何调用方会造**这种记录
-   * （写正文的调用方一律带 blocks；domain.ts 的 normalizeLegacyArticle 是唯一会产生老形状的地方），
-   * 所以这里选择「当作没有正文」，而不是编造一个空 blocks 糊过去（禁止编造数据）。
-   *
-   * ⚠️ **老形态（只有 paragraphs、没有 blocks）一律响亮拒绝**：`itemRecordSchema` 允许它，
-   * 但库里的正文列存的是 blocks，写下去只会得到一个「有 items 行、正文行被删掉」的条目 ——
-   * 用户重开时正文**静默消失**，而没有任何断言会翻红。转换只有一个口径（domain.ts 的
-   * `normalizeLegacyArticle`），本模块不另抄一份。
-   * 那个形状只剩「存储域年代的老数据」一种来路，而搬它进来的一次性迁移已下线（老文件已删）——
-   * 这条守卫因此是**兼容读的保险**，不再有正常调用方会撞上它。
+   * 一条只有 fetchedAt 的 articleRecord 没有可存的正文，这里选择「当作没有正文」，而不是编造
+   * 空 blocks 糊过去（禁止编造数据）。已退场的老形态 `paragraphs` 由 `articleRecordSchema.strict()`
+   * 在写入前直接拒绝。
    */
   function writeArticle(itemId: string, article: ArticleRecord | undefined): void {
-    if (article !== undefined && article.blocks === undefined && article.paragraphs !== undefined) {
-      throw new Error(
-        '拒绝写入老形态的正文缓存（只有 paragraphs、没有 blocks）：条目 ' + itemId + '。' +
-          '库里没有存 paragraphs 的列，直写会让正文静默消失。请先过 domain.ts 的 normalizeLegacyArticle，' +
-          '再调用 saveItem / updateItem。',
-      )
-    }
     if (article === undefined || article.blocks === undefined) {
       sql(DELETE_TEXT).run(itemId)
       return
     }
-    sql(UPSERT_TEXT).run(
-      itemId,
-      JSON.stringify(article.blocks),
-      article.revision ?? null,
-      optionalFlag(article.frameable),
-      article.title ?? null,
-      article.fetchedAt,
-    )
+    // texts.frameable 列暂保留（不升 SCHEMA_VERSION），写入固定置 NULL。
+    sql(UPSERT_TEXT).run(itemId, JSON.stringify(article.blocks), article.revision ?? null, null, article.title ?? null, article.fetchedAt)
   }
 
   /** 整条覆盖一行 items + 它的正文。saveItem 与 updateItem 共用，免得两处列映射各写一份。 */

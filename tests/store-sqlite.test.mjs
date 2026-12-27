@@ -314,7 +314,7 @@ test('item 把 texts 的正文按 blocks 还原；没有正文时 article 键缺
   try {
     const blocks = [{ kind: 'p', text: '第一段' }, { kind: 'img', src: 'https://x/y.png' }]
     await store.saveItem('with-article', item('f1', {
-      article: { fetchedAt: '2026-10-11T11:00:00.000Z', revision: 2, title: '正文标题', frameable: true, blocks },
+      article: { fetchedAt: '2026-10-11T11:00:00.000Z', revision: 2, title: '正文标题', blocks },
     }))
     await store.saveItem('bare', item('f1'))
 
@@ -324,7 +324,7 @@ test('item 把 texts 的正文按 blocks 还原；没有正文时 article 键缺
 
     assert.deepEqual(
       assertItem(store.item('with-article'), '带正文的条目').article,
-      { fetchedAt: '2026-10-11T11:00:00.000Z', revision: 2, title: '正文标题', frameable: true, blocks },
+      { fetchedAt: '2026-10-11T11:00:00.000Z', revision: 2, title: '正文标题', blocks },
       '读回来必须逐字段等于写进去的 articleRecord',
     )
     const bare = assertItem(store.item('bare'), '无正文的条目')
@@ -455,18 +455,15 @@ test('saveItem 覆盖已有条目时正文不被级联删掉（ON CONFLICT DO UP
   }
 })
 
-test('拒绝写入老形态正文（只有 paragraphs）：不许静默把正文丢掉（兼容读的保险，不再有正常调用方）', async () => {
+test('拒绝写入老形态正文（只有 paragraphs）：strict schema 拒绝并保持零残留', async () => {
   const { store, db, dir } = freshStore('legacy-article')
   try {
-    // 库里没有存 paragraphs 的列。若「没有 blocks 就当作没有正文」，这条写入会成功落地，
-    // 而用户在详情页看到的是正文凭空消失 —— 没有任何断言会翻红的那类失败。
-    // 转换口径只有 domain.ts 的 normalizeLegacyArticle 一处。搬老形状进来的那次迁移已下线
-    // （老域文件也从真机删了）⇒ 本用例守的是「写侧不许把老形状静默丢掉」这道保险本身。
+    // paragraphs 已退场，articleRecordSchema.strict() 在写库前直接拒绝未知字段，不许留下半条记录。
     await store.saveItem('legacy', item('f1', {
       article: { fetchedAt: '2026-10-11T11:00:00.000Z', paragraphs: ['第一段', '第二段'] },
     })).then(
       () => assert.fail('老形态正文必须被拒绝，不能让正文静默消失'),
-      (error) => assert.match(error.message, /legacy/, '拒绝的消息必须报出是哪个条目'),
+      (error) => assert.match(error.message, /paragraphs/, '拒绝的消息必须指明未知字段 paragraphs'),
     )
     assert.equal(store.item('legacy'), undefined, '被拒绝的写入不许留下半条记录')
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM items').get().n, 0)

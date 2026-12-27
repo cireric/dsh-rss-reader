@@ -47,7 +47,7 @@ function archiveStub(links) {
 }
 
 function okArticle(title, publishedAt) {
-  return { kind: 'ok', title, blocks: [{ kind: 'p', text: '正文' }], frameable: true, publishedAt }
+  return { kind: 'ok', title, blocks: [{ kind: 'p', text: '正文' }], publishedAt }
 }
 
 function makeDispatch(store, overrides = {}) {

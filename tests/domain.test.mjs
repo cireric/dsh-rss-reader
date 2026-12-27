@@ -7,7 +7,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { itemRecordSchema, normalizeLegacyArticle, rebuildItem } from '../lib/domain.js'
+import { itemRecordSchema, rebuildItem } from '../lib/domain.js'
 import { normalizeAuthor } from '../lib/author.js'
 
 const ITEM = {
@@ -57,33 +57,11 @@ test('rebuildItem：字段表覆盖了输入的每个已定义字段（防「手
   }
 })
 
-test('normalizeLegacyArticle：老段落缓存折成结构化块，其余字段原样保留', () => {
-  const legacy = { ...ITEM, article: { fetchedAt: '2024-06-02T00:00:00.000Z', revision: 1, title: '标题', frameable: true, paragraphs: ['第一段', '第二段'] } }
-  const next = normalizeLegacyArticle(legacy)
-  assert.notEqual(next, legacy, '有老数据时必须返回新对象 —— 调用方靠这个判断要不要写回')
-  assert.deepEqual(next.article.blocks, [{ kind: 'p', text: '第一段' }, { kind: 'p', text: '第二段' }])
-  assert.equal(next.article.paragraphs, undefined, '规范化之后不该再留 paragraphs')
-  assert.equal(next.article.frameable, true, '可嵌性要继承下来')
-  assert.equal(next.article.revision, 1, '内容版本要继承，否则会被判过期重抓')
-  assert.equal(next.readAt, legacy.readAt, '已读态不许被动')
-  assert.equal(next.starred, legacy.starred)
-})
-
-test('normalizeLegacyArticle：空的老段落等于没有缓存，整份丢掉 article', () => {
-  const legacy = { ...ITEM, article: { fetchedAt: '2024-06-02T00:00:00.000Z', paragraphs: [] } }
-  const next = normalizeLegacyArticle(legacy)
-  assert.equal(next.article, undefined, '空缓存没有保留价值，丢掉让用户下次打开重抓')
-  assert.equal(next.readAt, legacy.readAt)
-})
-
-test('normalizeLegacyArticle：已是新形态就返回同一个对象（幂等，可反复跑全表）', () => {
-  const modern = { ...ITEM, article: { fetchedAt: '2024-06-02T00:00:00.000Z', revision: 2, blocks: [{ kind: 'p', text: '正文' }] } }
-  assert.equal(normalizeLegacyArticle(modern), modern, '必须是同一个引用 —— 否则每次打开都会写全表')
-})
-
-test('normalizeLegacyArticle：没有正文缓存的记录不受影响', () => {
-  const bare = { ...ITEM, article: undefined }
-  assert.equal(normalizeLegacyArticle(bare), bare)
+test('itemRecordSchema：拒绝已退场的 paragraphs / frameable 字段（strict 契约）', () => {
+  const withParagraphs = { ...ITEM, article: { fetchedAt: '2024-06-02T00:00:00.000Z', paragraphs: ['第一段'] } }
+  assert.equal(itemRecordSchema.safeParse(withParagraphs).success, false, 'paragraphs 已退场，strict schema 必须拒绝')
+  const withFrameable = { ...ITEM, article: { fetchedAt: '2024-06-02T00:00:00.000Z', frameable: true, blocks: [{ kind: 'p', text: '正文' }] } }
+  assert.equal(itemRecordSchema.safeParse(withFrameable).success, false, 'frameable 已退场，strict schema 必须拒绝')
 })
 
 /** R12 决策 3：作者归一化只有这一处实现（零依赖叶子，refresh / store 读侧 / 搜索 worker 共用）。 */

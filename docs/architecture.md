@@ -1,5 +1,5 @@
 # 架构：承重结构、失效面与改动落点
-> 读者：第一次接手本仓库的工程师、改代码前要判断影响面的 agent。基线 `0.4.0`（`5bfd165`）+ DSH checkout `0.3.0-rc.5`。标记：**实测**＝本轮命令输出；**源码核对**＝`file:symbol`；**假设**＝未验证。词的定义见 [GLOSSARY](../GLOSSARY.md)，踩坑见 [pitfalls](pitfalls.md)，能力状态见 [feature-status](feature-status.md)，决定理由见 [adr/](adr/)。
+> 读者：第一次接手本仓库的工程师、改代码前要判断影响面的 agent。基线 `0.5.0`（`b2cc285` + 第 2 轮待提交）+ DSH checkout `0.3.0-rc.5`。标记：**实测**＝本轮命令输出；**源码核对**＝`file:symbol`；**假设**＝未验证。词的定义见 [GLOSSARY](../GLOSSARY.md)，踩坑见 [pitfalls](pitfalls.md)，能力状态见 [feature-status](feature-status.md)，决定理由见 [adr/](adr/)。
 
 - **承重决定① 自持存储 + 两份介质**：条目与读态在 `rss.db`（`node:sqlite`），订阅真相在 `config.json`；库内**没有 feeds 表**，两介质之间没有共同事务——所有写路径的形态都由这条决定（§5.1）。
 - **承重决定② 一条判据只有一个裁决者，声明集中**：端点名字（`src/shared.ts:ENDPOINT_NAMES`）、入参（`src/endpoint-payloads.ts`）、双向线契约（`src/endpoint-contract.ts`）、分页（`src/item-page.ts:buildItemPage`）、未读（`src/unread.ts:accountOf`）各一个 owner；违反即编译错误或单测红，不是运行期漂移（§3）。
@@ -29,7 +29,7 @@
 | 视角 | 事实（本轮证据） |
 |---|---|
 | as-written | 123 个 `src/**/*.ts(x)`、34,132 行；非 client 84 个模块 + `src/client/**` 39 个（`find` + `wc` 实测） |
-| as-built | `tsc`（host，无 DOM）与 `tsdown`（client，单文件 CJS）产出 `lib/`；`lib/client.js` 658,263 B、gzip -9 后 191,585 B；`lib/` 被 `.gitignore` 忽略，**仓库里没有 as-built**（实测） |
+| as-built | `tsc`（host，无 DOM）与 `tsdown`（client，单文件 CJS）产出 `lib/`；`lib/client.js` 658,410 B、gzip -9 后 191,601 B；`lib/` 被 `.gitignore` 忽略，**仓库里没有 as-built**（实测） |
 | as-run | 注入器显示 `[active] … [injected]`；真实库 `user_version=5`、7 源 / 681 条目；未认证 `POST` 回 **401**（实测） |
 
 - 三种执行体：宿主主线程（同步 `node:sqlite`）、搜索 worker（只读连接 + `SharedArrayBuffer` 取消标志，`src/search-worker.ts`）、浏览器渲染线程。
@@ -268,47 +268,38 @@
 
 ## 矛盾清单
 
-**判断：仍有 6 条说法与事实互斥，全部是叙述性过期，没有一条改变运行时行为——所以只记录不修。**
+**判断：本轮已清零，当前 0 条已知矛盾。**
 
-发现代码/注释/文档互斥时只记录不修（本轮是文档任务）。已全量扫描 `src/**` 头部断言与 `README`，确认下列仍未修：
-
-| 位置 | 说法 | 事实 | 影响 / 未修原因 |
-|---|---|---|---|
-| `src/index.ts` 头注释 | 「也不注册模型工具：模型可见即已记录」 | `registerAgentTools` 注册 4 个工具（`rss_search` / `rss_list_feeds` / `rss_read_article` / `rss_update_item`），`src/index.ts:apply` 调用 | 读注释会以为工具面不存在；改注释属源码改动，本轮不动 |
-| `src/config.ts:Config` 字段注释 | 「仅用于首次把订阅落进存储域」「订阅源的真相在存储域里」 | 存储域已退役；订阅真相在 `config.json`（`src/store.ts:deleteSubscription` 注释亦如此说） | 误导新读者去找不存在的表；同上 |
-| `src/store.ts` 窄接口注释 | 「收窄它是 33 个端点的活」 | `src/**` 共 43 个端点；按 `defineEndpoint` 块粗切实测，29 个 handler 引用 `ctx.store` | 数字已过期，不影响行为 |
-| `src/refresh.ts` `maxContentChars` 注释 | 「而存储域是『打开时全量载入内存』的 KV」 | 现在写的是 SQLite；理由（限制单条正文体积）仍成立，论据过期 | 顺着注释会以为还有内存全量载入 |
-| `src/preferences.ts` 的 `Preferences` 注释 / `src/client/store.ts` 视图记忆注释 | 「存储域 global 槽」「从宿主存储域读回来」 | 视图偏好读写的是 `config.json.viewPreferences`（`src/store-sqlite.ts:saveViewPreferences` → `updateConfigFile`） | 会去找不存在的域槽；同上 |
-| 原 `docs/architecture.md` §1 | 「`src/` 根下的模块…只能是纯函数 / 纯常量：不 import `node:*`」 | 20 个根模块 import `node:*`；只有 client 图可达的 20 个必须纯 | 已在本文 §2 改为可达性判据 |
+此前记录的 5 处过期「存储域 / 不注册模型工具 / 33 个端点」源码注释（`src/index.ts`、`src/config.ts`、`src/store.ts`、`src/refresh.ts`、`src/preferences.ts`、`src/client/store.ts`）与原 §1 表述均已同步至当前 SQLite / `config.json` / 可达性判据现状。
 
 ## 验证记录
 
-**判断：能自动校验的结论本轮全部跑过；跑不了的（大库性能、真机热重载）一律降级为假设或已知缺口。**
+**判断：能自动校验的结论本轮全部跑过；跑不了的（真机热重载）一律降级为已知缺口。**
 
 | 命令 | 结果 |
 |---|---|
-| `npm test` / `npm run test:perf` | 1761 pass / 0 fail / 0 skipped（13.7 s）；perf 12/12（16.4 s）（`5bfd165` 前 `src/` 最终态） |
-| `sqlite3 "file:$DSH_HOME/storages/rss-reader/rss.db?mode=ro" "PRAGMA user_version; …"` | 5；表行数 681 / 103 / 7 / 4 / 1 / 74 |
+| `npm test` / `npm run test:perf` | 1765 pass / 0 fail / 0 skipped（13.9 s）；perf 13/13（16.5 s，含 10 万行带窗 `unreadPerFeed` 25.2 ms） |
+| `sqlite3 "file:$DSH_HOME/storages/rss-reader/rss.db?mode=ro" "PRAGMA user_version; …"` | 5；表行数 681 / 103 / 7 / 4 / 1 / 74；`texts` 164/164 为 `blocks` JSON 数组 |
 | `EXPLAIN QUERY PLAN` ×7（首页/续页/窗口/每源未读×2/三联/清理） | 见 §5.3，计划与索引假设一致（带窗未读例外）；`AFTER_CURSOR` 命中 `SEARCH` |
-| `wc -c lib/client.js` + `gzip -9 -c … \| wc -c` | 658,263 B / 191,585 B |
+| `wc -c lib/client.js` + `gzip -9 -c … \| wc -c` | 658,410 B / 191,601 B |
 | `node <import 图脚本>`（123 文件） | 值导入环 0；`folders` 回边已消除；client 图根模块违规 0 |
-| `grep -c "^  { id: '" scripts/mutation/table.mjs` | 517 条变异（`judgeTests` 零漂移校验已入 `tests/mutation-runner.test.mjs`；全量 515/517 捕获 + 2 条幸存修复后定向 2/2 捕获） |
+| `grep -c "^  { id: '" scripts/mutation/table.mjs` | 525 条变异（`judgeTests` 零漂移校验已入 `tests/mutation-runner.test.mjs`；第 1 轮 519/519、第 2 轮 525/525 全部捕获，0 幸存） |
 | `curl -s -o /dev/null -w "%{http_code}" -X POST …/rss-reader-api` | 401 |
-| `node scripts/check-architecture-doc.mjs` | 内部链接 6/6；`file:symbol` 锚点 42/42；`ENDPOINT_NAMES` 43 = `defineEndpoint` 43；模块归属 123/123；测试引用 26/26；变异条目 23/23 |
-| `wc -l docs/architecture.md` | 314 行（上限 405，目标 300–360） |
+| `node scripts/check-architecture-doc.mjs` | 内部链接 6/6；`file:symbol` 锚点 38/38；`ENDPOINT_NAMES` 43 = `defineEndpoint` 43；模块归属 123/123；测试引用 27/27；变异条目 23/23（PASS: 0 项失败） |
+| `wc -l docs/architecture.md` | 305 行（上限 405，目标 300–360） |
 | 新鲜读者测试（无上下文子代理，6 问） | 6/6 答对（见下） |
 
 新鲜读者 6 问：①加条目字段要动哪些层 ②未读账为什么不会漂 ③退订最坏留下什么 ④改显示窗会破坏哪些测试 ⑤一次故障的根因与防线 ⑥哪条不变量没有变异条目保护。判分锚点依次为 §8 / §3+§4.5 / §4.4 / §3+§5.4 / §6 / §3；结果 **6/6 命中**。读者仍指出的不清楚处已修入正文：加字段症状与回填通则、守恒式定义、孤儿去向、显示窗影响面、答案键；余下 1 条（热重载缺口的改动边界）记入「未解问题」。
 
 ## 未解问题与假设
 
-**判断：剩下的不确定性有 6 项，其中两项只能靠真机、两项要靠复跑或更大规模的夹具回答。**
+**判断：剩下的不确定性有 5 项已列明（其中带窗 `unreadPerFeed` 10 万行成本已实测解除）。**
 
 | 项 | 状态 | 依据 / 影响 |
 |---|---|---|
 | `refreshConcurrency = 5` 是否合理 | **假设**（源码自述未实测） | `src/config.ts:Config` 注释给出待测实验；当前值只是「不比现状差」的占位 |
 | 10 万行性能（334 页 493 ms、正文闸门 60.4 MB） | 继承的**实测**，本轮未复跑 | 来自 `src/store-sqlite.ts` 注释与 `tests/perf/`，合成夹具 |
 | `sqlite3` CLI 看到的 `PRAGMA foreign_keys` 为 0 | **实测**的边界事实 | 这是**连接级**设置；插件连接在 `openDatabase` 里开，外部工具默认关——手工改库时级联不会生效 |
-| 带窗每源未读的 `TEMP B-TREE` 在大库上的成本 | **假设** | 真实库 681 行无法暴露；`tests/perf/overview-scale.test.mjs` 未覆盖该变体 |
+| 带窗每源未读的 `TEMP B-TREE` 在大库上的成本 | **已实测**（2026-12-27） | `tests/perf/overview-scale.test.mjs` 10 万行带窗 `unreadPerFeed` 耗时 `25.0–25.2 ms`（< 100 ms 预算），无需为性能升 `SCHEMA_VERSION` |
 | LSP `findReferences` 只返回同文件引用 | **实测**的工具限制 | 本轮改为源码级 import/引用扫描；跨文件引用计数未得到 LSP 背书 |
 | 热重载类故障（duplicate route、服务未注入） | **已知缺口** | 只能靠真机三步（`dev_reload_package` → 日志无「装载失败」→ `POST` 回 401）。边界：只改 `src/client/**` 不触发 duplicate route，但漏 `npm run build:client` 会加载旧 UI（注入器自愈日志会报 `lib/client.js 过期`） |

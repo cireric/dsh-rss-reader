@@ -58,7 +58,6 @@ function okArticle(title, publishedAt, overrides = {}) {
     kind: 'ok',
     title,
     blocks: [{ kind: 'p', text: '正文内容' }],
-    frameable: true,
     ...(publishedAt === undefined ? {} : { publishedAt }),
     ...overrides,
   }
@@ -142,7 +141,7 @@ test('A13 入库字段：未读、未星标、无 summary/author，正文缓存 
   const store = makeStore()
   const url = 'https://feed.example.com/blog/2020/01/kept.html'
   const blocks = [{ kind: 'p', text: '缓存下来的正文' }]
-  const articles = articleStub({ [url]: okArticle('缓存标题', '2020-01-03T00:00:00.000Z', { blocks, frameable: false }) })
+  const articles = articleStub({ [url]: okArticle('缓存标题', '2020-01-03T00:00:00.000Z', { blocks }) })
 
   const report = await backfillHistory(
     { feedId: FEED_ID, archiveUrl: ARCHIVE_URL, limit: 10 },
@@ -168,7 +167,6 @@ test('A13 入库字段：未读、未星标、无 summary/author，正文缓存 
   assert.equal(record.article.revision, EXTRACTOR_REVISION, '正文缓存必须挂当前抽取器版本')
   assert.equal(record.article.title, '缓存标题')
   assert.deepEqual(record.article.blocks, blocks)
-  assert.equal(record.article.frameable, false)
   assert.equal(store.unreadPerFeed([FEED_ID])[FEED_ID], 4, '未读数必须 +1（3 条样本 + 1 条回溯）')
 
   // 归档页与文章页各自的上限：归档页带 trustedTarget，文章页不带（SSRF 边界，spec §4.7）。
@@ -604,7 +602,6 @@ test('M12：循环内命中 seenIds 不得对 remaining 双重扣减', async () 
         title: '已见过',
         publishedAt: '2020-01-01T00:00:00.000Z',
         blocks: [{ kind: 'p', text: '正文' }],
-        frameable: false,
       }),
     },
   )

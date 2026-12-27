@@ -1000,13 +1000,10 @@ export function createListActions(host: ListActionHost) {
       if (result.failure !== undefined) {
         set({ article: { itemId: item.id, loading: false, failure: result.failure } })
       } else {
-        const frameable = result.frameable === true
         set({
           article: {
             itemId: item.id, loading: false, title: result.title,
             blocks: result.blocks,
-            paragraphs: result.paragraphs ?? [],
-            frameable,
             contentVersion: result.contentVersion,
             restoreRatio: result.progress,
           },

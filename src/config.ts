@@ -16,8 +16,8 @@ export const DEFAULT_EXPORT_DIR = '~/.rss-reader'
 
 export interface Config {
   /**
-   * 订阅源种子 URL：仅用于首次把订阅落进存储域（幂等）。
-   * 订阅源的真相在存储域里，M2 界面与 M4 的 OPML 导入都写同一张表。
+   * 订阅源种子 URL：仅用于首次把订阅落进 `config.json`（幂等）。
+   * 订阅源的真相在 `config.json` 里，M2 界面与 M4 的 OPML 导入都写同一份文件。
    */
   feeds: string[]
   /** 单源超时（毫秒） */

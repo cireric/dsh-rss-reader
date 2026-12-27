@@ -105,27 +105,6 @@ export interface ExtractedArticle {
 }
 
 /**
- * 站点是否允许被 iframe 嵌入（浏览器强制执行的服务器策略）。
- *
- * 判断依据：`X-Frame-Options` 只认历史写法 ALLOWALL 才算放行；`Content-Security-Policy`
- * 的 `frame-ancestors` 只有通配 `*` 才放行。实测 6 个真实站点里 github.blog(SAMEORIGIN)
- * 与 MDN(DENY) 会拒绝，其余放行——所以这一项必须按站判断，不能假定。
- */
-export function isFrameable(headers: Headers): boolean {
-  const xfo = headers.get('x-frame-options')
-  if (xfo !== null && xfo.trim().toLowerCase() !== 'allowall') return false
-  const csp = headers.get('content-security-policy')
-  if (csp !== null) {
-    const match = /frame-ancestors([^;]*)/i.exec(csp)
-    if (match !== null) {
-      const value = match[1].trim()
-      if (value !== '*' && !value.split(/\s+/).includes('*')) return false
-    }
-  }
-  return true
-}
-
-/**
  * 挑出图片地址。
  *
  * 真实站点大量使用懒加载：`src` 是占位图（甚至是 1x1 gif），真地址在 `data-src` / `srcset` 里。
@@ -1249,9 +1228,8 @@ export async function fetchArticle(
    * '重定向被拒：拒绝访问内网地址 127.0.0.1'）。不注入就只能读源码断言，那是脆弱方式。
    */
   fetchImpl: typeof fetchFeed = fetchFeed,
-): Promise<{ kind: 'ok'; title?: string; publishedAt?: string; blocks: ArticleBlock[]; frameable: boolean } | { kind: 'failed'; reason: string }> {
-  let frameable = true
-  const result = await fetchImpl(url, {}, limits, signal, (response) => { frameable = isFrameable(response.headers) })
+): Promise<{ kind: 'ok'; title?: string; publishedAt?: string; blocks: ArticleBlock[] } | { kind: 'failed'; reason: string }> {
+  const result = await fetchImpl(url, {}, limits, signal)
   if (result.kind === 'failed') return { kind: 'failed', reason: result.reason }
   if (result.kind === 'not-modified') return { kind: 'failed', reason: '原站返回 304（未传条件请求，异常）' }
   // ⚠️ base 必须是 result.finalUrl（跟完重定向后真正取到内容的地址），不是入参 url：
@@ -1263,5 +1241,5 @@ export async function fetchArticle(
   // 发布日期与正文读的是**同一份** HTML 与同一个落点：在这里一次解析出来，回溯不必再拿不到原始
   // HTML。解析不出就是 `undefined`（不拿抓取时间冒充，见 article-date.ts）；article 端点忽略它。
   const publishedAt = articleDateOf(result.body, result.finalUrl)
-  return { kind: 'ok', title: extracted.title, blocks: extracted.blocks, frameable, publishedAt }
+  return { kind: 'ok', title: extracted.title, blocks: extracted.blocks, publishedAt }
 }

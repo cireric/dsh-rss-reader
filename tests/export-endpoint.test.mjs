@@ -53,7 +53,6 @@ test('exportArticle：缓存命中 → {path, bytes}，文件含标题/段落/�
         fetchedAt: FETCHED_AT,
         revision: EXTRACTOR_REVISION,
         title: '导出标题',
-        frameable: true,
         blocks: [
           { kind: 'h', level: 1, text: '文章标题' },
           { kind: 'p', text: '第一段。' },

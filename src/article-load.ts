@@ -99,7 +99,6 @@ export async function loadArticle(itemId: string, deps: ArticleLoadDeps): Promis
     revision: deps.revision,
     title: fetched.title,
     blocks: fetched.blocks,
-    frameable: fetched.frameable,
   }
   // 成功要清掉旧的失败原因：交给 rebuildItem（它按 schema 字段表搬运，不会漏字段）。
   // 基准必须是**当前**记录、不是抓取前的 existing —— 否则会抹掉窗口期内的并发写

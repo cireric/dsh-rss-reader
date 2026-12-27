@@ -579,8 +579,7 @@ const ENDPOINTS_IMPL = {
           const contentVersion = contentVersionOf(ARTICLE_REVISION, loaded.article.blocks)
           return ok({
             itemId, cached: true, title: loaded.article.title,
-            blocks: loaded.article.blocks, paragraphs: loaded.article.paragraphs,
-            frameable: loaded.article.frameable,
+            blocks: loaded.article.blocks,
             contentVersion,
             progress: ctx.store.readingProgress(itemId, contentVersion)?.ratio,
           })
@@ -590,7 +589,7 @@ const ENDPOINTS_IMPL = {
           const contentVersion = contentVersionOf(ARTICLE_REVISION, loaded.article.blocks)
           return ok({
             itemId, cached: false, title: loaded.article.title,
-            blocks: loaded.article.blocks, frameable: loaded.article.frameable,
+            blocks: loaded.article.blocks,
             contentVersion,
             // 内容与旧缓存逐字节相同时版本号相等 ⇒ 旧进度照常恢复；不同则读不到（版本不匹配）
             progress: ctx.store.readingProgress(itemId, contentVersion)?.ratio,

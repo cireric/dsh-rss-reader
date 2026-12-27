@@ -8,7 +8,7 @@
  *
  * 仍然不含定时器：刷新由「装载时」与「浏览器半打开面板时」触发，且受最小间隔节流；
  * 验收标准 §6 要求卸载不留残余，常驻轮询等确有必要时再单独设计。
- * 也不注册模型工具：模型可见即已记录（技能硬规则 #8），阅读面走 UI。
+ * 通过 `registerAgentTools` 注册 4 个模型工具（写工具逐次审批），主阅读面走 UI。
  */
 import type { Context } from 'cordis'
 import type {} from '@deepseek-ai/dsh-host-webserver'

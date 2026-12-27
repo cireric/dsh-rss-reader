@@ -94,19 +94,13 @@ export interface ArticleState {
   itemId: string
   loading: boolean
   title?: string
-  /** 结构化正文块（新）；与 paragraphs 互斥——后者是老缓存里的纯文本形态 */
+  /** 结构化正文块。 */
   blocks?: Array<Record<string, unknown>>
-  paragraphs?: string[]
   failure?: string
-  /** 正文内容标识（M5 02）：进度按 (itemId, contentVersion) 记；缺省 = 老缓存/失败，不记进度 */
+  /** 正文内容标识（M5 02）：进度按 (itemId, contentVersion) 记；缺省 = 失败/无缓存，不记进度 */
   contentVersion?: string
   /** 打开时该恢复到的位置（0..1）；缺省 = 从头读 */
   restoreRatio?: number
-  /**
-   * 站点是否允许被嵌入。**2026-10-08 起不再决定任何视图**：正文只走抽取视图，这个字段留作诊断
-   * （能在界面/日志里说明「这个站禁嵌」）。真正内嵌原站页面的路径已整条删除，理由见 article-pane.tsx。
-   */
-  frameable?: boolean
 }
 
 /**
@@ -686,7 +680,7 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
   }
 
   /**
-   * 视图记忆（两列布局任务 7）：把「上次看到哪儿」从宿主存储域读回来。
+   * 视图记忆（两列布局任务 7）：把「上次看到哪儿」从 `config.json.viewPreferences` 读回来。
    *
    * 三件事必须一起成立，所以它们挨着放：
    *

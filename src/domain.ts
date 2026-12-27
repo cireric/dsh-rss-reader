@@ -12,9 +12,8 @@
  *     import —— 库侧把行读成这些 zod 类型，保证「同一份形状」两处不漂。
  *     （原第三处消费者 src/storage/migrate.ts 已随一次性迁移下线删除。）
  *   - `rebuildItem` 是纯函数，被 refresh / endpoints / identity-repair 直接调用；
- *     `normalizeLegacyArticle` 的老调用方（迁移）没了，但它仍是**老正文形状的唯一转换口径**
- *     —— store-sqlite 的 writeArticle 拒绝写入该形状时指的就是它，测试由
- *     tests/domain.test.mjs 与 tests/store-sqlite.test.mjs 两处钉住（它是兼容读的一道保险）。
+ *     旧正文形态 `paragraphs` 与 `normalizeLegacyArticle` 已随全库 blocks 化退场，
+ *     `articleRecordSchema.strict()` 直接拒绝已退场的 `paragraphs` / `frameable` 字段。
  *   - 旧的 `readerDomain`（`defineDomain`）与 `createStore` 已随 2026-12-01 候选 5 退役：
  *     本模块不再 import 存储域包，`package.json` 的 peerDependency 与 build link 同步删除。
  *
@@ -103,14 +102,9 @@ export const articleRecordSchema = z.object({
   title: z.string().optional(),
   /**
    * 结构化正文块（段落/标题/代码/图片/列表/引用）。
-   * 用 z.unknown() 存是因为 schema 只负责「形状合法的数组」，具体块类型由 article.ts 定义；
-   * 老数据里的 paragraphs 字段保留为可选，读取时由客户端兼容（见 ArticleView）。
+   * 用 z.unknown() 存是因为 schema 只负责「形状合法的数组」，具体块类型由 article.ts 定义。
    */
   blocks: z.array(z.record(z.string(), z.unknown())).optional(),
-  /** 站点是否允许被嵌入（决定能不能切「原站视图」）；老缓存缺此字段时按不可嵌处理 */
-  frameable: z.boolean().optional(),
-  /** 旧版本存过纯文本段落；保留以便读回老缓存，不再写入 */
-  paragraphs: z.array(z.string()).optional(),
 }).strict()
 export type ArticleRecord = z.infer<typeof articleRecordSchema>
 
@@ -149,31 +143,6 @@ export const itemRecordSchema = z.object({
   articleFailure: z.string().optional(),
 }).strict()
 export type ItemRecord = z.infer<typeof itemRecordSchema>
-
-/**
- * 把一个条目记录里的老正文缓存（paragraphs 形态）规范化成结构化块。
- *
- * 纯函数；**返回原对象表示「无需改动」**（调用方靠这个判断要不要写回），所以它可以对全表反复跑、
- * 幂等。没有 paragraphs 就原样返回。
- */
-export function normalizeLegacyArticle(record: ItemRecord): ItemRecord {
-  const article = record.article
-  if (article?.paragraphs === undefined) return record
-  // 空的 legacy 段落等于没有缓存：整份丢掉 article，用户下次打开会重抓（本来就是「降级」语义）
-  if (article.paragraphs.length === 0) return rebuildItem(record, { omit: ['article'] })
-  return rebuildItem(record, {
-    set: {
-      article: {
-        fetchedAt: article.fetchedAt,
-        revision: article.revision,
-        title: article.title,
-        frameable: article.frameable,
-        // 老形态每段都是纯文本 ⇒ 一律折成段落块（客户端本来也是这样渲染它们的）
-        blocks: article.paragraphs.map((text) => ({ kind: 'p', text })),
-      },
-    },
-  })
-}
 
 /**
  * 条目记录的全部字段名，**从 schema 派生而不是手抄一份**。

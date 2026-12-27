@@ -215,7 +215,6 @@ export async function backfillHistory(input: BackfillInput, deps: BackfillDeps):
         revision: EXTRACTOR_REVISION,
         title,
         blocks: fetched.blocks,
-        frameable: fetched.frameable,
       },
     })
     newIds.push(itemId)

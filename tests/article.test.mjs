@@ -10,7 +10,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
-import { EXTRACTOR_REVISION, extractArticle, fetchArticle, isDecorativeImage, isFrameable, pickImageUrl, attrOf, blocksToText } from '../lib/article.js'
+import { EXTRACTOR_REVISION, extractArticle, fetchArticle, isDecorativeImage, pickImageUrl, attrOf, blocksToText } from '../lib/article.js'
 // decodeEntities / htmlToText 已搬到 html-text.ts（2026-10-07），断言一条没动
 import { decodeEntities, htmlToText, paragraphsOf } from '../lib/html-text.js'
 // 「这段摘要算不算正文」的判据与 40 字门槛同住 shared.ts：两处（列表行 / 正文面）共用一份
@@ -135,18 +135,6 @@ test('文档顺序：块按出现顺序排列（图片不该跑到段落前面�
   const firstParagraph = kinds.indexOf('p')
   const firstImage = kinds.indexOf('img')
   assert.ok(firstParagraph >= 0 && firstImage > firstParagraph, '图片出现在首个段落之前，顺序错了：' + kinds.join(','))
-})
-
-test('可嵌性判定：按 X-Frame-Options / CSP frame-ancestors 决定能否 iframe', () => {
-  const H = (pairs) => new Headers(pairs)
-  assert.equal(isFrameable(H([])), true)
-  assert.equal(isFrameable(H([['x-frame-options', 'SAMEORIGIN']])), false)
-  assert.equal(isFrameable(H([['x-frame-options', 'DENY']])), false)
-  assert.equal(isFrameable(H([['x-frame-options', 'allowall']])), true)
-  assert.equal(isFrameable(H([['content-security-policy', "default-src 'self'; frame-ancestors 'none'"]])), false)
-  assert.equal(isFrameable(H([['content-security-policy', 'frame-ancestors https://dsh.local']])), false)
-  assert.equal(isFrameable(H([['content-security-policy', 'frame-ancestors *']])), true)
-  assert.equal(isFrameable(H([['content-security-policy', "default-src 'self'"]])), true)
 })
 
 test('标题：og:title 优先；退化到 <title>；都没有则 undefined', () => {

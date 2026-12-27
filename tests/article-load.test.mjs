@@ -31,7 +31,6 @@ const okArticle = (over = {}) => ({
   kind: 'ok',
   title: '正文标题',
   blocks: [{ kind: 'p', text: '正文' }],
-  frameable: true,
   ...over,
 })
 
@@ -51,7 +50,6 @@ test('缓存命中：修订号等于当前版本 ⇒ 直接返回缓存，不抓
     revision: EXTRACTOR_REVISION,
     title: '缓存标题',
     blocks: [{ kind: 'p', text: '缓存正文' }],
-    paragraphs: ['旧段落'],
   }
   await store.saveItem('a', item({ article: cached }))
   let calls = 0
