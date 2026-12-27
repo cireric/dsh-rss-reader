@@ -1,41 +1,34 @@
 /**
- * worker 池：隔离副本、逐条改坏、并行回传。
+ * 变异执行池：常驻热进程池（Path A/B）+ 隔离副本回退通道（Path C）。
  *
- * worker 代码仍是**字符串 + eval**（`new Worker(script, { eval: true })`），用
- * Function.prototype.toString 把判定函数注入 —— 拆文件只搬位置，不换机制。
- * 为什么保留：换成真 worker 文件会改变加载方式与 `buildWorkerScript` 的契约，属于另一次改动；
- * 现在 worker 的「副本基线红」卫兵会抓住任何自由变量缺失（缺一个 require 就会当场红）。
- *
- * ⚠️ 被 toString 注入的函数必须自包含：自由变量只能来自模板里的 require 头与序列化常量。
+ * 为什么从「worker_threads + 每条变异 spawn node --test」改为「fork 常驻进程池」：
+ *   - 旧架构每条变异冷起 node --test + 孙进程，525 条合计 ≥1154 次进程冷启动，
+ *     且 10 核 16 GB 机器受进程树乘法限制常年只能开 1 worker；
+ *   - 新架构每个 worker 严格是 1 个常驻 Node 进程，内存注入不碰源目录磁盘；
+ *   - 主进程持有外部 watchdog（防同步死循环）、动态工作窃取 + judge 亲和调度、
+ *     全局低内存看门狗与异常结果隔离复核（零误判）。
  */
-import { cpSync, readFileSync, writeFileSync } from 'node:fs'
+import { fork } from 'node:child_process'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
-import { Worker } from 'node:worker_threads'
-import { HOST_FLOOR_MB, ROOT, SUITE_CONCURRENCY, SUITE_HEAP_MB, SUITE_TIMEOUT_MS, WORKER_BUDGET_MS, hostFreeMB } from './host.mjs'
-import { buildSuiteCommand, classify, crashName, judgesFromFails, judgeSpec, killProcessGroup, runSuiteAsync } from './suite.mjs'
+import { fileURLToPath } from 'node:url'
+import { HOST_FLOOR_MB, MUTATION_TIMEOUT_MS, ROOT, SUITE_HEAP_MB, hostFreeMB } from './host.mjs'
+import { classify, crashName, judgeSpec, judgesFromFails, killProcessGroup, orderJudgesFastFirst, runSuiteAsync } from './suite.mjs'
+
+const WORKER_PROC_PATH = fileURLToPath(new URL('./worker-proc.mjs', import.meta.url))
 
 // 隔离副本骨架（docs/pitfalls.md §1.3：变异门槛绝不在源目录改 lib/）。
-// 副本必须忠实于「测试可见面」（两条实测教训，2026-10-15 校准轮）：
-//   · node_modules——tests/lib import zod 等第三方包，缺了假红；
-//   · src/——article.test.mjs:254 与 client-bundle.test.mjs:266 直接读源树文件
-//     （抽取版本守护、产物 mtime 新鲜度），缺了这两个用例对**任何**变异都翻红，
-//     快照里 138 条全部带噪声（探针：keys 变异下两用例必炸，非断言看见缺陷）。
 // .git / .worktrees 不拷（worktree 里是整份检出副本，拷了既慢又可能级联）。
-export function seedWorkerCopy(workerRoot) {
-  // .gitignore 也在清单里：tests/mutation-runner.test.mjs 会读它（P2 的缓存文件必须不入 VCS），
-  // 副本少这一份 ⇒ 副本基线红 ⇒ 全部门槛记「判定无效」（2026-11-15 实测踩到）。
-  // 为什么有 README.md：R11 06 的 README 单源测试读它（D24「README 只留一行指针」）。
-  // 副本缺这份 ⇒ 该用例在每条变异下都红 ⇒ 基线卫兵把所有条目判成「判定无效」。
+export function seedWorkerCopy(workerRoot, root = ROOT) {
+  // .gitignore 与 README.md 也在清单里：mutation-runner 与 R11 06 测试会读取它们。
   for (const entry of ['lib', 'tests', 'scripts', 'src', 'node_modules', 'package.json', '.gitignore', 'README.md']) {
-    cpSync(path.join(ROOT, entry), path.join(workerRoot, entry), { recursive: true, preserveTimestamps: true })
+    cpSync(path.join(root, entry), path.join(workerRoot, entry), { recursive: true, preserveTimestamps: true })
   }
 }
 
-// 应用一条变异（原 :953-963 的逐条子逻辑）。ok:false = 「未应用」——比幸存更隐蔽（pitfalls 二、2.7）。
-//
-// `from` 必须**恰好**命中一次：`String.replace` 只替换第一处，命中多处时变异会落到别的副本上，
-// 测试红不红都不再证明条目标的那条判定（2026-11-17 复核发现 5 条旧锚点命中 2–3 处）。
-// 这里把「唯一定位」变成硬前提，宁可报未应用，也不让一条模糊变异冒充证据。
+// 应用一条变异（仅用于隔离副本，绝不用于源目录）。
+// `from` 必须恰好命中一次，否则报未应用。
 export function applyMutation(root, m) {
   const target = path.join(root, m.file)
   const original = readFileSync(target, 'utf8')
@@ -45,157 +38,473 @@ export function applyMutation(root, m) {
   return { ok: true, original }
 }
 
-// 大头在前：同文件条目经排序后轮转均分 ⇒ 任何单 worker 都不会独吞整个 client 族（50 条是大头）。
+// 大头在前：按文件前缀排序，供历史分桶接口及热队列 LPT 初始化复用。
 const FILE_PREFIXES = ['lib/client.js', 'lib/store-sqlite.js', 'lib/refresh.js', 'lib/keys.js',
   'lib/retention.js', 'lib/store.js', 'lib/endpoints.js', 'lib/lifecycle.js', 'lib/identity-repair.js',
   'lib/feed/', 'lib/storage/', 'lib/article.js', 'lib/list-scroll.js', 'lib/index.js',
   'lib/domain.js', 'lib/shared.js', 'lib/subscribe.js', 'lib/config.js']
+
 export function partitionMutations(mutations, n) {
   const rank = (file) => { const i = FILE_PREFIXES.findIndex((p) => file.startsWith(p)); return i === -1 ? FILE_PREFIXES.length : i }
   const sorted = [...mutations].sort((a, b) => rank(a.file) - rank(b.file))
   return Array.from({ length: n }, () => []).map((_, i) => sorted.filter((__, j) => j % n === i))
 }
 
-// worker 侧脚本：把主进程的 runSuite / classify / applyMutation / crashName **函数源码序列化**进去
-// （Function.prototype.toString）——三条路径共用同一份实现，worker 里不维护第二份判定逻辑。
-// 结果用 postMessage 回传；worker 内任何异常都记成 crashed，不许静默吞掉一条变异。
-export function buildWorkerScript(workerRoot, mutations) {
-  return `
-const { spawn } = require('node:child_process')
-const { readFileSync, writeFileSync, existsSync, readdirSync } = require('node:fs')
-const path = require('node:path')
-const { parentPort } = require('node:worker_threads')
-const root = ${JSON.stringify(workerRoot)}
-// 时限常量随函数一起序列化（C1 修复轮实测：runSuite 引用而模板缺失 ⇒ worker 里 ReferenceError
-// 被 runSuite 的 try/catch 吞成 ok:false ⇒ 基线卫兵判「副本基线红」——卫兵拦下了它，但不能靠它兜）
-const SUITE_TIMEOUT_MS = ${JSON.stringify(SUITE_TIMEOUT_MS)}
-const WORKER_BUDGET_MS = ${JSON.stringify(WORKER_BUDGET_MS)}
-const SUITE_CONCURRENCY = ${JSON.stringify(SUITE_CONCURRENCY)}
-const SUITE_HEAP_MB = ${JSON.stringify(SUITE_HEAP_MB)}
-const mutations = ${JSON.stringify(mutations)}
-const buildSuiteCommand = ${buildSuiteCommand.toString()}
-const killProcessGroup = ${killProcessGroup.toString()}
-const runSuiteAsync = ${runSuiteAsync.toString()}
-const classify = ${classify.toString()}
-const crashName = ${crashName.toString()}
-const judgesFromFails = ${judgesFromFails.toString()}
-const judgeSpec = ${judgeSpec.toString()}
-const applyMutation = ${applyMutation.toString()}
-const hooks = {
-  onSpawn: (pid) => parentPort.postMessage({ type: 'child_pid', pid }),
-  onExit: (pid) => parentPort.postMessage({ type: 'child_done', pid }),
-}
-;(async () => {
-// 副本基线卫兵：副本不忠实（如 mtime 反超让 client-bundle:265 必红）⇒ 每条变异的套件必红 ⇒
-// 「幸存 0」就是空洞判据。基线红 ⇒ 本副本全部变异记 worker_error，主进程计入失败清单。
-// P1（gate 调优轮）：变异只被**它自己的 judges** 审 —— 与 fast 通道同一语义。
-// 为什么这是正解而不是优化：全量 glob 让「一条 judge 挂死/变慢」污染 worker 里全部变异的判定
-//（helpOpen/Esc 的 scroll-dom 挂死形态拖过 120s 悬崖的现场），也让 fast 绿 ≠ gate 绿。
-// 保守回落：judges 缺失（漂移）⇒ 回落全量 —— 判据变窄比判定无效更危险，漂移兜底交给
-// 主进程的「未应用」通道与 mutation:calibrate。
-// 副本基线卫兵：基线红 = 本副本的判定全部无效。先重试一次（与单条变异的超时重试同一条理由：
-// 并行负载下偶发超时，重试即愈），并给 baseline 更宽的 timeout；仍红才报告，
-// 同时把失败用例带回去，避免「136 条幸存」这种不可诊断的结论。
-let base = await runSuiteAsync(root, { timeoutMs: Math.max(SUITE_TIMEOUT_MS * 2, 240000) }, hooks)
-if (!base.ok) {
-  console.log('  · 副本基线红，重试一次…')
-  base = await runSuiteAsync(root, { timeoutMs: Math.max(SUITE_TIMEOUT_MS * 2, 240000) }, hooks)
-}
-if (!base.ok) {
-  const firstFail = base.out.split('\\n').filter((line) => /^\\s*✖/.test(line)).slice(0, 3).join(' | ')
-  const reason = base.timeout ? '副本基线超时' : '副本基线红'
-  console.log('  · ' + reason + (firstFail === '' ? '' : '：' + firstFail))
-  for (const m of mutations) parentPort.postMessage({ id: m.id, status: 'worker_error', crash: reason + (firstFail === '' ? '' : '：' + firstFail), fails: [], judges: [] })
-} else for (const m of mutations) {
-  try {
-    const applied = applyMutation(root, m)
-    if (!applied.ok) { parentPort.postMessage({ id: m.id, status: 'unapplied' }); continue }
-    const spec = judgeSpec(root, m)
-    let res
-    let narrowed = false
-    const startedAt = Date.now()
-    try {
-      res = await runSuiteAsync(root, spec, hooks)
-      // 测试名漂移兜底（P1）：judgeSpec 在跑之前已经校验过名字还在不在。
-      // 名字找不到 ⇒ 退回整文件（老语义），并在输出里点名缺了哪条 —— 不许静默跳过。
-      if (spec?.drift) {
-        console.log('  · ' + m.id.padEnd(26) + ' → judgeTests 与测试文件漂移（缺：' + (spec.missing ?? []).join(' / ') + '），回退整文件')
-      }
-      narrowed = (spec?.patterns?.length ?? 0) > 0
-      // P2（gate 调优轮）：超时重试一次 —— C4-a 实测过并行负载下的**偶发**假超时（2 条），
-      // 与 C4-b 的**确定性**超时（jsdom×runner 挂死）必须区分：偶发重试即愈，确定性连超 2 次
-      // 仍记 crashed 且文案标「确定性」，人工判读不再需要复跑排除。
-      if (res.timeout) {
-        console.log('  · ' + m.id.padEnd(26) + ' → 套件超时，重试一次…')
-        res = await runSuiteAsync(root, spec, hooks)
-        if (res.timeout) res = { ...res, deterministic: true }
-      }
-    } finally { writeFileSync(path.join(root, m.file), applied.original) }
-    const fails = res.out.split('\\n').filter((l) => /^\\s*✖/.test(l)).map((l) => l.trim().replace(/\\s*\\(\\d.*$/, ''))
-    const judges = judgesFromFails(res.out)
-    const verdict = classify(res, m)
-    // 逐条回传即打印（终审 C1 教训：挂死 40 分钟零输出——进度必须实时可见；worker stdout 直通主进程）
-    console.log('  · ' + m.id.padEnd(26) + ' → ' + verdict + '（' + (Date.now() - startedAt) + 'ms）')
-    parentPort.postMessage(verdict === 'crashed' ? { id: m.id, status: 'crashed', crash: crashName(res), fails, judges, narrowed, ms: Date.now() - startedAt } : { id: m.id, status: verdict, fails, judges, narrowed, ms: Date.now() - startedAt })
-  } catch (error) {
-    parentPort.postMessage({ id: m.id, status: 'crashed', crash: 'worker 内异常：' + error.message, fails: [] })
-  }
-}
-})()
-`
+// 必须回退到隔离副本 + node --test 子进程的 16 条特殊变异：
+//   - 目标非 lib/（如 scripts/verify-backup.mjs）
+//   - 目标内部起 worker_threads（lib/search-worker.js）
+//   - judge 文件自身起 child_process 子进程
+const FALLBACK_JUDGES = new Set([
+  'backup-verify.test.mjs',
+  'display-window.test.mjs',
+  'migration-author.test.mjs',
+  'mutation-runner.test.mjs',
+])
+const FALLBACK_TARGETS = new Set([
+  'lib/search-worker.js',
+  'scripts/verify-backup.mjs',
+])
+
+export function isFallbackMutation(m) {
+  if (!m.file.startsWith('lib/')) return true
+  if (FALLBACK_TARGETS.has(m.file)) return true
+  return (m.judges ?? []).some((judge) => FALLBACK_JUDGES.has(judge))
 }
 
-export function runWorker(workerRoot, mutations) {
-  return new Promise((resolve) => {
-    const worker = new Worker(buildWorkerScript(workerRoot, mutations), { eval: true })
-    const results = []
-    const activeChildPids = new Set()
-    let guardTimer
-    const killActiveChildren = () => {
-      for (const pid of activeChildPids) {
-        killProcessGroup(pid, 'SIGTERM')
-        killProcessGroup(pid, 'SIGKILL')
-      }
-      activeChildPids.clear()
-    }
-    const sweep = (why) => {
-      killActiveChildren()
-      clearTimeout(deadline)
-      clearInterval(guardTimer)
-      // worker 本体崩了（eval 失败 / 未捕获异常 / 非零退出 / 超预算）：没回传结果的变异全部记 crashed，不许静默丢
-      for (const m of mutations) {
-        if (!results.some((r) => r.id === m.id)) results.push({ id: m.id, status: 'crashed', crash: why, fails: [] })
-      }
-      resolve(results)
-    }
-    // worker 总预算（终审 C1 第二道网）：卡死的 worker 强制回收，先杀子进程组再 terminate
-    const deadline = setTimeout(() => { killActiveChildren(); worker.terminate(); sweep('worker 超预算 ' + WORKER_BUDGET_MS + 'ms——强制回收') }, WORKER_BUDGET_MS)
-    // 宿主资源闸（2026-10-18）：可用内存跌破底线就整体收手 —— 判定无效(refund)远好过整机进 compressor 死亡螺旋。
-    // 为什么不在 runSuite 里判：单套件峰值实测仅 332 MB，真正会涨的是被留下继续跑的子进程树，
-    // 只有主进程看得到全局（worker 之间互相看不见）。
-    guardTimer = setInterval(() => {
-      const free = hostFreeMB()
-      if (free < HOST_FLOOR_MB) {
-        killActiveChildren()
-        worker.terminate()
-        sweep('宿主可用内存 ' + free + 'MB < ' + HOST_FLOOR_MB + 'MB——强制回收保护整机')
-      }
-    }, 3000)
-    worker.on('message', (r) => {
-      if (r && r.type === 'child_pid') { activeChildPids.add(r.pid); return }
-      if (r && r.type === 'child_done') { activeChildPids.delete(r.pid); return }
-      results.push(r)
-    })
-    worker.on('error', (error) => { killActiveChildren(); sweep('worker 未捕获：' + error.message) })
-    worker.on('exit', (code) => {
-      if (code !== 0) {
-        killActiveChildren()
-        sweep('worker exit ' + code)
-      } else {
-        clearTimeout(deadline)
-        clearInterval(guardTimer)
-        resolve(results)
-      }
-    })
+function workerEnv() {
+  const inherited = (process.env.NODE_OPTIONS ?? '').replace(/--max-old-space-size=\d+/g, '').trim()
+  const nodeOptions = (inherited + ' --max-old-space-size=' + SUITE_HEAP_MB).trim()
+  const env = { ...process.env, NODE_OPTIONS: nodeOptions }
+  delete env.NODE_TEST_CONTEXT
+  return env
+}
+
+function primaryJudgeOf(m) {
+  const judges = m.judges ?? []
+  if (judges.length === 0) return ''
+  return orderJudgesFastFirst(judges)[0]
+}
+
+function sortHotQueue(mutations) {
+  // 大族（scroll-dom / client.js）先启动，避免高并发下重型变异落到队尾形成尾延迟。
+  const priority = (m) => {
+    const judges = m.judges ?? []
+    if (judges.includes('scroll-dom.test.mjs')) return 0
+    if (judges.includes('translate-failure.test.mjs') || judges.includes('translate-view.test.mjs')) return 1
+    if (judges.includes('settings-page-dom.test.mjs') || judges.includes('notice-dom.test.mjs')) return 2
+    if (m.file === 'lib/client.js') return 3
+    if (judges.includes('overview-scale.test.mjs')) return 4
+    return 5
+  }
+  return [...mutations].sort((a, b) => {
+    const pa = priority(a)
+    const pb = priority(b)
+    if (pa !== pb) return pa - pb
+    return primaryJudgeOf(a).localeCompare(primaryJudgeOf(b))
   })
+}
+
+function pickNextTask(queue, lastJudge) {
+  if (queue.length === 0) return undefined
+  if (lastJudge) {
+    const idx = queue.findIndex((item) => {
+      const m = item.mutation
+      if (lastJudge === 'tests/scroll-dom.test.mjs' && (m.judges ?? []).includes('scroll-dom.test.mjs')) return true
+      return 'tests/' + primaryJudgeOf(m) === lastJudge
+    })
+    if (idx >= 0) return queue.splice(idx, 1)[0]
+  }
+  return queue.shift()
+}
+
+function logResult(r) {
+  if (r.status === 'unapplied') {
+    console.log('  · ' + r.id.padEnd(26) + ' → unapplied')
+  } else {
+    console.log('  · ' + r.id.padEnd(26) + ' → ' + r.status + '（' + (r.ms ?? 0) + 'ms）')
+  }
+}
+
+async function runFallbackBatch(mutations, { root, failFast, activePids, abortedRef }) {
+  if (mutations.length === 0) return []
+  const tmpRoot = mkdtempSync(path.join(os.tmpdir(), 'mutation-fallback-'))
+  const results = []
+  const hooks = {
+    onSpawn: (pid) => activePids.add(pid),
+    onExit: (pid) => activePids.delete(pid),
+  }
+  try {
+    const copy = path.join(tmpRoot, 'c0')
+    mkdirSync(copy, { recursive: true })
+    seedWorkerCopy(copy, root)
+
+    // 只校验本批回退变异涉及的 judge 文件基线；若存在 judges 缺失/失效条目则退回全量基线检查。
+    const hasMissingJudge = mutations.some((m) => judgeSpec(copy, m) === undefined)
+    const baseFiles = hasMissingJudge
+      ? undefined
+      : [...new Set(mutations.flatMap((m) => (m.judges ?? []).map((j) => 'tests/' + j)))].sort()
+    const baseSpec = baseFiles !== undefined && baseFiles.length > 0
+      ? { files: baseFiles, isolation: 'none', timeoutMs: 120_000 }
+      : { isolation: 'none', timeoutMs: 120_000 }
+    let base = await runSuiteAsync(copy, baseSpec, hooks)
+    if (!base.ok && !abortedRef.aborted) {
+      console.log('  · 副本基线红，重试一次…')
+      base = await runSuiteAsync(copy, baseSpec, hooks)
+    }
+    if (!base.ok) {
+      const firstFail = base.out.split('\n').filter((line) => /^\s*✖/.test(line)).slice(0, 3).join(' | ')
+      const reason = base.timeout ? '副本基线超时' : '副本基线红'
+      for (const m of mutations) {
+        const r = { id: m.id, status: 'worker_error', crash: reason + (firstFail === '' ? '' : '：' + firstFail), fails: [], judges: [], ms: 0 }
+        results.push(r)
+        logResult(r)
+      }
+      return results
+    }
+
+    for (const m of mutations) {
+      if (abortedRef.aborted) {
+        results.push({ id: m.id, status: 'crashed', crash: abortedRef.reason, fails: [], judges: [], ms: 0 })
+        continue
+      }
+      const startedAt = Date.now()
+      const applied = applyMutation(copy, m)
+      if (!applied.ok) {
+        const r = { id: m.id, status: 'unapplied', fails: [], judges: [], ms: Date.now() - startedAt }
+        results.push(r)
+        logResult(r)
+        continue
+      }
+      const spec = judgeSpec(copy, m)
+      let verdict = 'survived'
+      let crash
+      let fails = []
+      const redJudges = new Set()
+      const narrowed = (spec?.patterns?.length ?? 0) > 0
+      try {
+        if (spec?.drift) {
+          console.log('  · ' + m.id.padEnd(26) + ' → judgeTests 与测试文件漂移（缺：' + (spec.missing ?? []).join(' / ') + '），回退整文件')
+        }
+        const files = spec?.files ? (failFast ? orderJudgesFastFirst(spec.files) : spec.files) : [undefined]
+        let sawCrash = false
+        let sawCaught = false
+        for (const f of files) {
+          if (abortedRef.aborted) { sawCrash = true; crash = abortedRef.reason; break }
+          const subSpec = f === undefined ? { isolation: 'none' } : { ...spec, files: [f], isolation: 'none' }
+          let res = await runSuiteAsync(copy, subSpec, hooks)
+          if (res.timeout && !abortedRef.aborted) {
+            console.log('  · ' + m.id.padEnd(26) + ' → 套件超时，重试一次…')
+            res = await runSuiteAsync(copy, subSpec, hooks)
+            if (res.timeout) res = { ...res, deterministic: true }
+          }
+          const fileFails = res.out.split('\n').filter((l) => /^\s*✖/.test(l)).map((l) => l.trim().replace(/\s*\(\d.*$/, ''))
+          for (const j of judgesFromFails(res.out)) redJudges.add(j)
+          const fileVerdict = classify(res, m)
+          if (fileVerdict === 'crashed') {
+            sawCrash = true
+            crash = crashName(res)
+            fails = fails.concat(fileFails)
+            break
+          }
+          if (fileVerdict === 'caught') {
+            sawCaught = true
+            fails = fails.concat(fileFails)
+            if (failFast) break
+          }
+        }
+        verdict = sawCrash ? 'crashed' : sawCaught ? 'caught' : 'survived'
+      } finally {
+        writeFileSync(path.join(copy, m.file), applied.original)
+      }
+      const r = verdict === 'crashed'
+        ? { id: m.id, status: 'crashed', crash, fails, judges: [...redJudges].sort(), narrowed, ms: Date.now() - startedAt }
+        : { id: m.id, status: verdict, fails, judges: [...redJudges].sort(), narrowed, ms: Date.now() - startedAt }
+      results.push(r)
+      logResult(r)
+    }
+  } finally {
+    rmSync(tmpRoot, { recursive: true, force: true })
+  }
+  return results
+}
+
+export async function runMutationPool(mutations, {
+  workers = 1,
+  failFast = true,
+  mutationTimeoutMs = MUTATION_TIMEOUT_MS,
+  root = ROOT,
+} = {}) {
+  const hotMutations = []
+  const fallbackMutations = []
+  for (const m of mutations) {
+    // judges 缺失或指向不存在的测试文件时直接保守回落隔离副本全量，避免热 worker 空跑一轮。
+    if (isFallbackMutation(m) || judgeSpec(root, m) === undefined) fallbackMutations.push(m)
+    else hotMutations.push(m)
+  }
+
+  const activePids = new Set()
+  const abortedRef = { aborted: false, reason: '' }
+  const results = []
+  const anomalies = []
+  const killAll = () => {
+    for (const pid of activePids) {
+      killProcessGroup(pid, 'SIGTERM')
+      killProcessGroup(pid, 'SIGKILL')
+    }
+    activePids.clear()
+  }
+
+  // 全局宿主低内存看门狗：可用内存跌破底线时整组回收全部子进程保护整机。
+  const guardTimer = setInterval(() => {
+    const free = hostFreeMB()
+    if (free < HOST_FLOOR_MB && !abortedRef.aborted) {
+      abortedRef.aborted = true
+      abortedRef.reason = '宿主可用内存 ' + free + 'MB < ' + HOST_FLOOR_MB + 'MB——强制回收保护整机'
+      killAll()
+    }
+  }, 3000)
+  guardTimer.unref?.()
+
+  const fallbackPromise = runFallbackBatch(fallbackMutations, { root, failFast, activePids, abortedRef })
+
+  const hotQueue = sortHotQueue(hotMutations).map((m) => ({ mutation: m, attempts: 0 }))
+  const workerCount = Math.max(0, Math.min(workers, hotQueue.length))
+  const hotDone = new Promise((resolve) => {
+    if (workerCount === 0) { resolve(); return }
+    let liveWorkers = 0
+    let pendingTasks = hotQueue.length
+    let resolved = false
+    let consecutiveStartupFailures = 0
+    const checkDone = () => {
+      if (!resolved && (pendingTasks === 0 || abortedRef.aborted)) {
+        if (abortedRef.aborted) {
+          while (hotQueue.length > 0) {
+            const left = hotQueue.shift()
+            results.push({ id: left.mutation.id, status: 'crashed', crash: abortedRef.reason, fails: [], judges: [], ms: 0 })
+            pendingTasks -= 1
+          }
+        }
+        if (liveWorkers === 0) {
+          resolved = true
+          resolve()
+        }
+      }
+    }
+
+    const spawnWorker = () => {
+      if (abortedRef.aborted || hotQueue.length === 0) { checkDone(); return }
+      liveWorkers += 1
+      let child
+      let current = null
+      let watchdog = null
+      let lastJudge = ''
+      let closed = false
+      let shuttingDown = false
+      let sawReady = false
+      let stderrTail = ''
+
+      const clearWatchdog = () => {
+        if (watchdog !== null) { clearTimeout(watchdog); watchdog = null }
+      }
+
+      const stopChild = () => {
+        if (shuttingDown) return
+        shuttingDown = true
+        clearWatchdog()
+        if (child?.pid !== undefined) {
+          activePids.delete(child.pid)
+          killProcessGroup(child.pid, 'SIGTERM')
+          killProcessGroup(child.pid, 'SIGKILL')
+        }
+      }
+
+      const finishWorker = () => {
+        if (closed) return
+        closed = true
+        clearWatchdog()
+        if (child?.pid !== undefined) activePids.delete(child.pid)
+        liveWorkers -= 1
+        if (!sawReady && !abortedRef.aborted) {
+          consecutiveStartupFailures += 1
+          if (consecutiveStartupFailures >= 3) {
+            abortedRef.aborted = true
+            const detail = stderrTail.trim().slice(-400)
+            abortedRef.reason = 'worker 连续启动失败 3 次（熔断）' + (detail === '' ? '' : '：' + detail)
+            killAll()
+          }
+        }
+        if (!abortedRef.aborted && hotQueue.length > 0 && pendingTasks > 0) {
+          spawnWorker()
+        }
+        checkDone()
+      }
+
+      const dispatchNext = () => {
+        if (shuttingDown || closed || abortedRef.aborted) { stopChild(); return }
+        const item = pickNextTask(hotQueue, lastJudge)
+        if (item === undefined) {
+          stopChild()
+          return
+        }
+        current = item
+        const m = item.mutation
+        const spec = judgeSpec(root, m)
+        if (spec?.drift) {
+          console.log('  · ' + m.id.padEnd(26) + ' → judgeTests 与测试文件漂移（缺：' + (spec.missing ?? []).join(' / ') + '），回退整文件')
+        }
+        current.startedAt = Date.now()
+        current.spec = spec
+        watchdog = setTimeout(() => {
+          const timedOutItem = current
+          current = null
+          timedOutItem.attempts += 1
+          stopChild()
+          if (timedOutItem.attempts < 2 && !abortedRef.aborted) {
+            console.log('  · ' + timedOutItem.mutation.id.padEnd(26) + ' → 套件超时，重试一次…')
+            hotQueue.unshift(timedOutItem)
+          } else {
+            const r = {
+              id: timedOutItem.mutation.id,
+              status: 'crashed',
+              crash: '套件超时（确定性：重试仍超时）',
+              deterministic: true,
+              fails: [],
+              judges: [],
+              narrowed: (timedOutItem.spec?.patterns?.length ?? 0) > 0,
+              ms: Date.now() - timedOutItem.startedAt,
+            }
+            results.push(r)
+            logResult(r)
+            pendingTasks -= 1
+          }
+        }, mutationTimeoutMs)
+        try {
+          child.send({ type: 'run', mutation: m, spec, failFast })
+        } catch {
+          clearWatchdog()
+          const failed = current
+          current = null
+          if (failed !== null) {
+            hotQueue.unshift(failed)
+          }
+          stopChild()
+        }
+      }
+
+      child = fork(WORKER_PROC_PATH, [], {
+        cwd: root,
+        env: workerEnv(),
+        execArgv: [],
+        detached: process.platform !== 'win32',
+        stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+      })
+      if (child.pid !== undefined) activePids.add(child.pid)
+      child.stdout?.on('data', () => {})
+      child.stderr?.on('data', (chunk) => {
+        stderrTail = (stderrTail + String(chunk)).slice(-1024)
+      })
+
+      child.on('message', (msg) => {
+        if (!msg) return
+        if (msg.type === 'ready') {
+          sawReady = true
+          consecutiveStartupFailures = 0
+          dispatchNext()
+          return
+        }
+        if (msg.type !== 'result') return
+        clearWatchdog()
+        const finished = current
+        current = null
+        if (finished === null) return
+        lastJudge = msg.lastJudge || lastJudge
+
+        // 异常结果（survived 或非超时 crashed）交由独立隔离副本复核 1 次，确保零误判。
+        if (msg.status === 'survived' || msg.status === 'crashed') {
+          anomalies.push(finished.mutation)
+          pendingTasks -= 1
+        } else {
+          const r = {
+            id: msg.id,
+            status: msg.status,
+            crash: msg.crash,
+            fails: msg.fails ?? [],
+            judges: msg.judges ?? [],
+            narrowed: msg.narrowed === true,
+            ms: msg.ms,
+          }
+          results.push(r)
+          logResult(r)
+          pendingTasks -= 1
+        }
+
+        if (msg.shouldRecycle) {
+          stopChild()
+        } else {
+          dispatchNext()
+        }
+      })
+
+      child.on('error', () => {
+        if (current !== null) {
+          const item = current
+          current = null
+          item.attempts += 1
+          if (item.attempts < 2 && !abortedRef.aborted) {
+            hotQueue.unshift(item)
+          } else {
+            const r = { id: item.mutation.id, status: 'crashed', crash: 'worker 进程启动/通信失败', fails: [], judges: [], ms: 0 }
+            results.push(r)
+            logResult(r)
+            pendingTasks -= 1
+          }
+        }
+        stopChild()
+        finishWorker()
+      })
+
+      child.on('exit', () => {
+        if (current !== null) {
+          const item = current
+          current = null
+          if (abortedRef.aborted) {
+            results.push({ id: item.mutation.id, status: 'crashed', crash: abortedRef.reason, fails: [], judges: [], ms: 0 })
+            pendingTasks -= 1
+          } else {
+            item.attempts += 1
+            if (item.attempts < 2) {
+              hotQueue.unshift(item)
+            } else {
+              const r = { id: item.mutation.id, status: 'crashed', crash: 'worker 意外退出', fails: [], judges: [], ms: 0 }
+              results.push(r)
+              logResult(r)
+              pendingTasks -= 1
+            }
+          }
+        }
+        finishWorker()
+      })
+    }
+
+    for (let i = 0; i < workerCount; i += 1) spawnWorker()
+  })
+
+  try {
+    await hotDone
+    const fallbackResults = await fallbackPromise
+    results.push(...fallbackResults)
+    if (anomalies.length > 0 && !abortedRef.aborted) {
+      const verified = await runFallbackBatch(anomalies, { root, failFast, activePids, abortedRef })
+      results.push(...verified)
+    } else if (anomalies.length > 0) {
+      for (const m of anomalies) {
+        results.push({ id: m.id, status: 'crashed', crash: abortedRef.reason, fails: [], judges: [], ms: 0 })
+      }
+    }
+  } finally {
+    clearInterval(guardTimer)
+    killAll()
+  }
+
+  return results
 }

@@ -28,7 +28,7 @@
 **做法**：遵守 `AGENTS.md` 的外层隔离要求。当前 runner 还会自动建立临时 worker 副本，
 只在副本应用变异，并先检查副本基线；手工修改或硬杀后复用的副本应从干净产物重新准备。
 单 worker 超过预算时可完整分批，不能靠增加并发或省略条目绕过资源与覆盖要求。
-**依据（源码核对）**：`scripts/mutation-test.mjs:main`、`scripts/mutation/worker.mjs:seedWorkerCopy` / `runWorker`。
+**依据（源码核对）**：`scripts/mutation-test.mjs:main`、`scripts/mutation/worker.mjs:seedWorkerCopy` / `runMutationPool`。
 当前 worker 会逐条打印结果；预算常量在 `scripts/mutation/host.mjs`，不以历史耗时推算当前进度。
 
 #### 1.4 变异锚点取自真实产物，且必须唯一命中
@@ -108,7 +108,7 @@
 **做法**：同时约束 worker 数、套件文件并发、子进程堆与低内存水位，显式 `--workers` 也受上限约束。
 macOS 水位不能只看 `os.freemem()`：它不计可回收的 inactive/file cache，曾造成看门狗误触发。
 **依据（实测，2026-10-16；源码核对）**：无 swap 的事故机器出现 node JetsamEvent，原因为 `vm-compressor-space-shortage`。
-当前参数归 `scripts/mutation/host.mjs`；执行约束在 `suite.mjs:runSuite` / `worker.mjs:runWorker`，
+当前参数归 `scripts/mutation/host.mjs`；执行约束在 `suite.mjs:runSuite` / `worker.mjs:runMutationPool`，
 由 `tests/mutation-runner.test.mjs` 的「宿主资源闸」守护。运行并发选择仍以 `AGENTS.md` 为准。
 
 #### 1.11 共享模块的 DOM 类型会越过 host 类型边界
@@ -267,7 +267,7 @@ macOS 水位不能只看 `os.freemem()`：它不计可回收的 inactive/file ca
 **做法**：跑前核对 judge 文件里是否还有目标测试名，漂移时带原因回退整文件；过滤会作用到所有所选文件，见 §1.4b。
 预算闸的子进程直接执行测试文件，并去掉 `NODE_TEST_CONTEXT`，避免递归 `node --test`。
 **依据（实测；源码核对）**：零命中仍 `tests 1 / pass 1`，嵌套 runner 曾约 25ms 空转；
-`scripts/mutation/worker.mjs:buildWorkerScript` 内的 `judgeSpec`、`tests/perf/mutation-judge-budget.test.mjs`。
+`scripts/mutation/suite.mjs:judgeSpec`、`tests/perf/mutation-judge-budget.test.mjs`。
 
 #### 2.15 「现在减 N 小时」不能稳定造出今天的样本
 

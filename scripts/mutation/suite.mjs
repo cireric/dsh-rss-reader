@@ -11,17 +11,65 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { SUITE_CONCURRENCY, SUITE_HEAP_MB, SUITE_TIMEOUT_MS } from './host.mjs'
 
+// 全量基线的重文件优先级（LPT）：重文件先启动可显著压低并发尾延迟。
+const HEAVY_BASE_TESTS = [
+  'scroll-dom.test.mjs',
+  'settings-page-dom.test.mjs',
+  'client-bundle.test.mjs',
+  'store-sqlite.test.mjs',
+  'refresh.test.mjs',
+  'overview-scale.test.mjs',
+  'nav-persistence.test.mjs',
+  'tools.test.mjs',
+]
+
+// judge 文件快→慢排序：fail-fast 时把重型 DOM / 规模套件排到最后，尽量在轻量 judge 里提前抓到。
+const HEAVY_JUDGE_RANK = new Map([
+  ['scroll-dom.test.mjs', 90],
+  ['settings-page-dom.test.mjs', 80],
+  ['overview-scale.test.mjs', 75],
+  ['notice-dom.test.mjs', 65],
+  ['explore-view-dom.test.mjs', 60],
+  ['translate-failure.test.mjs', 55],
+  ['translate-view.test.mjs', 55],
+  ['translate-abort.test.mjs', 50],
+  ['translate-confirm.test.mjs', 45],
+  ['translate-progress.test.mjs', 45],
+  ['backfill-dom.test.mjs', 40],
+  ['client-bundle.test.mjs', 30],
+])
+
+export function orderJudgesFastFirst(files) {
+  return [...files].sort((a, b) => {
+    const ba = path.posix.basename(a)
+    const bb = path.posix.basename(b)
+    const ra = HEAVY_JUDGE_RANK.get(ba) ?? 10
+    const rb = HEAVY_JUDGE_RANK.get(bb) ?? 10
+    return ra !== rb ? ra - rb : ba.localeCompare(bb)
+  })
+}
+
 // 同步与异步执行共用同一套命令行、堆上限与超时配置，避免两条路径参数漂移。
 export function buildSuiteCommand(root, spec) {
   // baseline 可以传更宽的 timeout：worker 副本要同时跑完整的测试套件，
   // 若与其它 worker 的变异套件争 CPU，120s 可能偶发超时；超时会被误判成「副本基线红」。
   const timeoutMs = typeof spec?.timeoutMs === 'number' ? spec.timeoutMs : SUITE_TIMEOUT_MS
+  const concurrency = typeof spec?.concurrency === 'number' && spec.concurrency > 0 ? spec.concurrency : SUITE_CONCURRENCY
   const files = spec?.files
   // 测试名过滤（P1）：judgeTests 是**子串**，node 的 --test-name-pattern 按正则吃，所以逐个转义。
   const patterns = (spec?.patterns ?? []).map((name) => String(name).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
   // 显式文件列表：不经过 shell，就没有引号转义这一层（测试名里有 ：+ ? ( ) 这些字符）。
-  const targets = files ?? readdirSync(path.join(root, "tests")).filter((name) => name.endsWith(".test.mjs")).sort().map((name) => "tests/" + name)
-  const argv = ["--test", "--test-concurrency=" + SUITE_CONCURRENCY]
+  let targets
+  if (files !== undefined) {
+    targets = files
+  } else {
+    const all = readdirSync(path.join(root, "tests")).filter((name) => name.endsWith(".test.mjs")).sort()
+    const heavySet = new Set(HEAVY_BASE_TESTS)
+    const ordered = [...HEAVY_BASE_TESTS.filter((name) => all.includes(name)), ...all.filter((name) => !heavySet.has(name))]
+    targets = ordered.map((name) => "tests/" + name)
+  }
+  const argv = ["--test", "--test-concurrency=" + concurrency]
+  if (spec?.isolation === 'none') argv.push('--test-isolation=none')
   for (const pattern of patterns) argv.push("--test-name-pattern=" + pattern)
   argv.push(...targets)
   // 子进程显式带上堆上限：NODE_OPTIONS 会被 execSync → node → node --test 三层原样继承
@@ -29,7 +77,10 @@ export function buildSuiteCommand(root, spec) {
   // 只靠「后面的覆盖前面的」虽然实测有效（4096+1024 ⇒ 1216 MB），但那依赖 V8 的取值次序，太脆。
   const inherited = (process.env.NODE_OPTIONS ?? '').replace(/--max-old-space-size=\d+/g, '').trim()
   const nodeOptions = (inherited + ' --max-old-space-size=' + SUITE_HEAP_MB).trim()
-  return { argv, timeoutMs, env: { ...process.env, NODE_OPTIONS: nodeOptions } }
+  const env = { ...process.env, NODE_OPTIONS: nodeOptions }
+  // 摘除测试运行器上下文：避免嵌套调用 node --test 时走子上下文输出格式或空转跳过（docs/pitfalls.md §2.14）。
+  delete env.NODE_TEST_CONTEXT
+  return { argv, timeoutMs, env }
 }
 
 // 杀掉整个进程组（非 Windows）：worker.terminate() 杀不掉 execFileSync 拉起的 node --test 子进程树。
@@ -139,6 +190,25 @@ export function classify(res, m) {
     .some((line) => line.includes(mutatedFile))
   if (errorAt >= 0 && stackMentionsMutatedFile) return 'crashed'
   return res.ok ? 'survived' : 'caught'
+}
+
+// 进程内错误分类器（常驻热 worker 专用）：与 classify 保持同一语义——
+// 仅当错误（或其 cause）是 SyntaxError / ReferenceError 且栈帧或加载 URL 提及被改文件名时才判 crashed。
+export function classifyError(error, mutatedFile) {
+  const base = path.posix.basename(mutatedFile)
+  let current = error
+  const seen = new Set()
+  while (current !== null && current !== undefined && !seen.has(current)) {
+    seen.add(current)
+    const name = typeof current?.name === 'string' ? current.name : ''
+    const stack = typeof current?.stack === 'string' ? current.stack : ''
+    const msg = typeof current?.message === 'string' ? current.message : String(current)
+    if ((name === 'ReferenceError' || name === 'SyntaxError') && (stack.includes(base) || msg.includes(base))) {
+      return { verdict: 'crashed', crash: name }
+    }
+    current = current.cause
+  }
+  return { verdict: 'caught', crash: undefined }
 }
 
 // 崩溃错误名（打印用，与 classify 同一条错误行正则）。

@@ -13,7 +13,6 @@ export const ROOT = process.cwd()
 // 终审 C1（2026-10-15 实测挂死 40+ 分钟，K=4 干净复跑零推进）：套件与 worker 都必须有时限——
 // 否则任一套件在负载下卡死 = 整个门槛无输出、无退出码地永久挂死。
 export const SUITE_TIMEOUT_MS = 120_000        // 单次套件墙钟上限（正常 ≈7s；超时 ⇒ 判定无效记「套件超时」）
-export const WORKER_BUDGET_MS = 15 * 60_000    // 单个 worker 总预算（正常全量 ≈4min；超时强制回收并 sweep）
 
 // ── 宿主资源闸（2026-10-18 整机死机排障轮）────────────────────────────────────────
 // 为什么：这条门槛的**进程数**从来没有上限，而它是本仓库唯一会把整机拖垮的东西。
@@ -31,11 +30,24 @@ export const WORKER_BUDGET_MS = 15 * 60_000    // 单个 worker 总预算（正�
 const HOST_CPUS = os.availableParallelism()
 const HOST_GB = os.totalmem() / 1024 ** 3
 export const SUITE_CONCURRENCY = Math.max(2, Math.min(4, Math.floor(HOST_CPUS / 3)))
+// 主进程独跑全量基线时无 worker 争抢，收敛到半数核心避免 DOM 套件偶发争抢 flake。
+export const BASELINE_CONCURRENCY = Math.max(2, Math.min(5, Math.floor(HOST_CPUS / 2)))
 export const SUITE_HEAP_MB = 1024
+// 单条变异的外部 watchdog 时限：主进程持有定时器，同步死循环也能 SIGKILL 回收。
+export const MUTATION_TIMEOUT_MS = 30_000
+// 常驻热 worker 的 ESM 回收阈值：防止 ?mut= 查询串让 V8 模块表无限增长。
+export const WORKER_MAX_ESM_MUTATIONS = 50
+export const WORKER_RECYCLE_HEAP_MB = 384
 // 低内存看门狗：可用内存低于此值即强制回收全部 worker（宁可本轮判定无效，也不让整机进死亡螺旋）
 export const HOST_FLOOR_MB = 512
 export function defaultWorkers() {
-  return Math.max(1, Math.min(6, Math.floor(HOST_CPUS / 3), Math.floor(HOST_GB / 4)))
+  // 新架构每个 worker 严格为 1 个常驻 Node 进程（无 node --test 孙进程乘法），
+  // 同时按当前可用内存动态收敛，避免在低内存状态下推高 compressor 压力。
+  const staticCap = Math.max(1, Math.min(6, Math.floor(HOST_CPUS * 0.6), Math.floor(HOST_GB / 2.5)))
+  const free = hostFreeMB()
+  if (!Number.isFinite(free)) return staticCap
+  const memCap = Math.max(1, Math.floor((free - HOST_FLOOR_MB) / 512))
+  return Math.max(1, Math.min(staticCap, memCap))
 }
 // 可用内存（MB）。⚠️ 不能用 os.freemem()：macOS 上它只数 Pages free（实测 1546 MB，
 // 而 free+inactive 是 5319 MB）—— 空闲内存大半躺在 inactive/file cache 里，

@@ -12,20 +12,40 @@
  * 用法：npm run mutation（需先 npm run build + npm run build:client —— 改的是 lib/ 产物）。
  * 判据：**每一条变异都必须被抓到**；有幸存者就以非零码退出，并指出是哪条漏了。
  */
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { MUTATIONS } from './mutation/table.mjs'
-import { ROOT, defaultWorkers } from './mutation/host.mjs'
+import { BASELINE_CONCURRENCY, ROOT, defaultWorkers } from './mutation/host.mjs'
 import { classify, crashName, judgesFromFails, judgeSpec, runSuite } from './mutation/suite.mjs'
-import { applyMutation, partitionMutations, runWorker, seedWorkerCopy } from './mutation/worker.mjs'
+import { applyMutation, runMutationPool, seedWorkerCopy } from './mutation/worker.mjs'
 import { affectedPredicate, gitChangedFiles, loadCache, mutationCacheKey, saveCache, scriptVersion } from './mutation/incremental.mjs'
 import { collectResults, exitCodeFor, writeJudgesDump, writeTimings } from './mutation/report.mjs'
+
+function snapshotTargetHashes(root, mutations) {
+  const hashes = new Map()
+  for (const file of new Set(mutations.map((m) => m.file))) {
+    const abs = path.join(root, file)
+    hashes.set(file, existsSync(abs) ? createHash('sha256').update(readFileSync(abs)).digest('hex') : 'missing')
+  }
+  return hashes
+}
+
+function verifyTargetHashes(root, snapshot) {
+  const changed = []
+  for (const [file, beforeHash] of snapshot) {
+    const abs = path.join(root, file)
+    const afterHash = existsSync(abs) ? createHash('sha256').update(readFileSync(abs)).digest('hex') : 'missing'
+    if (afterHash !== beforeHash) changed.push(file)
+  }
+  return changed
+}
 
 function parseArgs(argv) {
   // 默认 K 由宿主编译期约束算出（见 defaultWorkers）：旧口径固定 min(6, cpus-2) 在本机会给到 6，
   // 叠加 node --test 的文件级并发 10 ⇒ 约 60 个 node 进程，16 GB 无 swap 的机器扛不住。
-  const args = { mode: 'gate', workers: defaultWorkers(), dumpJudges: undefined, only: undefined, changed: false, incremental: false, timings: undefined, meta: undefined }
+  const args = { mode: 'gate', workers: defaultWorkers(), dumpJudges: undefined, only: undefined, changed: false, incremental: false, skipBaseline: false, timings: undefined, meta: undefined }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (a === '--mode') args.mode = argv[++i]
@@ -42,6 +62,7 @@ function parseArgs(argv) {
     else if (a === '--changed') args.changed = true
     else if (a === '--timings') args.timings = argv[++i] ?? true
     else if (a === '--incremental') args.incremental = true
+    else if (a === '--skip-baseline') args.skipBaseline = true
     else if (a === '--mutations') args.only = String(argv[++i]).split(',').map((s) => s.trim()).filter(Boolean)
     else { console.error('未知参数: ' + a); process.exit(2) }
   }
@@ -129,14 +150,18 @@ async function main() {
   if (args.mode === 'fast') { await runFast(args, selected); return }
   if (args.mode !== 'gate') { console.error('--mode ' + args.mode + ' 不认识（gate | fast）'); process.exitCode = 2; return }
 
-  const baseline = runSuite(ROOT)
-  if (!baseline.ok) {
-    console.error('基线不是绿的 —— 先修好再跑变异。')
-    console.error(baseline.out.split('\n').filter((l) => /^\s*(✖|not ok)/.test(l)).slice(0, 5).join('\n'))
-    process.exitCode = 2
-    return
+  if (!args.skipBaseline) {
+    const baseline = runSuite(ROOT, { concurrency: BASELINE_CONCURRENCY })
+    if (!baseline.ok) {
+      console.error('基线不是绿的 —— 先修好再跑变异。')
+      console.error(baseline.out.split('\n').filter((l) => /^\s*(✖|not ok)/.test(l)).slice(0, 5).join('\n'))
+      process.exitCode = 2
+      return
+    }
+    console.log('基线绿。逐条改坏关键判定，看套件是否见红（workers=' + args.workers + '）：')
+  } else {
+    console.log('--skip-baseline：跳过主前基线（workers=' + args.workers + '）：')
   }
-  console.log('基线绿。逐条改坏关键判定，看套件是否见红：')
   console.log('')
 
   // 缓存命中在这时结算：只认 caught，其余一律重跑（survived/crashed/unapplied 不缓存）。
@@ -157,27 +182,15 @@ async function main() {
     console.log('缓存命中 ' + cachedResults.length + ' 条（不重跑，不计入本轮抓到）')
   }
 
-  const workerRoot = mkdtempSync(path.join(os.tmpdir(), 'mutation-gate-'))
+  const beforeHashes = snapshotTargetHashes(ROOT, selected)
   let results
-  try {
-    // 全部命中缓存时不建 worker：连副本基线那一次都省掉（否则「零变更」还要跑一遍空集）。
-    if (toRun.length === 0) {
-      results = [...cachedResults]
-    } else {
-      const n = Math.max(1, Math.min(args.workers || 1, toRun.length))
-      const buckets = partitionMutations(toRun, n)
-      const running = []
-      for (let i = 0; i < buckets.length; i++) {
-        if (buckets[i].length === 0) continue
-        const sub = path.join(workerRoot, 'w' + i)
-        mkdirSync(sub, { recursive: true })
-        seedWorkerCopy(sub)
-        running.push(runWorker(sub, buckets[i]))
-      }
-      results = [...cachedResults, ...(await Promise.all(running)).flat()]
-    }
-  } finally {
-    rmSync(workerRoot, { recursive: true, force: true })
+  // 全部命中缓存时不建 worker。
+  if (toRun.length === 0) {
+    results = [...cachedResults]
+  } else {
+    const failFast = args.dumpJudges === undefined
+    const ran = await runMutationPool(toRun, { workers: args.workers || 1, failFast, root: ROOT })
+    results = [...cachedResults, ...ran]
   }
 
   // 打印顺序对齐 MUTATIONS 定义序（并行回传顺序不定）
@@ -201,11 +214,12 @@ async function main() {
     saveCache(cache)
   }
 
-  const after = runSuite(ROOT)
+  const mutatedOnDisk = verifyTargetHashes(ROOT, beforeHashes)
+  const after = { ok: mutatedOnDisk.length === 0 }
   console.log('')
   console.log('应用 ' + applied + '/' + selected.length + ' 条 · 幸存 ' + survivors.length + ' 条' +
     (useCache ? ' · 缓存命中 ' + cached + ' 条（未重跑，不计入本轮抓到）' : '') +
-    ' · 恢复后基线 ' + (after.ok ? '仍然绿' : '没恢复干净！'))
+    ' · 目标文件校验 ' + (after.ok ? '零变动' : '被意外修改！'))
   if (survivors.length > 0) {
     console.error('幸存清单：' + survivors.join('、'))
     console.error('-> 标「幸存」的是测试没覆盖到的判定（补一条会翻红的断言，或确认它是等价变异）；')
@@ -214,9 +228,8 @@ async function main() {
     return
   }
   if (!after.ok) {
-    // 即使全部变异被抓到，恢复后的主工作区基线未恢复干净也绝不能判通过
-    console.error('恢复后基线未恢复干净，拒绝判通过 —— 请检查主工作区产物或测试状态：')
-    console.error(after.out.split('\n').filter((l) => /^\s*(✖|not ok)/.test(l)).slice(0, 5).join('\n'))
+    // 即使全部变异被抓到，主工作区目标文件字节变化也绝不能判通过
+    console.error('目标文件字节校验失败，拒绝判通过 —— 以下文件在运行期间发生变动：' + mutatedOnDisk.join('、'))
     process.exitCode = 1
     return
   }

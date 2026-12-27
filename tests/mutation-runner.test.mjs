@@ -4,6 +4,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { MUTATIONS } from '../scripts/mutation/table.mjs'
 import { judgeSpec, killProcessGroup } from '../scripts/mutation/suite.mjs'
+import { runMutationPool } from '../scripts/mutation/worker.mjs'
 import { affectedPredicate } from '../scripts/mutation/incremental.mjs'
 
 /**
@@ -24,8 +25,8 @@ const sourceOf = (file) => {
   return found.text
 }
 
-test('runner 已函数化且走 worker_threads', () => {
-  for (const anchor of ["import { Worker } from 'node:worker_threads'", 'function parseArgs(', 'function runSuite(', 'function applyMutation(', 'function classify(', 'function collectResults(', 'function partitionMutations(', 'function buildWorkerScript(']) assert.ok(src.includes(anchor), '缺锚点: ' + anchor)
+test('runner 已函数化且走常驻 fork 进程池与内存注入', () => {
+  for (const anchor of ["import { fork } from 'node:child_process'", 'registerHooks(', 'function parseArgs(', 'function runSuite(', 'function applyMutation(', 'function classify(', 'function classifyError(', 'function collectResults(', 'function partitionMutations(', 'function runMutationPool(']) assert.ok(src.includes(anchor), '缺锚点: ' + anchor)
 })
 test('拆分后入口只留 CLI/装配：表与运行器都不许回流', () => {
   const entry = sourceOf(ENTRY)
@@ -59,10 +60,11 @@ test('副本忠实化：mtime 镜像 + 副本基线红必须使判定无效', ()
   assert.ok(src.includes('副本基线红'), '缺 worker 副本基线卫兵')
   assert.ok(src.includes('副本基线红，重试一次'), '缺副本基线重试（并行负载偶发超时不能直接判 136 条幸存）')
 })
-test('套件挂死不许挂死门槛：execSync 时限 + worker 预算 + 逐条流式打印', () => {
+test('套件挂死不许挂死门槛：execSync 时限 + 外部 watchdog + 逐条流式打印', () => {
   assert.ok(src.includes('SUITE_TIMEOUT_MS'), '缺套件时限（终审 C1 实测挂死 40+ 分钟）')
+  assert.ok(src.includes('MUTATION_TIMEOUT_MS'), '缺单条变异外部 watchdog 时限')
   assert.ok(src.includes('套件超时'), '缺超时判名')
-  assert.ok(src.includes('worker 超预算'), '缺 worker 预算兜底')
+  assert.ok(src.includes('WORKER_MAX_ESM_MUTATIONS'), '缺常驻 worker ESM 回收阈值')
   assert.ok(src.includes("'  · '"), '缺逐条回传即打印的可观测性')
 })
 test('宿主资源闸：并发/堆/内存水位都必须在脚本里（2026-10-18 整机死机轮）', () => {
@@ -192,9 +194,9 @@ test('judgeTests 零漂移：每条变异声明的测试名都能在 judge 或 h
 
 test('worker 进程组清理：killProcessGroup 连同孙进程一并回收，且 worker 终止路径先杀进程组', async () => {
   const workerSrc = sourceOf('scripts/mutation/worker.mjs')
-  assert.ok(workerSrc.includes('killActiveChildren(); worker.terminate()'), 'worker 超预算必须先杀活跃子进程组再 terminate')
-  assert.ok(workerSrc.includes('killProcessGroup(pid'), 'worker 必须通过 killProcessGroup 回收子进程树')
-  assert.ok(workerSrc.includes("type: 'child_pid'") && workerSrc.includes("type: 'child_done'"), 'worker 必须上报并注销活跃子进程 pid')
+  assert.ok(workerSrc.includes("killProcessGroup(child.pid, 'SIGTERM')"), 'worker 停止路径必须先杀进程组')
+  assert.ok(workerSrc.includes("killProcessGroup(child.pid, 'SIGKILL')"), 'worker 停止路径必须升级 SIGKILL 回收进程组')
+  assert.ok(workerSrc.includes('activePids.add(child.pid)') && workerSrc.includes('activePids.delete(child.pid)'), 'worker 必须登记并注销活跃子进程 pid')
 
   // 非 Windows 下用 detached 子进程再拉起常驻孙进程，验证整组回收不会残留孤儿进程。
   if (process.platform === 'win32') return
@@ -249,4 +251,46 @@ test('affectedPredicate：共享根模块沿反向导入图传递命中 lib/clie
   const docPred = affectedPredicate(['docs/PLAN.md'])
   assert.equal(docPred({ file: 'lib/client.js', judges: ['scroll-dom.test.mjs'] }), false)
   assert.equal(docPred({ file: 'lib/refresh.js', judges: ['refresh.test.mjs'] }), false)
+})
+
+test('runMutationPool 三类探针：幸存 / ReferenceError 崩溃 / 死循环超时后仍能捕获后续正常变异', async () => {
+  // 1. 幸存探针：只改注释，断言全绿 → 必须报告 survived（绝不假绿）
+  const surviveProbe = {
+    id: 'probe-survived',
+    file: 'lib/cursor.js',
+    judges: ['cursor-fence.test.mjs'],
+    from: 'export function encodeCursor(',
+    to: '/* probe-noop */ export function encodeCursor(',
+  }
+  // 2. ReferenceError 崩溃探针：必须判 crashed，绝不误判 caught
+  const crashProbe = {
+    id: 'probe-crash',
+    file: 'lib/cursor.js',
+    judges: ['cursor-fence.test.mjs'],
+    from: 'export function encodeCursor(',
+    to: 'void __NON_EXISTENT_MUT_PROBE__; export function encodeCursor(',
+  }
+  // 3. 同步死循环超时探针：必须被外部 watchdog 击杀并记「套件超时」，且不阻塞后续正常变异
+  const hangProbe = {
+    id: 'probe-hang',
+    file: 'lib/cursor.js',
+    judges: ['cursor-fence.test.mjs'],
+    from: 'export function encodeCursor(',
+    to: 'while (true) {} export function encodeCursor(',
+  }
+  // 4. 正常可捕获变异：必须被抓住
+  const realMut = MUTATIONS.find((m) => m.id === 'link-协议白名单失效')
+  assert.ok(realMut, '缺基准变异 link-协议白名单失效')
+
+  const res = await runMutationPool([surviveProbe, crashProbe, hangProbe, realMut], {
+    workers: 2,
+    failFast: true,
+    mutationTimeoutMs: 1200,
+  })
+  const byId = new Map(res.map((r) => [r.id, r]))
+  assert.equal(byId.get('probe-survived')?.status, 'survived', '无害变异必须报告 survived')
+  assert.equal(byId.get('probe-crash')?.status, 'crashed', 'ReferenceError 崩溃必须报告 crashed')
+  assert.equal(byId.get('probe-hang')?.status, 'crashed', '死循环必须被 watchdog 击杀并报告 crashed')
+  assert.match(String(byId.get('probe-hang')?.crash ?? ''), /超时/, '死循环崩溃原因必须标明超时')
+  assert.equal(byId.get(realMut.id)?.status, 'caught', '超时/崩溃后的池必须继续正确捕获正常变异')
 })

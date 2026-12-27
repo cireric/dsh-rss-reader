@@ -177,6 +177,7 @@ export const MUTATIONS = [
   // 后者被前者严格蕴含 ⇒ 去掉文本比检查后**没有任何输入**会改变结果，套件全绿是正确行为。
   { id: 'article-容器识别的整页兜底', file: 'lib/article.js',
     judges: ['article.test.mjs', 'overview-scale.test.mjs'],
+    judgeTests: ['容器识别的兜底：认不出容器时必须退回整页，而不是把正文丢掉'],
     // 兜底失效 ⇒ 容器一旦选错就是「正文全丢」，这是本设计最危险的失效模式，必须有断言看住
     from: 'const blocks = focused.length > 0 ? focused : collectBlocks(scoped, baseUrl)',
     to: 'const blocks = focused' },
@@ -601,6 +602,7 @@ export const MUTATIONS = [
     to: 'refreshFeedsPerRound: z.number().default(0)' },
   { id: 'domain-rebuildItem 的 omit', file: 'lib/domain.js',
     judges: ['domain.test.mjs', 'refresh.test.mjs', 'unread-accounting.test.mjs'],
+    judgeTests: ['rebuildItem：omit 只去掉点名的那一个，其余原样保留'],
     from: 'if (change.omit?.includes(field) === true)',
     to: 'if (false)' },
   { id: 'item-id-撞车即不可信', file: 'lib/feed/item-id.js',
@@ -656,15 +658,18 @@ export const MUTATIONS = [
     to: 'const privateAddress = undefined;' },
   { id: 'client-键解析短路', file: 'lib/client.js',
     judges: ['client-bundle.test.mjs', 'scroll-dom.test.mjs'],
+    judgeTests: ['详情页空格翻页：容器必须在 DOM 里、且按键真的改了它的 scrollTop'],
     from: 'const action = resolveReaderKey(event.key, event.shiftKey);',
     to: "const action = 'none';" },
   { id: 'client-可见性守卫恒真', file: 'lib/client.js',
     judges: ['client-bundle.test.mjs', 'scroll-dom.test.mjs'],
+    judgeTests: ['详情页空格翻页：容器必须在 DOM 里、且按键真的改了它的 scrollTop'],
     // ⚠️ 2026-10-15（C1）重锚：键盘路由搬进 keyboard-routing.ts 后，bundle 里这行是 ctx.root。
     from: 'if (ctx.root === null || ctx.root.getClientRects().length === 0)',
     to: 'if (true)' },
   { id: 'client-不注册监听器', file: 'lib/client.js',
     judges: ['client-bundle.test.mjs', 'scroll-dom.test.mjs'],
+    judgeTests: ['详情页空格翻页：容器必须在 DOM 里、且按键真的改了它的 scrollTop'],
     from: 'document.addEventListener("keydown", onKeyDown);',
     to: ';' },
   // 滚动容器这一族（2026-10-09 修）。变异目标是**按键时刻现取容器**这条机制：
@@ -672,6 +677,7 @@ export const MUTATIONS = [
   // 判据由 tests/scroll-dom.test.mjs 用真实 React + jsdom 看着（那一层才能表达这个失效）。
   { id: 'client-容器退回渲染期捕获', file: 'lib/client.js',
     judges: ['scroll-dom.test.mjs'],
+    judgeTests: ['详情页空格翻页：容器必须在 DOM 里、且按键真的改了它的 scrollTop'],
     // ⚠️ 2026-10-15（C1）重锚：搬进 keyboard-routing.ts 后是 ctx.root。
     from: 'const container = ctx.root === null ? null : ctx.root.querySelector(selector);',
     to: 'const container = null;' },
@@ -702,15 +708,18 @@ export const MUTATIONS = [
   // perFeedUnread 不落 state ⇒ 左栏角标无数据。判据由 tests/nav-selection.test.mjs 看着。
   { id: 'client-导航轴叠加失效', file: 'lib/client.js',
     judges: ['nav-persistence.test.mjs', 'nav-selection.test.mjs', 'scroll-dom.test.mjs'],
+    judgeTests: ['选源后 visible() 只含该源条目', '叠加：源 + 未读 filter 只显示该源未读（两条件相乘，不是二选一）'],
     from: 'if (state.navSelection.kind === "feed" && item.feedId !== state.navSelection.feedId) return false;',
     to: ';' },
   { id: 'client-切源不重落选中', file: 'lib/client.js',
     judges: ['client-bundle.test.mjs', 'nav-selection.test.mjs', 'scroll-dom.test.mjs'],
+    judgeTests: ['打开即视为已读：v（外部浏览器）必须调 markRead'],
     // 2026-11-16 重锚：06a 把 relocateSelection 搬进 list-actions.ts 后，闭包里只剩 get()。
     from: 'set({ selectedId: get().items.filter(inScope)[0]?.id });',
     to: ';' },
   { id: 'client-perFeedUnread 不落 state', file: 'lib/client.js',
     judges: ['nav-selection.test.mjs', 'scroll-dom.test.mjs', 'unread-accounting.test.mjs'],
+    judgeTests: ['applyOverview 把 perFeedUnread 存进 state（左栏角标的数据来源）'],
     // 2026-11-17 重锚：perFeedUnread 的写入在 applyOverview 与搜索分支各一处；
     // 旧 from 只命中第一处。带上 applyOverview 的整段 set 后唯一。
     from: "\t\t\t\tset({\n\t\t\t\t\titems: overview.items,\n\t\t\t\t\tfeeds: overview.feeds,\n\t\t\t\t\tfolders: overview.folders,\n\t\t\t\t\ttags,\n\t\t\t\t\tunread: overview.unread,\n\t\t\t\t\tperFeedUnread: overview.perFeedUnread,",
@@ -725,7 +734,7 @@ export const MUTATIONS = [
     // 本条 from 原为 'set({ filter });\n...relocateSelection();' ⇒ 变成「未应用」。
     // 照新产物重写（独立实测 OCCURRENCES=1），语义仍是原来的那条：**丢掉源条件**、selectedId 落全表第一条。
     from: '\t\t\t\tset({\n\t\t\t\t\tfilter,\n\t\t\t\t\tnavCursor: {\n\t\t\t\t\t\tkind: "filter",\n\t\t\t\t\t\tfilter\n\t\t\t\t\t}\n\t\t\t\t});\n\t\t\t\trelocateSelection();',
-    to: '\t\t\t\tset({\n\t\t\t\t\tfilter,\n\t\t\t\t\tnavCursor: {\n\t\t\t\t\t\tkind: "filter",\n\t\t\t\t\t\tfilter\n\t\t\t\t\t}\n\t\t\t\t});\n\t\t\t\tconst list = filter === "all" ? state.items : state.items.filter((i) => filter === "unread" ? i.readAt === void 0 : i.starred);\n\t\t\t\tset({ selectedId: list[0]?.id });' },
+    to: '\t\t\t\tset({\n\t\t\t\t\tfilter,\n\t\t\t\t\tnavCursor: {\n\t\t\t\t\t\tkind: "filter",\n\t\t\t\t\t\tfilter\n\t\t\t\t\t}\n\t\t\t\t});\n\t\t\t\tconst list = filter === "all" ? get().items : get().items.filter((i) => filter === "unread" ? i.readAt === void 0 : i.starred);\n\t\t\t\tset({ selectedId: list[0]?.id });' },
   // 「再选同源 = 取消」与「virtual 归位 filter」（评审 Minor 2）：两条判定各一条变异。
   // 前者失效 ⇒ 左栏点亮的项再点一次不回聚合视图；后者失效 ⇒ 虚拟视图留着一套过滤器残留，
   // 变成与 filter 并存的第二套过滤状态（本任务实现时第一遍就漏了后者，靠测试才抓到）。
@@ -971,7 +980,7 @@ export const MUTATIONS = [
     // 变异只许删 `viewMemory.apply(preferences);`，守卫必须原样留在 `to` 里 —— 否则顺带把
     // 「单源刷新不做恢复」的判定也改掉，那条变异就不再只测「恢复没落到 state」这件事。
     from: 'if (!singleFeed && !viewMemory.restored()) {\n\t\t\t\t\t\tviewMemory.apply(preferences);',
-    to: 'if (!singleFeed && !viewMemory.restored()) {\n\t\t\t\t\t\t;' },
+    to: 'if (!singleFeed && !viewMemory.restored()) {\n\t\t\t\t\t\tviewMemory.apply(void 0);' },
   // ⑫ R2-01 阅读位置：恢复只读不写。恢复时调一次 persistView 会把「读」与「写」耦合成环
   // （读到的旧值覆盖用户刚做的动作），也让每次打开面板都白热一次存储。
   { id: 'client-恢复写盘', file: 'lib/client.js',
@@ -1071,7 +1080,7 @@ export const MUTATIONS = [
     judgeTests: ['记住上次选中的导航项、filter 与左栏显隐，重开后恢复', '选中的标签会记住：重开后回到同一个标签，而不是静默掉回「全部」', '写盘串行化：前一次慢、后一次快时，最终的记忆是「后一次动作」'],
     // 2026-11-24 重锚（R14）：「任一侧不是虚拟视图 ⇒ 重取」取代了逐个点名 folder/tag 的旧判据。
     from: 'relocateSelection();\n\t\t\t\tpersistView();\n\t\t\t\tsearchActions.reset();\n\t\t\t\tconst scopeChanged = current.kind !== "virtual" || next.kind !== "virtual";',
-    to: 'relocateSelection();\n\t\t\t\tresetSearchPage();\n\t\t\t\tconst scopeChanged = current.kind !== "virtual" || next.kind !== "virtual";' },
+    to: 'relocateSelection();\n\t\t\t\tsearchActions.reset();\n\t\t\t\tconst scopeChanged = current.kind !== "virtual" || next.kind !== "virtual";' },
   { id: 'persist-toggleNav 不写盘', file: 'lib/client.js',
     judges: ['nav-persistence.test.mjs'],
     judgeTests: ['记住上次选中的导航项、filter 与左栏显隐，重开后恢复', '写盘失败必须可见：发 error 通知而不是被吞掉', '恢复是异步的：用户在它到达之前的手势不会被旧记忆盖掉（整份让位）', '只在关键动作时写盘：移动光标（每次按键）不产生写入'],
@@ -1183,6 +1192,7 @@ export const MUTATIONS = [
     to: 'run(() => {});' },
   { id: 'client-Esc 不先关浮窗', file: 'lib/client.js',
     judges: ['scroll-dom.test.mjs'],
+    judgeTests: ['Esc 关浮窗且不穿透：正文页里只收浮窗，不把文章一起关掉'],
     // lib/client.js:2491，唯一一处。改坏后：开着浮窗按 Esc 会去关文章，浮窗留在屏幕上。
     // ⚠️ 2026-12-01（候选 7）重锚：ctx.helpOpen → ctx.transient.state.helpOpen。
     from: 'if (ctx.transient.state.helpOpen) {',
@@ -1396,6 +1406,7 @@ export const MUTATIONS = [
     to: '' },
   { id: 'cleanup-端点不复跑判据', file: 'lib/endpoints.js',
     judges: ['cleanup-endpoint.test.mjs'],
+    judgeTests: ['cleanup：更宽的候选集上判据仍然生效 —— 星标 / 保持未读 / 未读 / 未到期的一条都不许删'],
     // 端点直接把候选当删除集 ⇒ 星标与保持未读的条目被一起删掉。2026-11-14 之前的形态就是这个：
     // 判据看起来还在（listCleanupCandidates 里跑过），但端点这层没有第二道闸。
     // 判据：cleanup-endpoint 的「更宽的候选集上判据仍然生效」。
@@ -1403,6 +1414,7 @@ export const MUTATIONS = [
     to: '            const doomed = new Set(candidates.map((row) => row.id));' },
   { id: 'memory-候选回填星标', file: 'lib/memory-store.js',
     judges: ['store-contract.test.mjs'],
+    judgeTests: ['listCleanupCandidates：真该删的行必须在候选里；候选行携带的字段必须是真的'],
     // 把「候选行如实报真值」退化成按谓词回填 —— 判据（retention 的 selectCleanup）就再也看不见
     // 星标保护，清理会把星标条目删掉。这正是 2026-11-14 隔离实验实测过的那条路径。
     // 判据：契约用例「候选行携带的字段必须是真的」。
@@ -1470,6 +1482,7 @@ export const MUTATIONS = [
     to: '(folder) => knownFolders.has(folder));' },
   { id: 'store-正文 fetchedAt 不落列', file: 'lib/store-sqlite.js',
     judges: ['overview-scale.test.mjs', 'store-sqlite.test.mjs'],
+    judgeTests: ['item 把 texts 的正文按 blocks 还原；没有正文时 article 键缺席'],
     // article.fetchedAt 是 refresh.ts:118 的正文缓存淘汰排序键，缺了整表退化成不可判。
     // 判据：tests/store-sqlite.test.mjs 的「item 把 texts 的正文按 blocks 还原」。
     from: 'article.title ?? null, article.fetchedAt);',
@@ -1990,6 +2003,7 @@ export const MUTATIONS = [
     from: 'if (folders.includes(name)) {', to: 'if (false) {' },
   { id: 'folder-创建空目录不落盘', file: 'lib/folders.js',
     judges: ['folder-storage.test.mjs', 'folder-endpoints.test.mjs'],
+    judgeTests: ['空文件夹可创建，并在重启后保留（目录不是 feed.folder 的派生物）'],
     from: 'return { ...file, folders: [...folders, name] };',
     to: 'return { ...file, folders };' },
   { id: 'folder-改名不拒碰撞', file: 'lib/folders.js',
@@ -2145,6 +2159,7 @@ export const MUTATIONS = [
     to: "const UPGRADABLE_VERSIONS = new Set([1, 2, 3]);" },
   { id: 'tag-升级后版本仍为1', file: 'lib/storage/db.js',
     judges: ['tag-storage.test.mjs'],
+    judgeTests: ['v1→v5 升级：只加表与派生列，条目/正文/游标/阅读状态原样保留，且回填 link_key'],
     from: 'db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);', to: "db.exec('PRAGMA user_version = 1');" },
   { id: 'tag-重名误报bad-request', file: 'lib/store-sqlite.js',
     judges: ['tag-storage.test.mjs', 'tag-endpoints.test.mjs'],
@@ -2600,6 +2615,7 @@ export const MUTATIONS = [
   // 锚点」的由来，漏掉任何一份都会让「默认值被翻成折叠」这件事有一半没人守。
   { id: 'client-默认值写成折叠', file: 'lib/preferences.js',
     judges: ['nav-persistence.test.mjs', 'store-sqlite.test.mjs'],
+    judgeTests: ['sanitizeViewPreferences：正文排版逐字段归一，档位外的值一律回落默认'],
     // 把默认值翻成折叠。所有「reading 里必须带 expandImages: true」的断言会一起红：
     // 归一化后的 reading 与 DEFAULT_READING_PREFERENCES 都会变成 false。
     // lib/preferences.js 实测 OCCURRENCES=1（`expandImages: true,`）。
@@ -4062,7 +4078,7 @@ export const MUTATIONS = [
     judges: ['return-stack.test.mjs'],
     judgeTests: ['return-stack 接线：列表 → 订阅 → 再按入口 = 回列表'],
     from: '\t\t\t\tif (current.view === target) {\n\t\t\t\t\tgoBack();\n\t\t\t\t\treturn false;\n\t\t\t\t}',
-    to: '\t\t\t\tif (false) {' },
+    to: '\t\t\t\tif (false) {\n\t\t\t\t\tgoBack();\n\t\t\t\t\treturn false;\n\t\t\t\t}' },
   // #c3：离开 explore 必须清空 explore（D14）。全局 set() 钩子已删，唯一防线在 commitTransition。
   { id: 'view-nav-离开探索不清空探索状态', file: 'lib/client.js',
     judges: ['return-stack.test.mjs'],
