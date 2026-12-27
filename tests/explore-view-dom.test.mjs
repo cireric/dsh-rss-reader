@@ -9,33 +9,9 @@
  */
 import { test, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { checkoutRoot, closeDomAfterUnmount, shellReactPackages } from './helpers/dsh-react.mjs'
-import { createRequire } from 'node:module'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import vm from 'node:vm'
+import { cleanupAllDom, domSkip, mountReaderDom, setControlValue } from './helpers/dom-harness.mjs'
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
-const BUNDLE = join(ROOT, 'lib', 'client.js')
-const require_ = createRequire(join(ROOT, 'package.json'))
-
-function loadStack() {
-  const checkout = checkoutRoot()
-  if (checkout === undefined) return undefined
-  try {
-    const jsdomPath = require_.resolve('jsdom', { paths: [checkout] })
-    const reactPackages = shellReactPackages(checkout)
-    if (reactPackages === undefined) return undefined
-    return { JSDOM: require_(jsdomPath).JSDOM, ...reactPackages }
-  } catch (error) {
-    console.warn('[explore-view-dom] 真实 React/jsdom 装配失败，跳过本组测试：', error instanceof Error ? error.message : error)
-    return undefined
-  }
-}
-
-const STACK = loadStack()
-const skip = STACK === undefined ? { skip: '环境缺真实 React/jsdom（见本文件顶部说明）' } : {}
+const skip = domSkip
 
 const TUNABLE_DEFAULTS = {
   refreshFeedsPerRound: 20,
@@ -75,44 +51,8 @@ function catalogPage(items = [BRANCHES, ISSUES, ZHIHU], totals = {}) {
   }
 }
 
-/** 本轮 mount 的收尾函数登记表：afterEach 统一清（未决 handle 会拖死变异判定）。 */
-const liveCleanups = []
-
-async function waitFor(predicate, { timeout = 2000, interval = 5, label = '条件' } = {}) {
-  const deadline = Date.now() + timeout
-  for (;;) {
-    if (await predicate()) return
-    if (Date.now() >= deadline) throw new Error('等待超时（' + timeout + 'ms）：' + label)
-    await new Promise((resolve) => setTimeout(resolve, interval))
-  }
-}
-
 /** 起一个 DOM 环境 + 渲染真实 Reader；只桩本票会用到的端点。 */
 async function mount({ rsshubBase = 'https://rsshub.example', catalog, build, addFeed } = {}) {
-  const { JSDOM } = STACK
-  const globalSnapshot = {}
-  for (const key of ['window', 'document', 'HTMLElement', 'Element', 'Node', 'KeyboardEvent', 'ResizeObserver', 'fetch']) {
-    globalSnapshot[key] = globalThis[key]
-  }
-  const dom = new JSDOM('<!DOCTYPE html><html><body><div id="root"></div></body></html>', { pretendToBeVisual: true })
-  const win = dom.window
-  globalThis.window = win
-  globalThis.document = win.document
-  globalThis.HTMLElement = win.HTMLElement
-  globalThis.Element = win.Element
-  globalThis.Node = win.Node
-  globalThis.KeyboardEvent = win.KeyboardEvent
-  // jsdom 无布局引擎：getClientRects 恒为空 ⇒ keyboard-routing 的「面板可见」守卫会直接 return。
-  win.Element.prototype.getClientRects = function () { return [{}] }
-  class ResizeObserverStub { observe() {} unobserve() {} disconnect() {} }
-  globalThis.ResizeObserver = ResizeObserverStub
-  win.ResizeObserver = ResizeObserverStub
-
-  // React 必须在 jsdom 全局就位之后 require（pitfalls §2.11）。
-  const React = require_(STACK.reactPath)
-  const jsxRuntime = require_(join(STACK.reactPath, 'jsx-runtime'))
-  const createRoot = require_(join(STACK.reactDomPath, 'client')).createRoot
-
   const settingsState = {
     effective: { ...TUNABLE_DEFAULTS, rsshubBase },
     defaults: { ...TUNABLE_DEFAULTS },
@@ -129,120 +69,66 @@ async function mount({ rsshubBase = 'https://rsshub.example', catalog, build, ad
     instances: rsshubInstances, hiddenNamespaces: [...rsshubHidden], hideNsfw: rsshubHideNsfw,
   })
   const overview = { feeds: [], items: [], folders: [], tags: [], unread: 0, perFeedUnread: {}, refreshed: false }
-  const ok = (value) => ({ ok: true, status: 200, json: async () => ({ ok: true, value }) })
-  const failEnvelope = (error) => ({ ok: true, status: 200, json: async () => ({ ok: false, error }) })
-  const requests = []
-  let pendingFetches = 0
-  const fetchStub = async (_url, init) => {
-    const body = JSON.parse(init.body)
-    requests.push({ endpoint: body.endpoint, payload: body.payload })
-    if (body.endpoint === 'settings') return ok({ settings: settingsState })
-    if (body.endpoint === 'rsshubSettings') return ok({ rsshub: rsshubSnapshot() })
-    if (body.endpoint === 'saveRsshubSettings') {
-      if (typeof body.payload?.hideNsfw === 'boolean') rsshubHideNsfw = body.payload.hideNsfw
-      if (Array.isArray(body.payload?.hiddenNamespaces)) rsshubHidden = [...body.payload.hiddenNamespaces]
-      return ok({ rsshub: rsshubSnapshot() })
-    }
-    if (body.endpoint === 'viewPreferences') return ok({ preferences: undefined })
-    if (body.endpoint === 'saveViewPreferences') return ok({ preferences: body.payload?.preferences })
-    if (body.endpoint === 'overview' || body.endpoint === 'refresh') return ok(overview)
-    if (body.endpoint === 'duplicateHints') return ok({ hints: [] })
-    if (body.endpoint === 'exploreCatalog') {
-      if (typeof catalog === 'function') {
-        const custom = await catalog(body.payload)
-        if (custom?.error !== undefined) return failEnvelope(custom.error)
-        if (custom?.value !== undefined) return ok(custom.value)
-      }
-      return ok(catalogPage())
-    }
-    if (body.endpoint === 'exploreBuildUrl') {
-      if (typeof build === 'function') {
-        const custom = await build(body.payload)
-        if (custom?.error !== undefined) return failEnvelope(custom.error)
-        if (custom?.value !== undefined) return ok(custom.value)
-      }
-      return ok({ url: 'https://rsshub.example/github/branches/DIYgod/RSSHub' })
-    }
-    if (body.endpoint === 'addFeed') {
-      if (typeof addFeed === 'function') {
-        const custom = await addFeed(body.payload)
-        if (custom?.error !== undefined) return failEnvelope(custom.error)
-        if (custom?.value !== undefined) return ok(custom.value)
-      }
-      return ok({ added: 1, existed: 0, failed: [], skipped: [], accepted: [{ url: body.payload.url }] })
-    }
-    return failEnvelope({ code: 'unknown-endpoint', message: '桩未实现 ' + body.endpoint, details: {} })
-  }
-  const trackedFetch = async (...args) => {
-    pendingFetches += 1
-    try { return await fetchStub(...args) } finally { pendingFetches -= 1 }
-  }
-  globalThis.fetch = trackedFetch
-  win.fetch = trackedFetch
 
-  const nextTask = () => new Promise((resolve) => {
-    if (typeof win.MessageChannel !== 'function') { setTimeout(resolve, 0); return }
-    const channel = new win.MessageChannel()
-    channel.port1.onmessage = () => { channel.port1.close(); channel.port2.close(); resolve() }
-    channel.port2.postMessage(0)
+  const h = await mountReaderDom({
+    tag: 'explore-view-dom',
+    rpc: async (endpoint, payload, { fail }) => {
+      if (endpoint === 'settings') return { settings: settingsState }
+      if (endpoint === 'rsshubSettings') return { rsshub: rsshubSnapshot() }
+      if (endpoint === 'saveRsshubSettings') {
+        if (typeof payload?.hideNsfw === 'boolean') rsshubHideNsfw = payload.hideNsfw
+        if (Array.isArray(payload?.hiddenNamespaces)) rsshubHidden = [...payload.hiddenNamespaces]
+        return { rsshub: rsshubSnapshot() }
+      }
+      if (endpoint === 'viewPreferences') return { preferences: undefined }
+      if (endpoint === 'saveViewPreferences') return { preferences: payload?.preferences }
+      if (endpoint === 'overview' || endpoint === 'refresh') return overview
+      if (endpoint === 'duplicateHints') return { hints: [] }
+      if (endpoint === 'exploreCatalog') {
+        if (typeof catalog === 'function') {
+          const custom = await catalog(payload)
+          if (custom?.error !== undefined) fail(custom.error)
+          if (custom?.value !== undefined) return custom.value
+        }
+        return catalogPage()
+      }
+      if (endpoint === 'exploreBuildUrl') {
+        if (typeof build === 'function') {
+          const custom = await build(payload)
+          if (custom?.error !== undefined) fail(custom.error)
+          if (custom?.value !== undefined) return custom.value
+        }
+        return { url: 'https://rsshub.example/github/branches/DIYgod/RSSHub' }
+      }
+      if (endpoint === 'addFeed') {
+        if (typeof addFeed === 'function') {
+          const custom = await addFeed(payload)
+          if (custom?.error !== undefined) fail(custom.error)
+          if (custom?.value !== undefined) return custom.value
+        }
+        return { added: 1, existed: 0, failed: [], skipped: [], accepted: [{ url: payload.url }] }
+      }
+      fail({ code: 'unknown-endpoint', message: '桩未实现 ' + endpoint, details: {} })
+    },
+    afterMount: async (api) => {
+      // 面板挂载会补取一次设置快照（入口可见性判据），等它落地再断言入口。
+      await api.waitFor(() => api.store.get().settings !== undefined, { label: 'settings 快照' })
+      await api.waitFor(() => api.store.get().rsshubSettings !== undefined, { label: '实例池快照' })
+    },
   })
-  const settle = async ({ timeout = 2000 } = {}) => {
-    const deadline = Date.now() + timeout
-    let quiet = 0
-    while (Date.now() < deadline) {
-      await nextTask()
-      await new Promise((resolve) => setTimeout(resolve, 0))
-      if (pendingFetches > 0) { quiet = 0; continue }
-      quiet += 1
-      if (quiet >= 2) return
-    }
-    throw new Error('等界面稳定超时（' + timeout + 'ms）：在飞请求 ' + pendingFetches + ' 个')
+  return {
+    win: h.win,
+    store: h.store,
+    requests: h.requests,
+    calls: h.calls,
+    press: h.press,
+    settle: h.settle,
+    waitFor: h.waitFor,
+    cleanup: h.cleanup,
+    $: h.$,
+    $$: h.$$,
+    rsshub: rsshubSnapshot,
   }
-
-  let captured = null
-  win.__ModuleLoader__ = { load: (entry) => { captured = entry } }
-  vm.runInThisContext(readFileSync(BUNDLE, 'utf8'), { filename: 'client.js' })
-  assert.ok(captured !== null, 'bundle 没有调用 window.__ModuleLoader__.load')
-  const requireFn = (specifier) => {
-    if (specifier === 'react') return React
-    if (specifier === 'react/jsx-runtime') return jsxRuntime
-    throw new Error('未预期的外部依赖：' + specifier)
-  }
-  const exportsObj = captured.factory(requireFn)
-  const store = exportsObj.createReaderStore()
-  const reactRoot = createRoot(win.document.getElementById('root'))
-  reactRoot.render(React.createElement(exportsObj.createReader(store)))
-  await waitFor(() => win.document.getElementById('root').childNodes.length > 0, { label: 'Reader 首次上屏' })
-  await settle()
-  // 面板挂载会补取一次设置快照（入口可见性判据），等它落地再断言入口。
-  await waitFor(() => store.get().settings !== undefined, { label: 'settings 快照' })
-  await waitFor(() => store.get().rsshubSettings !== undefined, { label: '实例池快照' })
-
-  const press = (key, shiftKey = false) => {
-    const event = new win.KeyboardEvent('keydown', { key, shiftKey, bubbles: true, cancelable: true })
-    win.document.dispatchEvent(event)
-    return event.defaultPrevented
-  }
-  let closing
-  const cleanup = () => {
-    if (closing !== undefined) return closing
-    try { reactRoot.unmount() } catch (error) { console.warn('[explore-view-dom] unmount 失败：', error) }
-    closing = closeDomAfterUnmount(dom, globalSnapshot)
-    return closing
-  }
-  liveCleanups.push(cleanup)
-  const $ = (selector) => win.document.querySelector(selector)
-  const $$ = (selector) => [...win.document.querySelectorAll(selector)]
-  const calls = (endpoint) => requests.filter((entry) => entry.endpoint === endpoint)
-  return { win, store, requests, calls, press, settle, waitFor, cleanup, $, $$, rsshub: rsshubSnapshot }
-}
-
-/** 受控 input 写值并派发 React 认的 input 事件（原生 setter 绕过 value tracker）。 */
-function setControlValue(win, element, value) {
-  const setter = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, 'value')?.set
-  if (setter === undefined) throw new Error('找不到 INPUT 的 value setter')
-  setter.call(element, value)
-  element.dispatchEvent(new win.Event('input', { bubbles: true }))
 }
 
 async function openSettings(h) {
@@ -272,11 +158,7 @@ async function openExploreFromFeeds(h) {
     '探索的返回按钮指向进入它的订阅管理页')
 }
 
-afterEach(async () => {
-  while (liveCleanups.length > 0) {
-    try { await liveCleanups.pop()() } catch (error) { console.warn('[explore-view-dom] 收尾失败：', error) }
-  }
-})
+afterEach(cleanupAllDom)
 
 test('R8b 04 入口可见性：rsshubBase 已配置时设置页与订阅管理页都有入口', skip, async () => {
   const h = await mount({ rsshubBase: 'https://rsshub.example' })

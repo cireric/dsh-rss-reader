@@ -1,48 +1,14 @@
 /**
  * 翻译客户端测试的共享夹具（R7 01）。
  *
- * 为什么单独成文件：02/03/05 都要在「真实 React + 真实 bundle + jsdom」里点按钮、看译文、
- * 切换条目。装配代码（checkout 探测、jsdom 全局、MessageChannel 让路、bundle 加载）一份就够；
- * 各票各抄一份时，桩件迟早会漂移成「有的文件里 translateBatch 回包带 model、有的不带」。
- *
- * 通道用 `createReaderStore({ rpc })` 注入，而不是塞 `window.fetch`：store 的唯一接缝就是
- * rpc（见 src/client/store.ts 的 ReaderStoreDeps），这样测试只关心端点名与 payload。
+ * #c6 起底层 DOM / React / bundle / RPC 在飞追踪收口到 `./dom-harness.mjs`；
+ * 本文件只保留翻译与导出域的默认端点 adapter 和辅助构造函数，保持既有导出名不变。
  */
-import { readFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import vm from 'node:vm'
-import { checkoutRoot, closeDomAfterUnmount, shellReactPackages } from './dsh-react.mjs'
+import { cleanupAllDom, DOM_STACK, domSkip, mountReaderDom } from './dom-harness.mjs'
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
-const BUNDLE = join(ROOT, 'lib', 'client.js')
-const require_ = createRequire(join(ROOT, 'package.json'))
-
-function loadStack() {
-  const checkout = checkoutRoot()
-  if (checkout === undefined) return undefined
-  try {
-    const jsdomPath = require_.resolve('jsdom', { paths: [checkout] })
-    const reactPackages = shellReactPackages(checkout)
-    if (reactPackages === undefined) return undefined
-    return { JSDOM: require_(jsdomPath).JSDOM, ...reactPackages }
-  } catch (error) {
-    console.warn('[translate-harness] 真实 React/jsdom 装配失败：', error instanceof Error ? error.message : error)
-    return undefined
-  }
-}
-
-export const STACK = loadStack()
-export const skip = STACK === undefined ? { skip: '环境缺真实 React/jsdom（见 tests/helpers/translate-harness.mjs）' } : {}
-
-const liveCleanups = []
-
-export async function cleanupAll() {
-  while (liveCleanups.length > 0) {
-    try { await liveCleanups.pop()() } catch (error) { console.warn('[translate-harness] 收尾失败：', error) }
-  }
-}
+export const STACK = DOM_STACK
+export const skip = domSkip
+export const cleanupAll = cleanupAllDom
 
 const TUNABLE_DEFAULTS = {
   refreshFeedsPerRound: 20,
@@ -95,15 +61,6 @@ export function articleOf(id, blocks, overrides = {}) {
   }
 }
 
-async function waitFor(predicate, { timeout = 2000, interval = 5, label = '条件' } = {}) {
-  const deadline = Date.now() + timeout
-  for (;;) {
-    if (await predicate()) return
-    if (Date.now() >= deadline) throw new Error('等待超时（' + timeout + 'ms）：' + label)
-    await new Promise((resolve) => setTimeout(resolve, interval))
-  }
-}
-
 /**
  * 起 DOM + 真实 Reader。
  *
@@ -121,30 +78,7 @@ export async function mount({
   // 06 自己的确认用例显式传 false。
   noticeAck = true,
 } = {}) {
-  const { JSDOM } = STACK
-  const globalSnapshot = {}
-  for (const key of ['window', 'document', 'HTMLElement', 'Element', 'Node', 'KeyboardEvent', 'ResizeObserver', 'fetch']) {
-    globalSnapshot[key] = globalThis[key]
-  }
-  const dom = new JSDOM('<!DOCTYPE html><html><body><div id="root"></div></body></html>', { pretendToBeVisual: true })
-  const win = dom.window
-  globalThis.window = win
-  globalThis.document = win.document
-  globalThis.HTMLElement = win.HTMLElement
-  globalThis.Element = win.Element
-  globalThis.Node = win.Node
-  globalThis.KeyboardEvent = win.KeyboardEvent
-  // jsdom 无布局引擎：getClientRects 恒为空会让键盘路由的可见性守卫直接 return。
-  win.Element.prototype.getClientRects = function () { return [{}] }
-  class ResizeObserverStub { observe() {} unobserve() {} disconnect() {} }
-  globalThis.ResizeObserver = ResizeObserverStub
-  win.ResizeObserver = ResizeObserverStub
-
-  const React = require_(STACK.reactPath)
-  const jsxRuntime = require_(join(STACK.reactPath, 'jsx-runtime'))
-  const createRoot = require_(join(STACK.reactDomPath, 'client')).createRoot
-
-  let storedItems = items.map((entry) => ({ ...entry }))
+  const storedItems = items.map((entry) => ({ ...entry }))
   const overviewNow = () => {
     const perFeedUnread = { f1: 0 }
     for (const entry of storedItems) {
@@ -168,142 +102,76 @@ export async function mount({
     settingsPath: '/tmp/rss-reader/settings.json',
     readOnly: [],
   }
-  const requests = []
-  // 失败信封要抛**真的** RpcError（bundle 里的类），否则 translate-actions 的
-  // `instanceof RpcError` 判据在假 rpc 下永远不会成立，测试会覆盖不到 reason 分支。
-  // 类在 bundle 加载后才拿得到，所以先声明、执行期再赋值。
-  let RpcErrorClass
-  const rpc = async (endpoint, payload) => {
-    requests.push({ endpoint, payload })
-    if (endpoint === 'settings') return { settings }
-    if (endpoint === 'translateInfo') {
-      return typeof translateInfo === 'function' ? translateInfo() : translateInfo
-    }
-    if (endpoint === 'viewPreferences') return { preferences }
-    if (endpoint === 'saveViewPreferences') return { preferences: payload?.preferences }
-    if (endpoint === 'saveSettings') {
-      // 只实现客户端设置页需要的形状：把 patch 合并进 effective 并回同形快照。
-      Object.assign(settings.effective, payload?.patch ?? {})
-      return { settings }
-    }
-    if (endpoint === 'overview' || endpoint === 'refresh') return overviewNow()
-    if (endpoint === 'markRead' || endpoint === 'unmarkRead') {
-      const ids = Array.isArray(payload?.itemIds) ? payload.itemIds : []
-      for (const entry of storedItems) {
-        if (!ids.includes(entry.id)) continue
-        if (endpoint === 'markRead') entry.readAt = '2026-11-22T00:00:00.000Z'
-        else delete entry.readAt
+
+  const h = await mountReaderDom({
+    tag: 'translate-harness',
+    pressTarget: 'active',
+    defaultAllowPending: true,
+    rpc: async (endpoint, payload, { fail }) => {
+      if (endpoint === 'settings') return { settings }
+      if (endpoint === 'translateInfo') {
+        return typeof translateInfo === 'function' ? translateInfo() : translateInfo
       }
-      return { ...overviewNow(), changed: ids.length }
-    }
-    if (endpoint === 'article') {
-      const article = typeof articles === 'function' ? articles(payload?.itemId) : articles[payload?.itemId]
-      if (article === undefined) return { itemId: payload?.itemId, blocks: [{ kind: 'p', text: '正文' }], contentVersion: 'rev1:' + payload?.itemId }
-      return article
-    }
-    if (endpoint === 'duplicateHints') return { hints: [] }
-    if (endpoint === 'exportArticle') {
-      const configured = typeof exportArticle === 'function' ? await exportArticle(payload) : exportArticle
-      if (configured?.error !== undefined) {
-        // 与 translateBatch 同一条失败注入形状：让动作层真的抛 bundle 里的 RpcError。
-        throw new RpcErrorClass(configured.error.code, configured.error.message, configured.error.details ?? {})
+      if (endpoint === 'viewPreferences') return { preferences }
+      if (endpoint === 'saveViewPreferences') return { preferences: payload?.preferences }
+      if (endpoint === 'saveSettings') {
+        Object.assign(settings.effective, payload?.patch ?? {})
+        return { settings }
       }
-      if (configured !== undefined) return configured
-      // 默认回一个固定绝对路径：票 06 会把 exportDir 接进设置页，本夹具刻意不预先加它。
-      return { path: '/home/reader/.rss-reader/2026-11-20-条目 a-0123abcd.md', bytes: 2048 }
-    }
-    // 正文面卸载时会记一次阅读进度；本组用例不判它，但要给一个守约的回包免日志噪音。
-    if (endpoint === 'saveReadingProgress') return { saved: true }
-    if (endpoint === 'translateBatch') {
-      if (translateBatch !== undefined) {
-        const custom = await translateBatch(payload)
-        if (custom?.error !== undefined) {
-          // details 原样带给 RpcError：测试要覆盖「失败原因只在 details.reason 里」的契约。
-          throw new RpcErrorClass(custom.error.code, custom.error.message, custom.error.details ?? {})
+      if (endpoint === 'overview' || endpoint === 'refresh') return overviewNow()
+      if (endpoint === 'markRead' || endpoint === 'unmarkRead') {
+        const ids = Array.isArray(payload?.itemIds) ? payload.itemIds : []
+        for (const entry of storedItems) {
+          if (!ids.includes(entry.id)) continue
+          if (endpoint === 'markRead') entry.readAt = '2026-11-22T00:00:00.000Z'
+          else delete entry.readAt
         }
-        if (custom?.value !== undefined) return custom.value
+        return { ...overviewNow(), changed: ids.length }
       }
-      return {
-        model: 'fake/m',
-        ...(payload?.title === undefined ? {} : { title: '译:' + payload.title }),
-        items: (payload?.items ?? []).map((item) => ({ id: item.id, text: '译:' + item.text })),
+      if (endpoint === 'article') {
+        const article = typeof articles === 'function' ? articles(payload?.itemId) : articles[payload?.itemId]
+        if (article === undefined) return { itemId: payload?.itemId, blocks: [{ kind: 'p', text: '正文' }], contentVersion: 'rev1:' + payload?.itemId }
+        return article
       }
-    }
-    throw new Error('unknown-endpoint: ' + endpoint)
-  }
-
-  let captured = null
-  win.__ModuleLoader__ = { load: (entry) => { captured = entry } }
-  vm.runInThisContext(readFileSync(BUNDLE, 'utf8'), { filename: 'client.js' })
-  if (captured === null) throw new Error('client bundle 没有调用 window.__ModuleLoader__.load')
-  const requireFn = (specifier) => {
-    if (specifier === 'react') return React
-    if (specifier === 'react/jsx-runtime') return jsxRuntime
-    throw new Error('未预期的外部依赖：' + specifier)
-  }
-  const exportsObj = captured.factory(requireFn)
-  RpcErrorClass = exportsObj.RpcError
-  const createStore = () => exportsObj.createReaderStore({ rpc })
-  const store = createStore()
-  const container = win.document.getElementById('root')
-  const Reader = exportsObj.createReader(store)
-  let root = createRoot(container)
-  const renderReader = () => { root.render(React.createElement(Reader)) }
-  renderReader()
-
-  const nextTask = () => new Promise((resolve) => {
-    if (typeof win.MessageChannel !== 'function') { setTimeout(resolve, 0); return }
-    const channel = new win.MessageChannel()
-    channel.port1.onmessage = () => { channel.port1.close(); channel.port2.close(); resolve() }
-    channel.port2.postMessage(0)
+      if (endpoint === 'duplicateHints') return { hints: [] }
+      if (endpoint === 'exportArticle') {
+        const configured = typeof exportArticle === 'function' ? await exportArticle(payload) : exportArticle
+        if (configured?.error !== undefined) fail(configured.error)
+        if (configured !== undefined) return configured
+        return { path: '/home/reader/.rss-reader/2026-11-20-条目 a-0123abcd.md', bytes: 2048 }
+      }
+      if (endpoint === 'saveReadingProgress') return { saved: true }
+      if (endpoint === 'translateBatch') {
+        if (translateBatch !== undefined) {
+          const custom = await translateBatch(payload)
+          if (custom?.error !== undefined) fail(custom.error)
+          if (custom?.value !== undefined) return custom.value
+        }
+        return {
+          model: 'fake/m',
+          ...(payload?.title === undefined ? {} : { title: '译:' + payload.title }),
+          items: (payload?.items ?? []).map((item) => ({ id: item.id, text: '译:' + item.text })),
+        }
+      }
+      throw new Error('unknown-endpoint: ' + endpoint)
+    },
   })
-  const settle = async ({ timeout = 2000 } = {}) => {
-    const deadline = Date.now() + timeout
-    let quiet = 0
-    while (Date.now() < deadline) {
-      await nextTask()
-      await new Promise((resolve) => setTimeout(resolve, 0))
-      quiet += 1
-      if (quiet >= 2) return
-    }
-    throw new Error('等界面稳定超时（' + timeout + 'ms）')
-  }
 
-  await waitFor(() => win.document.getElementById('root').childNodes.length > 0, { label: 'Reader 首次上屏' })
-  await settle()
-
-  const press = (key, shiftKey = false) => {
-    // 真浏览器里 keydown 的 target 是**当前焦点元素**（document 只负责接收冒泡）。键盘路由的
-    // isTypingTarget 判的正是 target —— 一律从 document 派发会让「输入框聚焦不响应」永远测不到。
-    const target = win.document.activeElement ?? win.document
-    const event = new win.KeyboardEvent('keydown', { key, shiftKey, bubbles: true, cancelable: true })
-    target.dispatchEvent(event)
-    return event.defaultPrevented
+  return {
+    win: h.win,
+    store: h.store,
+    requests: h.requests,
+    calls: h.calls,
+    createStore: h.createStore,
+    exports: h.exports,
+    press: h.press,
+    settle: h.settle,
+    waitFor: h.waitFor,
+    cleanup: h.cleanup,
+    remount: h.remount,
+    $: h.$,
+    $$: h.$$,
   }
-  /**
-   * 模拟「切到会话再切回」：卸载阅读器组件、用**同一个 store** 重新挂载。
-   * store 随插件 fiber 存活（spec §4.6），所以译文 / 进度 / view 都该还在；
-   * 而组件里的 useState 全部归零 —— 这正是验收 10 要区分的两件事。
-   */
-  const remount = async () => {
-    root.unmount()
-    root = createRoot(container)
-    renderReader()
-    await waitFor(() => container.childNodes.length > 0, { label: 'Reader 重新上屏' })
-    await settle()
-  }
-  let closing
-  const cleanup = () => {
-    if (closing !== undefined) return closing
-    try { root.unmount() } catch (error) { console.warn('[translate-harness] unmount 失败：', error) }
-    closing = closeDomAfterUnmount(dom, globalSnapshot)
-    return closing
-  }
-  liveCleanups.push(cleanup)
-  const $ = (selector) => win.document.querySelector(selector)
-  const $$ = (selector) => [...win.document.querySelectorAll(selector)]
-  const calls = (endpoint) => requests.filter((entry) => entry.endpoint === endpoint)
-  return { win, store, requests, calls, createStore, exports: exportsObj, press, settle, waitFor, cleanup, remount, $, $$ }
 }
 
 /** 打开某条目正文页并等它渲染完成。 */

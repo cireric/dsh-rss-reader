@@ -14,67 +14,11 @@
  */
 import { test, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import vm from 'node:vm'
-import { checkoutRoot, closeDomAfterUnmount, shellReactPackages } from './helpers/dsh-react.mjs'
 import { READER_KEY_HELP } from '../lib/keys.js'
-import { captureLongTimers } from './helpers/timer-capture.mjs'
-import { NOTICE_DURATION_DEFAULT_MS } from '../lib/preferences.js'
-import { DEFAULT_READING_PREFERENCES } from '../lib/preferences.js'
+import { NOTICE_DURATION_DEFAULT_MS, DEFAULT_READING_PREFERENCES } from '../lib/preferences.js'
 import { scopeMarkIdsOf } from './helpers/mark-scope.mjs'
 import { deriveFeedOrder, reorderFeedOrder } from '../lib/feed-order.js'
-
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
-const BUNDLE = join(ROOT, 'lib', 'client.js')
-const require_ = createRequire(join(ROOT, 'package.json'))
-
-/** 把真实 React / jsdom 装配起来；缺任何一项就返回 undefined（调用方跳过）。 */
-function loadStack() {
-  const checkout = checkoutRoot()
-  if (checkout === undefined) return undefined
-  try {
-    const jsdomPath = require_.resolve('jsdom', { paths: [checkout] })
-    const reactPackages = shellReactPackages(checkout)
-    if (reactPackages === undefined) return undefined
-    return {
-      JSDOM: require_(jsdomPath).JSDOM,
-      // 刻意**不在这里 require React**：React DOM 在模块加载时用 canUseDOM 决定是否走
-      // IE9 的 input 事件 polyfill（jsdom 下会炸在 attachEvent 上）。先建好 JSDOM、把
-      // window/document 装进全局，再 require，React 才会走正常的 input 事件路径。
-      ...reactPackages,
-    }
-  } catch (error) {
-    // 不静默：解析失败要能看出是环境问题还是路径写法过期（换 dsh 版本时 pnpm 目录名会变）
-    console.warn('[scroll-dom] 真实 React/jsdom 装配失败，跳过本组测试：', error instanceof Error ? error.message : error)
-    return undefined
-  }
-}
-
-const STACK = loadStack()
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
-
-/**
- * 等到 predicate() 为真。
- *
- * 为什么不用 sleep(n)：固定毫秒是在赌机器速度 —— 赌赢了白等，赌输了 flaky。
- * 这里的判据是**业务可见状态**（view === 'article'、正文容器在 DOM 里、请求真的发出去了），
- * 状态一到就往下走，超时才失败（失败信息带 label，能直接看出在等什么）。
- */
-// 300ms 是**判据套件**的等待上限：正常路径 resolve 只需 5–10ms（30–60 倍余量），
-// 而变异把界面改坏时，每个失败用例都要把上限走满 —— 这正是广谱变异 70s/条的来源
-// （2026-11-30 P1 实测：900→300 让 4 条整文件级变异 276s→115s，全量 gate −21%）。
-// 首次上屏单独保留 2000ms（冷启动 + 首帧是真的慢，不是「等待尾巴」）。
-async function waitFor(predicate, { timeout = 300, interval = 5, label = '条件' } = {}) {
-  const deadline = Date.now() + timeout
-  for (;;) {
-    if (await predicate()) return
-    if (Date.now() >= deadline) throw new Error('等待超时（' + timeout + 'ms）：' + label)
-    await new Promise((resolve) => setTimeout(resolve, interval))
-  }
-}
+import { cleanupAllDom, domSkip, mountReaderDom, setControlValue } from './helpers/dom-harness.mjs'
 
 /**
  * 桩 overview：一份**守宿主契约**的返回值（feeds 表 + items + perFeedUnread）。
@@ -125,59 +69,12 @@ function overviewStub(items, feeds, folders, accountItems = items, tags = []) {
  * 返回的 press 派发的是真 KeyboardEvent；box 是**从 DOM 里按标记属性现查的**真实节点
  * （所以它同时验证了「标记属性真的写进了 DOM」）。
  */
-/** 本轮 mountReader 的收尾函数登记表：afterEach 统一清（消灭未决 handle ⇒ 变异不再拖死套件）。 */
-const liveCleanups = []
-
+/**
+ * 起一个 DOM 环境 + 加载真实 bundle + 渲染真实 Reader（底层收口到 `helpers/dom-harness.mjs`）。
+ * 这里的 rpc adapter 只负责本套件的领域数据（可变 feeds/folders/tags、窗口账目与范围标读）。
+ */
 async function mountReader({ items = [], feeds, folders, tags = [], article, holdArticle, holdOverview = false, search, folderApi, overviewApi, refreshApi, markReadGate, duplicates, timers, now, badge = false, prefs = { value: undefined, writes: [] }, store: existingStore } = {}) {
-  const { JSDOM } = STACK
-  // P3（gate 调优轮）：挂载前拍全局快照，cleanup 时还原 —— 此前每个 mount 都把
-  // window/document/fetch/ResizeObserver 覆盖成新 JSDOM 的桩且从不还原，跨用例的桩污染面
-  // 与未决 handle 泄漏叠加，是「runner 内部挂死」的放大器（还原救不了已挂死的用例，
-  // 但消灭了「前一条用例的桩污染下一条」这半个失效面）。
-  const globalSnapshot = {}
-  for (const key of ['window', 'document', 'HTMLElement', 'Element', 'Node', 'KeyboardEvent', 'ResizeObserver', 'fetch']) {
-    globalSnapshot[key] = globalThis[key]
-  }
-  const dom = new JSDOM('<!DOCTYPE html><html><body><div id="root"></div></body></html>', { pretendToBeVisual: true })
-  const win = dom.window
-  // 真实 React 需要这些全局；测试进程里逐个覆盖，跑完由 node:test 的进程隔离兜底
-  globalThis.window = win
-  globalThis.document = win.document
-  globalThis.HTMLElement = win.HTMLElement
-  globalThis.Element = win.Element
-  globalThis.Node = win.Node
-  globalThis.KeyboardEvent = win.KeyboardEvent
-  // jsdom 无布局引擎：getClientRects 恒为空数组，会让面板的可见性守卫直接 return（实测踩到）。
-  // 面板"可见"是这组测试的前提，所以显式补上；这是 jsdom 的能力缺口，不是被测代码的宽容。
-  win.Element.prototype.getClientRects = function () { return [{}] }
-  // jsdom 没有 ResizeObserver（实测 undefined），而被测代码用它来「内容长高后继续贴底」。
-  // 这里装一个**受控桩**：它把所有观察器登记下来，测试据此显式触发「图片进场、内容长高」——
-  // 否则那条 bug 在测试里无法表达（真实浏览器里是图片加载驱动的，测试里没有图片）。
-  const observers = []
-  class ResizeObserverStub {
-    constructor(callback) { this.callback = callback; this.targets = [] }
-    observe(target) { this.targets.push(target); observers.push(this) }
-    unobserve() {}
-    disconnect() { observers.splice(observers.indexOf(this), 1) }
-  }
-  globalThis.ResizeObserver = ResizeObserverStub
-  win.ResizeObserver = ResizeObserverStub
-
-  // 全局就位后再加载 React（见 loadStack 的注释：canUseDOM 在模块加载那一刻定值）。
-  const React = require_(STACK.reactPath)
-  const jsxRuntime = require_(join(STACK.reactPath, 'jsx-runtime'))
-  const createRoot = require_(join(STACK.reactDomPath, 'client')).createRoot
-
   const endpoints = []
-  const ok = (value) => ({ ok: true, status: 200, json: async () => ({ ok: true, value }) })
-  /**
-   * markRead / unmarkRead 的回包**必须带 perFeedUnread**（宿主契约见 src/endpoints.ts 的 accountOf）。
-   *
-   * 本组用例只测滚动，看着像用不到账目 —— 但打开正文会走 loadArticle 里的「显示即打开」，
-   * 它**隐式**调 markRead（不是用例里写出来的调用，所以 grep 不到）。桩件回一个缺字段的信封时，
-   * 客户端会把 state.perFeedUnread 覆盖成 undefined，左栏角标当场崩、本组 10 条一起红。
-   * 桩件必须守它模仿的那条契约，别指望作品代码替它兜（docs/pitfalls.md 二、2.5 / 2.6）。
-   */
   // 可变的宿主夹具：文件夹管理动作会改 feeds/folders，overview 必须反映改后的状态，
   // 否则「操作后左栏和未读数更新」这条验收在 DOM 层根本表达不出来。
   const serverFeeds = (feeds ?? [...new Set(items.map((entry) => entry.feedId))].map((feedId) => ({ id: feedId, title: feedId })))
@@ -199,9 +96,6 @@ async function mountReader({ items = [], feeds, folders, tags = [], article, hol
   })()).map((folder) => ({ name: folder.name, feedIds: [...folder.feedIds] }))
   const account = overviewStub(items, serverFeeds, serverFolders)
   const feedOf = new Map(items.map((entry) => [entry.id, entry.feedId]))
-  // R1 04：未读三联拆分的桩。判据必须与宿主同形（src/unread.ts / unreadSplitSql）：
-  // today = publishedAt >= todayFrom、earlier = 更早、noDate = 无发布日；只数未读、键域 = feeds 表。
-  // 读态必须单独记账：items 数组是夹具的初始快照，客户端乐观改的是它自己的 state，不回头改这里。
   const readIds = new Set(items.filter((entry) => entry.readAt !== undefined).map((entry) => entry.id))
   const splitOf = (todayFrom) => {
     const split = { today: 0, earlier: 0, noDate: 0 }
@@ -214,17 +108,11 @@ async function mountReader({ items = [], feeds, folders, tags = [], article, hol
     }
     return split
   }
-  /** 只有请求带了 todayFrom 才回 unreadSplit（缺席即缺席，与宿主的旧形状一致）。 */
   const withSplit = (value, todayFrom) => todayFrom === undefined || todayFrom === null
     ? value
     : { ...value, unreadSplit: splitOf(todayFrom) }
-  /** 半开区间判据与宿主同形：只认 publishedAt，无日期永不进窗。 */
   const inWindowOf = (entry, from, to) => entry.publishedAt !== undefined
     && entry.publishedAt >= from && entry.publishedAt < to
-  /**
-   * 回包的账目必须按请求的窗口算（src/endpoints.ts 的 accountOf 同形），否则「今天档位标读
-   * 回窗内账」在 DOM 层根本表达不出来 —— 桩件只回全量账会被当成宿主行为。
-   */
   const replyAccount = (payload) => {
     if (typeof payload?.from !== 'string' || typeof payload?.to !== 'string') {
       return { unread: account.unread, perFeedUnread: { ...account.perFeedUnread } }
@@ -253,279 +141,182 @@ async function mountReader({ items = [], feeds, folders, tags = [], article, hol
   }
   let releaseArticle
   const gate = holdArticle === true ? new Promise((resolve) => { releaseArticle = resolve }) : undefined
-  // R2-01：把 overview 扣住，用来表达「恢复还在路上，用户已经动手」这个真实窗口。
-  // 恢复读的是同一条宿主通道，所以挂起它等价于宿主慢了一拍。
   let releaseOverview
   const overviewGate = holdOverview === true ? new Promise((resolve) => { releaseOverview = resolve }) : undefined
-  const requests = []
-  const fetchStub = async (_url, init) => {
-    const body = JSON.parse(init.body)
-    endpoints.push(body.endpoint)
-    requests.push({ endpoint: body.endpoint, payload: body.payload })
-    // 视图记忆（R2-01）：重开面板 = 新 store 读同一份宿主 prefs。写盘落进同一个对象，
-    // 于是「关面板 → 再开」在这层是可表达的，不必碰实现内部。
-    if (body.endpoint === 'viewPreferences') return ok({ preferences: prefs.value })
-    if (body.endpoint === 'saveViewPreferences') {
-      prefs.value = body.payload?.preferences
-      prefs.writes.push(body.payload?.preferences)
-      return ok({ preferences: prefs.value })
-    }
-    // refresh 与 overview 都回完整 Overview（src/endpoints.ts:112-118）—— 桩件此前把 refresh
-    // 回成 {changed,unread}，而面板挂载时走的就是 refresh（index.tsx:184），于是 overview 字段
-    // 全是 undefined。这是夹具没守住契约，不是代码该容忍的形状。
-    if (body.endpoint === 'overview' || body.endpoint === 'refresh') {
-      if (overviewGate !== undefined) await overviewGate
-      // FR-02：单源刷新的回包按用例接管（成功 / 仍失败 / 节流 / 在途 / 挂起）。
-      // 返回 undefined 时落回默认桩，「挂载时那次 refresh」不受影响。
-      if (body.endpoint === 'refresh' && refreshApi !== undefined) {
-        const custom = await refreshApi(body, { items, serverFeeds, serverFolders, overviewStub })
-        if (custom !== undefined) return ok(custom)
-      }
-      // R1-03：用例可以整包接管 overview 回包（在途续页要控制「先扣住、后放行」的顺序）。
-      if (overviewApi !== undefined) {
-        const custom = await overviewApi(body, {
-          items, serverFeeds, serverFolders, tagDirectory, overviewStub,
-        })
-        if (custom !== undefined) return ok(custom)
-      }
-      const folder = body.payload?.folder
-      const tagId = body.payload?.tagId
-      let visibleItems = folder === undefined
-        ? items
-        : items.filter((entry) => serverFeeds.some((feed) => feed.id === entry.feedId && feed.folder === folder))
-      if (tagId !== undefined) visibleItems = visibleItems.filter((entry) => (entry.tagIds ?? []).includes(tagId))
-      // R1-03：窗口是半开区间 [from, to)，只认 publishedAt（无日期永不进窗）—— 与宿主
-      // src/store-sqlite.ts 的 WINDOW_FILTER 同一判据。桩必须照契约收窄，否则「切档后列表
-      // 只剩窗内条目」在 DOM 层根本表达不出来（docs/pitfalls.md 二、2.6）。
-      const from = body.payload?.from
-      const to = body.payload?.to
-      const windowed = typeof from === 'string' && typeof to === 'string'
-      const inWindow = (entry) => inWindowOf(entry, from, to)
-      if (windowed) visibleItems = visibleItems.filter(inWindow)
-      // 账目按窗且是**全局**账（不随 folder / tag 收窄）—— 与宿主 buildOverview 的 accountOf 同形。
-      const accountItems = windowed ? items.filter(inWindow) : items
-      return ok(withSplit(
-        overviewStub(visibleItems, serverFeeds, serverFolders, accountItems, tagDirectory()),
-        body.payload?.todayFrom,
-      ))
-    }
-    if (body.endpoint === 'searchItems' && search) return ok(await search(body.payload))
-    // 跨源重复提示（M5 03）：客户端一次 load 调一次，桩按用例给的结果回
-    if (body.endpoint === 'duplicateHints') return ok({ hints: duplicates ?? [] })
-    if (folderApi !== undefined) {
-      const custom = await folderApi(body, { feeds: serverFeeds, folders: serverFolders, items })
-      if (custom !== undefined) return custom
-    }
-    if (body.endpoint === 'listTags') return ok({ tags: tagDirectory() })
-    if (body.endpoint === 'createTag') {
-      const name = String(body.payload?.name ?? '').trim()
-      const tag = { id: 'tag-' + (++tagSeq), name }
-      serverTags.push(tag)
-      return ok({ tag: { ...tag, itemCount: 0 } })
-    }
-    if (body.endpoint === 'renameTag') {
-      const tag = serverTags.find((entry) => entry.id === body.payload?.id)
-      if (tag === undefined) return ok({ tag: { id: body.payload?.id, name: body.payload?.name, itemCount: 0 } })
-      tag.name = String(body.payload?.name ?? '').trim()
-      return ok({ tag: { ...tag, itemCount: items.filter((entry) => (entry.tagIds ?? []).includes(tag.id)).length } })
-    }
-    if (body.endpoint === 'deleteTag') {
-      const id = String(body.payload?.id ?? '')
-      const index = serverTags.findIndex((entry) => entry.id === id)
-      if (index >= 0) serverTags.splice(index, 1)
-      for (const entry of items) entry.tagIds = (entry.tagIds ?? []).filter((tagId) => tagId !== id)
-      return ok({ deleted: true })
-    }
-    if (body.endpoint === 'setItemTags') {
-      const item = items.find((entry) => entry.id === body.payload?.itemId)
-      const ids = Array.isArray(body.payload?.tagIds) ? [...new Set(body.payload.tagIds)] : []
-      if (item !== undefined) item.tagIds = ids
-      const current = serverTags.filter((tag) => ids.includes(tag.id))
-      return ok({ itemId: body.payload?.itemId, tags: current })
-    }
-    if (body.endpoint === 'listFolders') return ok({ folders: serverFolders })
-    if (body.endpoint === 'createFolder') {
-      const name = String(body.payload?.name ?? '').trim()
-      serverFolders.push({ name, feedIds: [] })
-      return ok({ folders: serverFolders })
-    }
-    if (body.endpoint === 'renameFolder') {
-      const from = String(body.payload?.from ?? '')
-      const to = String(body.payload?.to ?? '').trim()
-      for (const folder of serverFolders) if (folder.name === from) folder.name = to
-      for (const feed of serverFeeds) if (feed.folder === from) feed.folder = to
-      return ok({ folders: serverFolders })
-    }
-    if (body.endpoint === 'deleteFolder') {
-      const name = String(body.payload?.name ?? '')
-      let detached = 0
-      for (let i = serverFolders.length - 1; i >= 0; i -= 1) if (serverFolders[i].name === name) serverFolders.splice(i, 1)
-      for (const feed of serverFeeds) if (feed.folder === name) { delete feed.folder; detached += 1 }
-      return ok({ folders: serverFolders, detached })
-    }
-    if (body.endpoint === 'moveFeedToFolder') {
-      const feedId = String(body.payload?.feedId ?? '')
-      const folder = body.payload?.folder
-      const feed = serverFeeds.find((entry) => entry.id === feedId)
-      if (feed !== undefined) {
-        if (folder === null || folder === undefined || folder === '') delete feed.folder
-        else feed.folder = String(folder)
-      }
-      for (const entry of serverFolders) entry.feedIds = serverFeeds.filter((f) => f.folder === entry.name).map((f) => f.id)
-      return ok({ folders: serverFolders })
-    }
-    if (body.endpoint === 'reorderFeeds') {
-      // 宿主语义只留一份（src/feed-order.ts）：桩只把当前 serverFeeds 适配成 config 形状、
-      // 交给共享纯函数，再把结果写回状态 —— 不再复刻「未知忽略 / 未点名补末尾 / 重复保首次」。
-      // 否则「overview 随后按新顺序下发」这条验收可能被一个更宽松的替身放过去
-      //（docs/pitfalls.md 2.6：桩件的派生数据要守它模仿的那条契约）。
-      const ids = Array.isArray(body.payload?.ids) ? body.payload.ids : []
-      const byId = Object.fromEntries(serverFeeds.map((feed) => [feed.id, feed]))
-      const current = serverFeeds.map((feed) => feed.id)
-      const next = reorderFeedOrder(current, byId, ids) ?? deriveFeedOrder(current, byId)
-      serverFeeds.splice(0, serverFeeds.length, ...next.map((id) => byId[id]))
-      return ok({ feedOrder: next })
-    }
-    if (body.endpoint === 'article') {
-      if (gate !== undefined) await gate
-      // article 可以是函数：阅读进度的用例需要「a 有进度、b 没有」这种按条目区分的回包
-      const payload = typeof article === 'function' ? article(body.payload.itemId) : article
-      return ok(payload ?? { itemId: body.payload.itemId, title: 'ART', blocks: [{ kind: 'p', text: '正文' }], paragraphs: ['正文'] })
-    }
-    if (body.endpoint === 'markRead' || body.endpoint === 'unmarkRead') {
-      // 账目回包竞争（R1 评审 P1）：用例需要表达「旧档发出的动作回包晚到」——扣住一次回包，
-      // 让切档 / 新档第一页先落地，再放行。桩件的账目仍按请求体里的窗口算（守宿主契约）。
-      if (markReadGate !== undefined) await markReadGate
-      const payload = body.payload ?? {}
-      // 范围标读（ADR-0008）：桩件按与宿主同一条判据在**夹具全量**上求值 —— 只在 state.items
-      // （已加载页）上算会重演「源里 19 条未读显示 0 条」的假绿（helpers/mark-scope.mjs）。
-      const bulk = body.endpoint === 'markRead' && !Array.isArray(payload.itemIds)
-      if (bulk) {
-        const ids = scopeMarkIdsOf(items, (id) => readIds.has(id), payload, {
-          folderFeedIds: (name) => serverFolders.find((folder) => folder.name === name)?.feedIds,
-        })
-        if (payload.dryRun === true) return ok(accountReply({ count: ids.length }, payload))
-        const reply = markReply('markRead', ids, payload)
-        return ok({ ...reply, ids })
-      }
-      const ids = Array.isArray(payload.itemIds) ? payload.itemIds : []
-      return ok(markReply(body.endpoint, ids, body.payload))
-    }
-    // 星标 / 保持未读：账目一格不动，但契约上回包必须带账（五个带账端点同一个信封）。
-    // 桩件漏了 perFeedUnread 会把客户端账目覆盖成 undefined —— 那是夹具比生产宽松。
-    if (body.endpoint === 'toggleStar' || body.endpoint === 'toggleKeepUnread') {
-      return ok(accountReply({ changed: 1 }, body.payload))
-    }
-    return ok({ changed: 1, unread: 0 })
-  }
-  // 在飞请求计数：settle() 用它判断「这一串异步链走完了没有」。
-  // 没有它，一个点击触发的 fetch 还没回来，settle 会因为「DOM 暂时没变」提前返回。
-  let pendingFetches = 0
-  const trackedFetch = async (...args) => {
-    pendingFetches += 1
-    try { return await fetchStub(...args) } finally { pendingFetches -= 1 }
-  }
-  globalThis.fetch = trackedFetch
-  win.fetch = trackedFetch
 
-  // 让出一次「任务」：React 的调度器与 timers 不在同一条队尾（浏览器走 MessageChannel，Node 下走 setImmediate）。
-  // 用同一条通道让路，能保证「先排的 React 工作」在我们这一跳之前跑完 —— 花费是 0，
-  // 不是「等 5ms 碰运气」。环境没有 MessageChannel 时退回 0ms 定时器（同一条宏任务）。
-  const nextTask = () => new Promise((resolve) => {
-    if (typeof win.MessageChannel !== "function") { setTimeout(resolve, 0); return }
-    const channel = new win.MessageChannel()
-    channel.port1.onmessage = () => { channel.port1.close(); channel.port2.close(); resolve() }
-    channel.port2.postMessage(0)
-  })
-  const settle = async ({ timeout = 1000, quietTicks = 2, allowPending = false } = {}) => {
-    let mutations = 0
-    const observer = new win.MutationObserver(() => { mutations += 1 })
-    observer.observe(win.document, { subtree: true, childList: true, attributes: true, characterData: true })
-    try {
-      let seen = -1
-      let quiet = 0
-      let ticks = 0
-      const deadline = Date.now() + timeout
-      while (Date.now() < deadline) {
-        // 两个不同任务源各让一跳：React 的调度消息走 MessageChannel，而定时器队列是另一条线，
-        // 只让其中一条会漏掉「排在另一条前面的提交」（实测并发下 1/6 轮偶发早退）。
-        await nextTask()
-        await new Promise((resolve) => setTimeout(resolve, 0))
-        ticks += 1
-        if (!allowPending && pendingFetches > 0) { quiet = 0; continue }
-        if (mutations === seen) {
-          quiet += 1
-          // 至少两跳：第一跳可能只是把 React 的调度消息排到队尾（此刻 DOM 还没动）。
-          if (quiet >= quietTicks && ticks >= 2) return
-        } else {
-          seen = mutations
-          quiet = 0
-        }
-      }
-      throw new Error('等界面稳定超时（' + timeout + 'ms）：在飞请求 ' + pendingFetches + ' 个，DOM 变更 ' + mutations + ' 次')
-    } finally {
-      observer.disconnect()
-    }
-  }
-
-  let captured = null
-  win.__ModuleLoader__ = { load: (entry) => { captured = entry } }
-  vm.runInThisContext(readFileSync(BUNDLE, 'utf8'), { filename: 'client.js' })
-  assert.ok(captured !== null, 'bundle 没有调用 window.__ModuleLoader__.load')
-  const requireFn = (specifier) => {
-    if (specifier === 'react') return React
-    if (specifier === 'react/jsx-runtime') return jsxRuntime
-    throw new Error('未预期的外部依赖：' + specifier)
-  }
-  const exportsObj = captured.factory(requireFn)
-  // R2-02：滚动/选中的 300ms 去抖写手可以换成捕获式假定时器，让「写了几次、窗口多长」
-  // 变成同步事实，而不是靠真等 300ms 赌机器速度（与 nav-persistence 的 fakeTimers 同形）。
-  // 同一次面板会话可以复用既有 store 再挂载（R2 重开用例要验证「同一个 store 的第二次挂载」）；
-  // 不传时与既有形态逐字一致。
-  // 通知的 10 秒自动消失窗口只捕获不排程（见 tests/helpers/timer-capture.mjs 的说明）：
-  // 没有用例等它真跑完，而真排程会让每条 judge 进程白等 10 秒。
-  const longTimers = captureLongTimers()
-  const store = existingStore ?? exportsObj.createReaderStore({
-    // 显示窗边界依赖「现在」：用例把本地日冻住，切档请求体才能断言到确定的 ISO 瞬间。
-    ...(now === undefined ? {} : { now }),
-    ...(timers === undefined
-      ? { setTimeout: longTimers.setTimeout, clearTimeout: longTimers.clearTimeout }
-      : { setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout }),
-  })
-  const rootRef = createRoot(win.document.getElementById('root'))
-  rootRef.render(React.createElement(exportsObj.createReader(store)))
-  // 侧栏徽标的独立挂载（badge: true）：它不在 Reader 树里（sidebar.toggle.badge 座位单独注册），
-  // R1-03 要断言「切档后徽标与顶栏是同一个数」只能在这里自己挂一份。
   let badgeHost = null
   let badgeRoot = null
-  if (badge === true) {
-    badgeHost = win.document.createElement('div')
-    badgeHost.setAttribute('data-test-badge', '')
-    win.document.body.appendChild(badgeHost)
-    badgeRoot = createRoot(badgeHost)
-    badgeRoot.render(React.createElement(exportsObj.Badge, { store }))
-  }
-  // 首次上屏 = React 真的把 Reader 挂上去了（root 有子节点），不是「睡够 50ms」。
-  await waitFor(() => win.document.getElementById('root').childNodes.length > 0, { timeout: 2000, label: 'Reader 首次上屏' })
-  // 挂载后组件自己会走一次 refresh（index.tsx:184）—— 等它落地再交给用例。
-  // holdOverview 是**被测形态**（恢复在途），不能等它回来。
-  await settle({ allowPending: holdOverview === true })
+  const h = await mountReaderDom({
+    tag: 'scroll-dom',
+    store: existingStore,
+    waitTimeout: 300,
+    settleTimeout: 1000,
+    initialAllowPending: holdOverview === true,
+    deps: {
+      ...(now === undefined ? {} : { now }),
+      ...(timers === undefined ? {} : { setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout }),
+    },
+    rpc: async (endpoint, payload, { fail }) => {
+      const body = { endpoint, payload }
+      endpoints.push(endpoint)
+      if (endpoint === 'viewPreferences') return { preferences: prefs.value }
+      if (endpoint === 'saveViewPreferences') {
+        prefs.value = payload?.preferences
+        prefs.writes.push(payload?.preferences)
+        return { preferences: prefs.value }
+      }
+      if (endpoint === 'overview' || endpoint === 'refresh') {
+        if (overviewGate !== undefined) await overviewGate
+        if (endpoint === 'refresh' && refreshApi !== undefined) {
+          const custom = await refreshApi(body, { items, serverFeeds, serverFolders, overviewStub })
+          if (custom !== undefined) return custom
+        }
+        if (overviewApi !== undefined) {
+          const custom = await overviewApi(body, {
+            items, serverFeeds, serverFolders, tagDirectory, overviewStub,
+          })
+          if (custom !== undefined) return custom
+        }
+        const folder = payload?.folder
+        const tagId = payload?.tagId
+        let visibleItems = folder === undefined
+          ? items
+          : items.filter((entry) => serverFeeds.some((feed) => feed.id === entry.feedId && feed.folder === folder))
+        if (tagId !== undefined) visibleItems = visibleItems.filter((entry) => (entry.tagIds ?? []).includes(tagId))
+        const from = payload?.from
+        const to = payload?.to
+        const windowed = typeof from === 'string' && typeof to === 'string'
+        const inWindow = (entry) => inWindowOf(entry, from, to)
+        if (windowed) visibleItems = visibleItems.filter(inWindow)
+        const accountItems = windowed ? items.filter(inWindow) : items
+        return withSplit(
+          overviewStub(visibleItems, serverFeeds, serverFolders, accountItems, tagDirectory()),
+          payload?.todayFrom,
+        )
+      }
+      if (endpoint === 'searchItems' && search) return await search(payload)
+      if (endpoint === 'duplicateHints') return { hints: duplicates ?? [] }
+      if (folderApi !== undefined) {
+        const custom = await folderApi(body, { feeds: serverFeeds, folders: serverFolders, items })
+        if (custom !== undefined) {
+          if (custom.error !== undefined) fail(custom.error)
+          return custom.value
+        }
+      }
+      if (endpoint === 'listTags') return { tags: tagDirectory() }
+      if (endpoint === 'createTag') {
+        const name = String(payload?.name ?? '').trim()
+        const tag = { id: 'tag-' + (++tagSeq), name }
+        serverTags.push(tag)
+        return { tag: { ...tag, itemCount: 0 } }
+      }
+      if (endpoint === 'renameTag') {
+        const tag = serverTags.find((entry) => entry.id === payload?.id)
+        if (tag === undefined) return { tag: { id: payload?.id, name: payload?.name, itemCount: 0 } }
+        tag.name = String(payload?.name ?? '').trim()
+        return { tag: { ...tag, itemCount: items.filter((entry) => (entry.tagIds ?? []).includes(tag.id)).length } }
+      }
+      if (endpoint === 'deleteTag') {
+        const id = String(payload?.id ?? '')
+        const index = serverTags.findIndex((entry) => entry.id === id)
+        if (index >= 0) serverTags.splice(index, 1)
+        for (const entry of items) entry.tagIds = (entry.tagIds ?? []).filter((tagId) => tagId !== id)
+        return { deleted: true }
+      }
+      if (endpoint === 'setItemTags') {
+        const item = items.find((entry) => entry.id === payload?.itemId)
+        const ids = Array.isArray(payload?.tagIds) ? [...new Set(payload.tagIds)] : []
+        if (item !== undefined) item.tagIds = ids
+        const current = serverTags.filter((tag) => ids.includes(tag.id))
+        return { itemId: payload?.itemId, tags: current }
+      }
+      if (endpoint === 'listFolders') return { folders: serverFolders }
+      if (endpoint === 'createFolder') {
+        const name = String(payload?.name ?? '').trim()
+        serverFolders.push({ name, feedIds: [] })
+        return { folders: serverFolders }
+      }
+      if (endpoint === 'renameFolder') {
+        const from = String(payload?.from ?? '')
+        const to = String(payload?.to ?? '').trim()
+        for (const folder of serverFolders) if (folder.name === from) folder.name = to
+        for (const feed of serverFeeds) if (feed.folder === from) feed.folder = to
+        return { folders: serverFolders }
+      }
+      if (endpoint === 'deleteFolder') {
+        const name = String(payload?.name ?? '')
+        let detached = 0
+        for (let i = serverFolders.length - 1; i >= 0; i -= 1) if (serverFolders[i].name === name) serverFolders.splice(i, 1)
+        for (const feed of serverFeeds) if (feed.folder === name) { delete feed.folder; detached += 1 }
+        return { folders: serverFolders, detached }
+      }
+      if (endpoint === 'moveFeedToFolder') {
+        const feedId = String(payload?.feedId ?? '')
+        const folder = payload?.folder
+        const feed = serverFeeds.find((entry) => entry.id === feedId)
+        if (feed !== undefined) {
+          if (folder === null || folder === undefined || folder === '') delete feed.folder
+          else feed.folder = String(folder)
+        }
+        for (const entry of serverFolders) entry.feedIds = serverFeeds.filter((f) => f.folder === entry.name).map((f) => f.id)
+        return { folders: serverFolders }
+      }
+      if (endpoint === 'reorderFeeds') {
+        const ids = Array.isArray(payload?.ids) ? payload.ids : []
+        const byId = Object.fromEntries(serverFeeds.map((feed) => [feed.id, feed]))
+        const current = serverFeeds.map((feed) => feed.id)
+        const next = reorderFeedOrder(current, byId, ids) ?? deriveFeedOrder(current, byId)
+        serverFeeds.splice(0, serverFeeds.length, ...next.map((id) => byId[id]))
+        return { feedOrder: next }
+      }
+      if (endpoint === 'article') {
+        if (gate !== undefined) await gate
+        const resolved = typeof article === 'function' ? article(payload.itemId) : article
+        return resolved ?? { itemId: payload.itemId, title: 'ART', blocks: [{ kind: 'p', text: '正文' }], paragraphs: ['正文'] }
+      }
+      if (endpoint === 'markRead' || endpoint === 'unmarkRead') {
+        if (markReadGate !== undefined) await markReadGate
+        const raw = payload ?? {}
+        const bulk = endpoint === 'markRead' && !Array.isArray(raw.itemIds)
+        if (bulk) {
+          const ids = scopeMarkIdsOf(items, (id) => readIds.has(id), raw, {
+            folderFeedIds: (name) => serverFolders.find((folder) => folder.name === name)?.feedIds,
+          })
+          if (raw.dryRun === true) return accountReply({ count: ids.length }, raw)
+          const reply = markReply('markRead', ids, raw)
+          return { ...reply, ids }
+        }
+        const ids = Array.isArray(raw.itemIds) ? raw.itemIds : []
+        return markReply(endpoint, ids, raw)
+      }
+      if (endpoint === 'toggleStar' || endpoint === 'toggleKeepUnread') {
+        return accountReply({ changed: 1 }, payload)
+      }
+      return { changed: 1, unread: 0 }
+    },
+    afterMount: async (api) => {
+      if (badge === true) {
+        badgeHost = api.win.document.createElement('div')
+        badgeHost.setAttribute('data-test-badge', '')
+        api.win.document.body.appendChild(badgeHost)
+        badgeRoot = api.mountNode(api.React.createElement(api.exports.Badge, { store: api.store }), badgeHost)
+        api.onCleanup(() => {
+          if (badgeRoot !== null) {
+            badgeRoot.unmount()
+            badgeRoot = null
+          }
+        })
+      }
+    },
+  })
 
-  /** 按标记属性现取容器 —— 与按键处理器读的是同一个属性，所以它顺带钉住了标记。 */
+  const { win, observers } = h
   const box = (kind) => win.document.querySelector('[data-rss-scroll="' + kind + '"]')
-  /**
-   * 按 aria-label 找按钮。
-   * 为什么不用文本找：按钮上写的是 ↑ / ↓，靠文案定位的测试一改文案就失效；
-   * 而 aria-label 是给读屏器的语义契约，改它意味着无障碍语义真的变了（那时才该让测试红）。
-   */
   const byLabel = (...labels) => labels
     .map((label) => win.document.querySelector('button[aria-label="' + label + '"]'))
     .filter((el) => el !== null)
-  /** 给容器装上可控的滚动几何：jsdom 没有布局，scrollHeight/clientHeight 恒为 0。 */
   const geometry = new WeakMap()
   const arm = (el, { scrollHeight = 3000, clientHeight = 300 } = {}) => {
-    // 初值取节点当下的 scrollTop：正文可能在 arm 之前就被代码恢复过（例如 M5 的进度恢复），
-    // 从 0 开始会把那一次写入抹掉，而夹具本意只是补上 jsdom 缺失的布局几何。
     let top = Number(el.scrollTop) || 0
     Object.defineProperty(el, 'clientHeight', { get: () => clientHeight, configurable: true })
     Object.defineProperty(el, 'scrollHeight', { get: () => scrollHeight, configurable: true })
@@ -533,11 +324,6 @@ async function mountReader({ items = [], feeds, folders, tags = [], article, hol
     geometry.set(el, () => top)
     return el
   }
-  /**
-   * 让测试能显式模拟「内容长高」（懒加载图片进场）。
-   * growTo 改的是滚动容器的 scrollHeight，然后手动触发登记过的观察器 ——
-   * 这与真实浏览器里「图片载入 → 内容变高 → ResizeObserver 回调」是等价的触发序列。
-   */
   const observeContent = (el) => {
     let height = null
     for (const observer of observers) {
@@ -551,55 +337,34 @@ async function mountReader({ items = [], feeds, folders, tags = [], article, hol
       },
     }
   }
-  /** 模拟用户自己滚动：改 scrollTop 并派发 scroll 事件（用来验证「滚走即解除贴底」）。 */
   const userScroll = (el, nextTop) => {
     el.scrollTop = nextTop
     el.dispatchEvent(new win.Event('scroll'))
   }
-  const press = (key, shiftKey = false) => {
-    const event = new win.KeyboardEvent('keydown', { key, shiftKey, bubbles: true, cancelable: true })
-    win.document.dispatchEvent(event)
-    return event.defaultPrevented
+  return {
+    store: h.store,
+    win,
+    endpoints,
+    requests: h.requests,
+    server: { feeds: serverFeeds, folders: serverFolders },
+    box,
+    byLabel,
+    arm,
+    observeContent,
+    userScroll,
+    press: h.press,
+    exports: h.exports,
+    prefs,
+    badgeText: () => badgeHost === null ? undefined : badgeHost.textContent,
+    unmount: h.unmount,
+    release: () => { if (releaseArticle !== undefined) releaseArticle() },
+    releaseOverview: () => { if (releaseOverview !== undefined) releaseOverview() },
+    scrollTop: (el) => (geometry.get(el) ?? (() => el.scrollTop))(),
+    cleanup: h.cleanup,
+    settle: h.settle,
+    waitFor: h.waitFor,
+    longTimers: h.longTimers,
   }
-  /**
-   * 收尾：卸载 React root + 关 JSDOM。为什么必须有（2026-10-16 C4-b 实测）：
-   * 变异门槛会往产物里注入「断言必红」的缺陷，其中 helpOpen/Esc 族的失效形态会让
-   * node:test 的收尾被本夹具留下的未决 handle（React root 的订阅、JSDOM 的 timer）拖住，
-   * 整个 judge 套件被拖过 gate 的 120s 悬崖 ⇒ 变异记「套件超时」= 判定无效。
-   * 挂起不是判据问题，是夹具的资源泄漏 —— cleanup 把泄漏本体消灭。
-   */
-  /**
-   * 等到「界面把这次动作落地」：没有在飞请求，且 DOM 连续两个 5ms 刻度没有变化。
-   *
-   * 它不是「等一个猜出来的时长」——它等的是可观测的事件（请求计数归零 + 变更停止）。
-   * 之所以需要它而不是每条都写 waitFor：一半以上的动作只产生「重渲染」这一种结果，
-   * 没有比「界面不再变化」更精确、又不把测试写成实现细节的业务信号。
-   * 超时抛错：界面一直在变（渲染死循环 / 异步链没落地）必须响亮失败，不许静默通过。
-   */
-  // 显式生命周期状态，替代「try 住再看是不是已卸载」的空 catch：
-  // 重复卸载必须是一次可解释的 no-op，而不是靠吞掉异常让收尾看起来正常。
-  let mounted = true
-  let closing
-  const cleanup = () => {
-    if (closing !== undefined) return closing
-    if (badgeRoot !== null) { badgeRoot.unmount(); badgeRoot = null }
-    if (mounted) { mounted = false; rootRef.unmount() }
-    closing = closeDomAfterUnmount(dom, globalSnapshot)
-    return closing
-  }
-  // 登记到模块级收尾表：afterEach 统一调用（用例无需逐一改）
-  liveCleanups.push(cleanup)
-  /**
-   * 关面板：只卸 Reader 本身，保留 store 与 JSDOM（重开用例随后会再挂一个）。
-   * 必须等 flush 的写盘落地才返回 —— 断言「关面板那一刻记住了」得等异步链走完。
-   */
-  const unmount = async () => {
-    if (!mounted) return
-    mounted = false
-    rootRef.unmount()
-    await settle()
-  }
-  return { store, win, endpoints, requests, server: { feeds: serverFeeds, folders: serverFolders }, box, byLabel, arm, observeContent, userScroll, press, exports: exportsObj, prefs, badgeText: () => badgeHost === null ? undefined : badgeHost.textContent, unmount, release: () => { if (releaseArticle !== undefined) releaseArticle() }, releaseOverview: () => { if (releaseOverview !== undefined) releaseOverview() }, scrollTop: (el) => (geometry.get(el) ?? (() => el.scrollTop))(), cleanup, settle, waitFor, longTimers }
 }
 
 /** 一条最小可用条目。 */
@@ -611,22 +376,9 @@ function item(overrides = {}) {
   }
 }
 
-/** 把受控 input/select 的值设进去并派发 React 认的事件（原生 setter 绕过 React 的 value tracker）。 */
-function setControlValue(win, element, value) {
-  const proto = element.tagName === 'SELECT' ? win.HTMLSelectElement.prototype : win.HTMLInputElement.prototype
-  const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set
-  if (setter === undefined) throw new Error('找不到 ' + element.tagName + ' 的 value setter')
-  setter.call(element, value)
-  element.dispatchEvent(new win.Event(element.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }))
-}
+const skip = domSkip
 
-const skip = STACK === undefined ? { skip: '环境缺真实 React/jsdom（见本文件顶部说明）' } : {}
-
-afterEach(async () => {
-  while (liveCleanups.length > 0) {
-    try { await liveCleanups.pop()() } catch { /* 收尾失败不掩盖用例结果 */ }
-  }
-})
+afterEach(cleanupAllDom)
 
 test('详情页空格翻页：容器必须在 DOM 里、且按键真的改了它的 scrollTop', skip, async () => {
   // 这个用例就是 2026-10-09 那条缺陷的回归闸门：当时容器存在 state 里被 keydown 闭包捕获，
@@ -882,7 +634,7 @@ test('订阅管理页：导入 / 加源在途时排序按钮全部置灰（不�
       if (body.endpoint !== 'addFeed') return undefined
       // 加源要逐源抓取校验：扣住它就得到「长操作在途」的真实时序
       await addGate
-      return { ok: true, status: 200, json: async () => ({ ok: true, value: { added: 1, existed: 0, failed: [], skipped: [] } }) }
+      return { value: { added: 1, existed: 0, failed: [], skipped: [] } }
     },
   })
   await h.store.load('overview')
@@ -916,10 +668,7 @@ test('订阅管理页：宿主拒绝重排时行序不变、错误可见', skip,
     folderApi: async (body) => {
       if (body.endpoint !== 'reorderFeeds') return undefined
       // 传输层成功、信封失败：走的是 callRpc 的错误分支（与「写盘失败」同一条路径）
-      return {
-        ok: true, status: 200,
-        json: async () => ({ ok: false, error: { code: 'storage', message: '写入失败（模拟）', details: {} } }),
-      }
+      return { error: { code: 'storage', message: '写入失败（模拟）', details: {} } }
     },
   })
   await h.store.load('overview')
@@ -1987,7 +1736,7 @@ test('头部只留最右端一个 ? 入口：那行塞满键位的提示行必�
   assert.equal(entry.getAttribute('aria-expanded'), 'true', '展开态应当反映到 aria-expanded')
 })
 
-test('Esc 关浮窗且不穿透：正文页里只收浮窗，不把文章一起关掉', STACK === undefined ? { skip: '环境缺真实 React/jsdom（见本文件顶部说明）' } : { timeout: 8000 }, async () => {
+test('Esc 关浮窗且不穿透：正文页里只收浮窗，不把文章一起关掉', skip.skip === undefined ? { timeout: 8000 } : skip, async () => {
   // ⚠️ timeout: 8000（2026-10-16 C4-b 实测）：helpOpen/Esc 族变异会让本用例在 node:test 下
   // 挂起（断言必红，但 runner 的收尾被前面 mountReader 留下的未决 handle 拖住）⇒ judge 套件
   // 被拖过 gate 的 120s 悬崖，变异记「套件超时」= 判定无效。node:test 原生 timeout 把「挂起」
@@ -2884,11 +2633,7 @@ test('文件夹管理失败可恢复：创建失败保留原数据并发错误�
     folderApi: async (body) => {
       if (body.endpoint !== 'createFolder' || !failCreate) return undefined
       // 传输层成功、信封失败：callRpc 的两层判定要分开（否则只会得到 HTTP 200）。
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({ ok: false, error: { code: 'conflict', message: '文件夹已存在：重复名', details: {} } }),
-      }
+      return { error: { code: 'conflict', message: '文件夹已存在：重复名', details: {} } }
     },
   })
   await h.store.load('overview')
@@ -3054,7 +2799,7 @@ test('标签写入失败：乐观关联回滚、错误可见，重试成功后�
     folderApi: async (body) => {
       if (body.endpoint !== 'setItemTags' || !fail) return undefined
       // 传输层成功、信封失败：模拟宿主写标签失败，而网络本身没断。
-      return { ok: true, status: 200, json: async () => ({ ok: false, error: { code: 'internal', message: '写标签失败' } }) }
+      return { error: { code: 'internal', message: '写标签失败' } }
     },
   })
   await h.store.load('overview')
@@ -3127,10 +2872,10 @@ test('订阅发现：候选逐条列出、选中的那条走 addFeed、取消不
     feeds: [{ id: 'a', title: '源 A' }],
     folderApi: async (body) => {
       if (body.endpoint === 'discoverFeeds') {
-        return { ok: true, status: 200, json: async () => ({ ok: true, value: report }) }
+        return { value: report }
       }
       if (body.endpoint === 'addFeed') {
-        return { ok: true, status: 200, json: async () => ({ ok: true, value: ADD_FEED_REPORT(body.payload.url) }) }
+        return { value: ADD_FEED_REPORT(body.payload.url) }
       }
       return undefined
     },
@@ -3195,9 +2940,9 @@ test('订阅发现：零候选与通道错误都有明确反馈（错误时不�
           url: 'https://site.test/', candidates: [],
           warnings: [{ url: 'https://site.test/', reason: '未发现公开声明的订阅源（页面里没有 link rel=alternate 的 RSS/Atom 声明）' }],
         }
-        return { ok: true, status: 200, json: async () => ({ ok: true, value }) }
+        return { value }
       }
-      return { ok: true, status: 200, json: async () => ({ ok: false, error: { code: 'internal', message: '页面抓取失败' } }) }
+      return { error: { code: 'internal', message: '页面抓取失败' } }
     },
   })
   await h.store.load('overview')
@@ -3242,10 +2987,10 @@ test('R8a 03：RSSHub 候选带来源徽标与「未验证」，添加走 addFee
     feeds: [{ id: 'a', title: '源 A' }],
     folderApi: async (body) => {
       if (body.endpoint === 'discoverFeeds') {
-        return { ok: true, status: 200, json: async () => ({ ok: true, value: report }) }
+        return { value: report }
       }
       if (body.endpoint === 'addFeed') {
-        return { ok: true, status: 200, json: async () => ({ ok: true, value: ADD_FEED_REPORT(body.payload.url) }) }
+        return { value: ADD_FEED_REPORT(body.payload.url) }
       }
       return undefined
     },
@@ -3301,13 +3046,13 @@ test('R15 10：候选可试读；Radar 行试读后换成可用条数 / 失败�
     feeds: [{ id: 'a', title: '源 A' }],
     folderApi: async (body) => {
       if (body.endpoint === 'discoverFeeds') {
-        return { ok: true, status: 200, json: async () => ({ ok: true, value: report }) }
+        return { value: report }
       }
       if (body.endpoint === 'probeFeeds') {
         const value = body.payload.urls.map((url) => (url === radarUrl
           ? { url, ok: false, elapsedMs: 12, reason: '目标被安全策略拒绝' }
           : { url, ok: true, itemCount: 7, format: 'rss2', elapsedMs: 35 }))
-        return { ok: true, status: 200, json: async () => ({ ok: true, value }) }
+        return { value }
       }
       return undefined
     },
@@ -6562,15 +6307,15 @@ test('R15 07：候选行「隐藏此站点」只对 RSSHub 候选出现；页面
     feeds: [{ id: 'a', title: '源 A' }],
     folderApi: async (body) => {
       if (body.endpoint === 'rsshubSettings') {
-        return { ok: true, status: 200, json: async () => ({ ok: true, value: { rsshub: snapshot() } }) }
+        return { value: { rsshub: snapshot() } }
       }
       if (body.endpoint === 'saveRsshubSettings') {
         saves.push(body.payload)
         if (Array.isArray(body.payload?.hiddenNamespaces)) rsshubState.hiddenNamespaces = [...body.payload.hiddenNamespaces]
-        return { ok: true, status: 200, json: async () => ({ ok: true, value: { rsshub: snapshot() } }) }
+        return { value: { rsshub: snapshot() } }
       }
       if (body.endpoint === 'discoverFeeds') {
-        return { ok: true, status: 200, json: async () => ({ ok: true, value: report }) }
+        return { value: report }
       }
       return undefined
     },

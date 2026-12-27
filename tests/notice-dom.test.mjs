@@ -13,33 +13,9 @@
  */
 import { test, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { checkoutRoot, closeDomAfterUnmount, shellReactPackages } from './helpers/dsh-react.mjs'
-import { createRequire } from 'node:module'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import vm from 'node:vm'
+import { cleanupAllDom, domSkip, mountReaderDom, setControlValue } from './helpers/dom-harness.mjs'
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
-const BUNDLE = join(ROOT, 'lib', 'client.js')
-const require_ = createRequire(join(ROOT, 'package.json'))
-
-function loadStack() {
-  const checkout = checkoutRoot()
-  if (checkout === undefined) return undefined
-  try {
-    const jsdomPath = require_.resolve('jsdom', { paths: [checkout] })
-    const reactPackages = shellReactPackages(checkout)
-    if (reactPackages === undefined) return undefined
-    return { JSDOM: require_(jsdomPath).JSDOM, ...reactPackages }
-  } catch (error) {
-    console.warn('[notice-dom] 真实 React/jsdom 装配失败，跳过本组测试：', error instanceof Error ? error.message : error)
-    return undefined
-  }
-}
-
-const STACK = loadStack()
-const skip = STACK === undefined ? { skip: '环境缺真实 React/jsdom（见本文件顶部说明）' } : {}
+const skip = domSkip
 
 const TUNABLE_DEFAULTS = {
   refreshFeedsPerRound: 20,
@@ -53,7 +29,6 @@ const TUNABLE_DEFAULTS = {
   translateNoticeAck: false,
 }
 
-const liveCleanups = []
 const NOTICE_EXIT_MS = 150
 
 /** N10 的固定夹具：源包清单一条、探索目录一条无参数路由。 */
@@ -64,15 +39,6 @@ const EXPLORE_ROUTE = {
   namespace: 'github', siteName: 'GitHub', path: '/', name: '首页',
   categories: [], parameters: {},
   features: { requireConfig: 'none', requirePuppeteer: false, antiCrawler: false, supportPodcast: false, nsfw: false },
-}
-
-async function waitFor(predicate, { timeout = 2000, interval = 5, label = '条件' } = {}) {
-  const deadline = Date.now() + timeout
-  for (;;) {
-    if (await predicate()) return
-    if (Date.now() >= deadline) throw new Error('等待超时（' + timeout + 'ms）：' + label)
-    await new Promise((resolve) => setTimeout(resolve, interval))
-  }
 }
 
 /** 捕获式假时钟：与 notices.test.mjs 同形；只由 store 的依赖接缝使用。 */
@@ -110,31 +76,6 @@ function fakeClock() {
  * overview / settings / 视图记忆 / 标读（R16-05 起 j 移动并展开、标读；A 的确认框不写库）。
  */
 async function mount({ items = [], prefs = { value: undefined, writes: [] }, settings, saveSettingsError } = {}) {
-  const { JSDOM } = STACK
-  const globalSnapshot = {}
-  for (const key of ['window', 'document', 'HTMLElement', 'Element', 'Node', 'KeyboardEvent', 'PointerEvent', 'MouseEvent', 'ResizeObserver', 'fetch']) {
-    globalSnapshot[key] = globalThis[key]
-  }
-  const dom = new JSDOM('<!DOCTYPE html><html><body><div id="root"></div></body></html>', { pretendToBeVisual: true })
-  const win = dom.window
-  globalThis.window = win
-  globalThis.document = win.document
-  globalThis.HTMLElement = win.HTMLElement
-  globalThis.Element = win.Element
-  globalThis.Node = win.Node
-  globalThis.KeyboardEvent = win.KeyboardEvent
-  globalThis.PointerEvent = win.PointerEvent
-  globalThis.MouseEvent = win.MouseEvent
-  // jsdom 无布局引擎：getClientRects 恒为空 ⇒ keyboard-routing 的「面板可见」守卫会直接 return。
-  win.Element.prototype.getClientRects = function () { return [{}] }
-  class ResizeObserverStub { observe() {} unobserve() {} disconnect() {} }
-  globalThis.ResizeObserver = ResizeObserverStub
-  win.ResizeObserver = ResizeObserverStub
-
-  const React = require_(STACK.reactPath)
-  const jsxRuntime = require_(join(STACK.reactPath, 'jsx-runtime'))
-  const createRoot = require_(join(STACK.reactDomPath, 'client')).createRoot
-
   const storedItems = [...items]
   // N7：overview 首屏失败要在真实 React 树上验证「常驻红条 + 无通知」，所以桩要能临时失败。
   // 只影响 overview / refresh，动作与其它端点照旧。
@@ -146,132 +87,79 @@ async function mount({ items = [], prefs = { value: undefined, writes: [] }, set
   })
   const settingsState = settings ?? { effective: { ...TUNABLE_DEFAULTS }, defaults: { ...TUNABLE_DEFAULTS } }
   const rsshubState = { instances: [], hiddenNamespaces: [], hideNsfw: true }
-  const ok = (value) => ({ ok: true, status: 200, json: async () => ({ ok: true, value }) })
-  const failEnvelope = (error) => ({ ok: true, status: 200, json: async () => ({ ok: false, error }) })
-  const requests = []
-  let pendingFetches = 0
-  const fetchStub = async (_url, init) => {
-    const body = JSON.parse(init.body)
-    requests.push({ endpoint: body.endpoint, payload: body.payload })
-    if (body.endpoint === 'settings') return ok({ settings: settingsState })
-    if (body.endpoint === 'saveSettings') {
-      if (saveSettingsError !== undefined) return failEnvelope(saveSettingsError)
-      return ok({ settings: settingsState })
-    }
-    if (body.endpoint === 'rsshubSettings') return ok({ rsshub: rsshubState })
-    // N12 用一条真实动作产生的通知进入订阅管理页：renameFolder 成功回包只带目录，随后由动作自己 reload。
-    if (body.endpoint === 'renameFolder') return ok({ folders: [] })
-    if (body.endpoint === 'translateInfo') return ok({ available: false, reason: 'no-model' })
-    if (body.endpoint === 'viewPreferences') return ok({ preferences: prefs.value })
-    if (body.endpoint === 'saveViewPreferences') {
-      prefs.value = body.payload?.preferences
-      prefs.writes.push(body.payload?.preferences)
-      return ok({ preferences: prefs.value })
-    }
-    // N10：精选源视图（源包清单 + 保存）与探索回执（receipt 必须留在按钮旁）。
-    if (body.endpoint === 'sourcePack') {
-      return ok({ sourcePack: { entries: [SOURCE_PACK_ENTRY], seed: { collectedAt: '2026-10-10', count: 79 } } })
-    }
-    if (body.endpoint === 'saveSourcePack') {
-      return ok({
-        sourcePack: { entries: body.payload?.entries ?? [], seed: { collectedAt: '2026-10-10', count: 79 } },
-        dropped: 0,
-        restored: 0,
-      })
-    }
-    if (body.endpoint === 'exploreCatalog') {
-      return ok({
-        items: [EXPLORE_ROUTE], categories: [], siteTotal: 1, routeTotal: 1, matched: 1,
-      })
-    }
-    if (body.endpoint === 'exploreBuildUrl') return ok({ url: 'https://rsshub.example/feed' })
-    if (body.endpoint === 'addFeed') {
-      return ok({ added: 1, existed: 0, failed: [], skipped: [], accepted: [{ url: body.payload?.url }] })
-    }
-    if (body.endpoint === 'markRead' || body.endpoint === 'unmarkRead') {
-      const ids = Array.isArray(body.payload?.itemIds) ? body.payload.itemIds : []
-      for (const id of ids) {
-        const entry = storedItems.find((candidate) => candidate.id === id)
-        if (entry !== undefined) entry.readAt = body.endpoint === 'markRead' ? '2026-11-22T00:00:00.000Z' : undefined
-      }
-      return ok({ ...overviewNow(), changed: ids.length })
-    }
-    if (body.endpoint === 'overview' || body.endpoint === 'refresh') {
-      if (overviewFailure !== undefined) return failEnvelope({ code: 'internal', message: overviewFailure })
-      return ok(overviewNow())
-    }
-    if (body.endpoint === 'duplicateHints') return ok({ hints: [] })
-    return failEnvelope({ code: 'unknown-endpoint', message: '桩未实现 ' + body.endpoint, details: {} })
-  }
-  const trackedFetch = async (...args) => {
-    pendingFetches += 1
-    try { return await fetchStub(...args) } finally { pendingFetches -= 1 }
-  }
-  globalThis.fetch = trackedFetch
-  win.fetch = trackedFetch
-
   const clock = fakeClock()
-  const nextTask = () => new Promise((resolve) => setTimeout(resolve, 0))
-  const settle = async ({ timeout = 2000 } = {}) => {
-    const deadline = Date.now() + timeout
-    let quiet = 0
-    while (Date.now() < deadline) {
-      await nextTask()
-      await new Promise((resolve) => setTimeout(resolve, 0))
-      if (pendingFetches > 0) { quiet = 0; continue }
-      quiet += 1
-      if (quiet >= 2) return
-    }
-    throw new Error('等界面稳定超时（' + timeout + 'ms）：在飞请求 ' + pendingFetches + ' 个')
-  }
 
-  let captured = null
-  win.__ModuleLoader__ = { load: (entry) => { captured = entry } }
-  vm.runInThisContext(readFileSync(BUNDLE, 'utf8'), { filename: 'client.js' })
-  assert.ok(captured !== null, 'bundle 没有调用 window.__ModuleLoader__.load')
-  const requireFn = (specifier) => {
-    if (specifier === 'react') return React
-    if (specifier === 'react/jsx-runtime') return jsxRuntime
-    throw new Error('未预期的外部依赖：' + specifier)
-  }
-  const exportsObj = captured.factory(requireFn)
-  const store = exportsObj.createReaderStore({
-    now: clock.now,
-    setTimeout: clock.setTimeout,
-    clearTimeout: clock.clearTimeout,
+  const h = await mountReaderDom({
+    tag: 'notice-dom',
+    deps: {
+      now: clock.now,
+      setTimeout: clock.setTimeout,
+      clearTimeout: clock.clearTimeout,
+    },
+    rpc: async (endpoint, payload, { fail }) => {
+      if (endpoint === 'settings') return { settings: settingsState }
+      if (endpoint === 'saveSettings') {
+        if (saveSettingsError !== undefined) fail(saveSettingsError)
+        return { settings: settingsState }
+      }
+      if (endpoint === 'rsshubSettings') return { rsshub: rsshubState }
+      // N12 用一条真实动作产生的通知进入订阅管理页：renameFolder 成功回包只带目录，随后由动作自己 reload。
+      if (endpoint === 'renameFolder') return { folders: [] }
+      if (endpoint === 'translateInfo') return { available: false, reason: 'no-model' }
+      if (endpoint === 'viewPreferences') return { preferences: prefs.value }
+      if (endpoint === 'saveViewPreferences') {
+        prefs.value = payload?.preferences
+        prefs.writes.push(payload?.preferences)
+        return { preferences: prefs.value }
+      }
+      // N10：精选源视图（源包清单 + 保存）与探索回执（receipt 必须留在按钮旁）。
+      if (endpoint === 'sourcePack') {
+        return { sourcePack: { entries: [SOURCE_PACK_ENTRY], seed: { collectedAt: '2026-10-10', count: 79 } } }
+      }
+      if (endpoint === 'saveSourcePack') {
+        return {
+          sourcePack: { entries: payload?.entries ?? [], seed: { collectedAt: '2026-10-10', count: 79 } },
+          dropped: 0,
+          restored: 0,
+        }
+      }
+      if (endpoint === 'exploreCatalog') {
+        return { items: [EXPLORE_ROUTE], categories: [], siteTotal: 1, routeTotal: 1, matched: 1 }
+      }
+      if (endpoint === 'exploreBuildUrl') return { url: 'https://rsshub.example/feed' }
+      if (endpoint === 'addFeed') {
+        return { added: 1, existed: 0, failed: [], skipped: [], accepted: [{ url: payload?.url }] }
+      }
+      if (endpoint === 'markRead' || endpoint === 'unmarkRead') {
+        const ids = Array.isArray(payload?.itemIds) ? payload.itemIds : []
+        for (const id of ids) {
+          const entry = storedItems.find((candidate) => candidate.id === id)
+          if (entry !== undefined) entry.readAt = endpoint === 'markRead' ? '2026-11-22T00:00:00.000Z' : undefined
+        }
+        return { ...overviewNow(), changed: ids.length }
+      }
+      if (endpoint === 'overview' || endpoint === 'refresh') {
+        if (overviewFailure !== undefined) fail({ code: 'internal', message: overviewFailure })
+        return overviewNow()
+      }
+      if (endpoint === 'duplicateHints') return { hints: [] }
+      fail({ code: 'unknown-endpoint', message: '桩未实现 ' + endpoint, details: {} })
+    },
   })
-  const reactRoot = createRoot(win.document.getElementById('root'))
-  reactRoot.render(React.createElement(exportsObj.createReader(store)))
-  await waitFor(() => win.document.getElementById('root').childNodes.length > 0, { label: 'Reader 首次上屏' })
-  await settle()
-
-  const press = (key, shiftKey = false) => {
-    const event = new win.KeyboardEvent('keydown', { key, shiftKey, bubbles: true, cancelable: true })
-    win.document.dispatchEvent(event)
-    return event.defaultPrevented
-  }
-  let closing
-  const cleanup = () => {
-    if (closing !== undefined) return closing
-    try { reactRoot.unmount() } catch (error) { console.warn('[notice-dom] 卸载失败：', error) }
-    closing = closeDomAfterUnmount(dom, globalSnapshot)
-    return closing
-  }
-  liveCleanups.push(cleanup)
-  const $ = (selector) => win.document.querySelector(selector)
-  const $$ = (selector) => [...win.document.querySelectorAll(selector)]
   return {
-    win, store, clock, requests, press, settle, waitFor, cleanup, $, $$, prefs,
+    win: h.win,
+    store: h.store,
+    clock,
+    requests: h.requests,
+    press: h.press,
+    settle: h.settle,
+    waitFor: h.waitFor,
+    cleanup: h.cleanup,
+    $: h.$,
+    $$: h.$$,
+    prefs,
     setOverviewFailure: (message) => { overviewFailure = message },
   }
-}
-
-/** 把受控 input 的值设进去并派发 React 认的 input 事件（原生 setter 绕过 React 的 value tracker）。 */
-function setControlValue(win, element, value) {
-  const setter = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, 'value')?.set
-  if (setter === undefined) throw new Error('找不到 INPUT 的 value setter')
-  setter.call(element, value)
-  element.dispatchEvent(new win.Event('input', { bubbles: true }))
 }
 
 /** 进入设置页并等它上屏。 */
@@ -294,11 +182,7 @@ async function notifyMany(h, entries) {
   await h.settle()
 }
 
-afterEach(async () => {
-  while (liveCleanups.length > 0) {
-    try { await liveCleanups.pop()() } catch (error) { console.warn('[notice-dom] 收尾失败：', error) }
-  }
-})
+afterEach(cleanupAllDom)
 
 test('N1 三档通知：data-rss-notice-level 正确，每条除关闭按钮外没有 button', skip, async () => {
   const h = await mount({ items: [{ id: 'a1', feedId: 'f1', title: 'A' }] })

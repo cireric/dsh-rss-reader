@@ -105,8 +105,10 @@ test('P0：judge 套件不得退回固定 sleep（等待必须是 waitFor/settle
   // 只有结构判据挡得住。
   const scroll = readFileSync('tests/scroll-dom.test.mjs', 'utf8')
   assert.ok(!scroll.includes('await sleep('), 'scroll-dom 出现了裸 sleep：等待请用 waitFor(业务条件) / settle()')
-  assert.ok(scroll.includes('const settle = async'), '缺 settle()')
-  assert.ok(scroll.includes('async function waitFor('), '缺 waitFor()')
+  assert.ok(scroll.includes('dom-harness.mjs'), 'scroll-dom 必须通过 dom-harness.mjs 挂载')
+  const harness = readFileSync('tests/helpers/dom-harness.mjs', 'utf8')
+  assert.ok(harness.includes('const settle = async'), 'dom-harness 缺 settle()')
+  assert.ok(harness.includes('export async function waitFor('), 'dom-harness 缺 waitFor()')
   for (const file of ['tests/client-bundle.test.mjs', 'tests/unread-accounting.test.mjs']) {
     assert.ok(readFileSync(file, 'utf8').includes('UNDO_WINDOW_MS'), file + ' 缺撤销窗口捕获（5000ms 定时器必须只捕获不排程）')
   }
@@ -116,13 +118,20 @@ test('P0(二次)：通知的 10s 定时器必须只捕获不排程，且预算�
   // 为什么钉这个：NOTICE_DURATION_DEFAULT_MS=10s 的自动消失窗口由 store 的 deps.setTimeout 排程，
   // 测试结束没人清 ⇒ 每个 judge 进程白等 10 秒（实测 94/465 条变异命中，串行 978s）。
   // 修法是「捕获不排程 + 断言窗口时长」，所以这两件事都必须有判据看着，否则下次又会长回来。
+  const domFixtures = new Set(['scroll-dom', 'settings-page-dom'])
   const fixtures = ['scroll-dom', 'nav-selection', 'client-bundle', 'settings-page-dom', 'source-pack-client', 'explore-hide-failure', 'feed-order-client']
   const helper = readFileSync('tests/helpers/timer-capture.mjs', 'utf8')
   assert.ok(helper.includes('NOTICE_DURATION_DEFAULT_MS'), '捕获器必须以通知默认时长为阈值（不是硬编码 5000）')
+  const harness = readFileSync('tests/helpers/dom-harness.mjs', 'utf8')
+  assert.ok(harness.includes('captureLongTimers'), 'dom-harness 必须接入长定时器捕获器')
   const perf = readFileSync('tests/perf/mutation-judge-budget.test.mjs', 'utf8')
   for (const name of fixtures) {
     const src = readFileSync('tests/' + name + '.test.mjs', 'utf8')
-    assert.ok(src.includes('captureLongTimers'), name + ' 夹具没接长定时器捕获器（judge 会白等 10 秒）')
+    if (domFixtures.has(name)) {
+      assert.ok(src.includes('dom-harness.mjs'), name + ' 必须通过 dom-harness.mjs 继承长定时器捕获')
+    } else {
+      assert.ok(src.includes('captureLongTimers'), name + ' 夹具没接长定时器捕获器（judge 会白等 10 秒）')
+    }
     assert.ok(perf.includes(name + '.test.mjs'), name + ' 不在墙钟预算表里（回归时没人喊）')
   }
 })

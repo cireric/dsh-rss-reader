@@ -11,49 +11,12 @@
  */
 import { test, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { checkoutRoot, closeDomAfterUnmount, shellReactPackages } from './helpers/dsh-react.mjs'
 import { BACKFILL_LIMIT } from '../lib/shared.js'
-import { createRequire } from 'node:module'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import vm from 'node:vm'
+import { cleanupAllDom, domSkip, mountReaderDom, setControlValue } from './helpers/dom-harness.mjs'
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
-const BUNDLE = join(ROOT, 'lib', 'client.js')
-const require_ = createRequire(join(ROOT, 'package.json'))
-
-function loadStack() {
-  const checkout = checkoutRoot()
-  if (checkout === undefined) return undefined
-  try {
-    const jsdomPath = require_.resolve('jsdom', { paths: [checkout] })
-    const reactPackages = shellReactPackages(checkout)
-    if (reactPackages === undefined) return undefined
-    return { JSDOM: require_(jsdomPath).JSDOM, ...reactPackages }
-  } catch (error) {
-    console.warn('[backfill-dom] 真实 React/jsdom 装配失败，跳过本组测试：', error instanceof Error ? error.message : error)
-    return undefined
-  }
-}
-
-const STACK = loadStack()
-const skip = STACK === undefined ? { skip: '环境缺真实 React/jsdom（见本文件顶部说明）' } : {}
+const skip = domSkip
 
 const FEEDS = [{ id: 'f1', title: '源一' }, { id: 'f2', title: '源二' }, { id: 'f3', title: '源三' }]
-
-/** 本轮 mount 的收尾函数登记表：afterEach 统一清（未决 handle 会拖死变异判定）。 */
-const liveCleanups = []
-
-/** 等 predicate 为真；固定 sleep 是在赌机器速度。 */
-async function waitFor(predicate, { timeout = 2000, interval = 5, label = '条件' } = {}) {
-  const deadline = Date.now() + timeout
-  for (;;) {
-    if (await predicate()) return
-    if (Date.now() >= deadline) throw new Error('等待超时（' + timeout + 'ms）：' + label)
-    await new Promise((resolve) => setTimeout(resolve, interval))
-  }
-}
 
 /** 一份守宿主契约的 overview：feeds 表决定管理页行序，perFeedUnread 键域与 feeds 一致。 */
 function overviewOf(feeds) {
@@ -87,131 +50,34 @@ function reportOf(payload, overrides = {}) {
  * @param holdBackfill 返回一个 Promise：回溯请求会扣在这里，用来观察运行中的禁用状态。
  */
 async function mount({ feeds = FEEDS, backfill, holdBackfill } = {}) {
-  const { JSDOM } = STACK
-  const globalSnapshot = {}
-  for (const key of ['window', 'document', 'HTMLElement', 'Element', 'Node', 'KeyboardEvent', 'ResizeObserver', 'fetch']) {
-    globalSnapshot[key] = globalThis[key]
-  }
-  const dom = new JSDOM('<!DOCTYPE html><html><body><div id="root"></div></body></html>', { pretendToBeVisual: true })
-  const win = dom.window
-  globalThis.window = win
-  globalThis.document = win.document
-  globalThis.HTMLElement = win.HTMLElement
-  globalThis.Element = win.Element
-  globalThis.Node = win.Node
-  globalThis.KeyboardEvent = win.KeyboardEvent
-  // jsdom 无布局引擎：getClientRects 恒为空 ⇒ keyboard-routing 的「面板可见」守卫会直接 return。
-  win.Element.prototype.getClientRects = function () { return [{}] }
-  class ResizeObserverStub { observe() {} unobserve() {} disconnect() {} }
-  globalThis.ResizeObserver = ResizeObserverStub
-  win.ResizeObserver = ResizeObserverStub
-
-  const React = require_(STACK.reactPath)
-  const jsxRuntime = require_(join(STACK.reactPath, 'jsx-runtime'))
-  const createRoot = require_(join(STACK.reactDomPath, 'client')).createRoot
-
-  const ok = (value) => ({ ok: true, status: 200, json: async () => ({ ok: true, value }) })
-  const failEnvelope = (error) => ({ ok: true, status: 200, json: async () => ({ ok: false, error }) })
-  const requests = []
-  let pendingFetches = 0
   let backfillCalls = 0
-  const fetchStub = async (_url, init) => {
-    const body = JSON.parse(init.body)
-    requests.push({ endpoint: body.endpoint, payload: body.payload })
-    if (body.endpoint === 'refresh' || body.endpoint === 'overview') return ok(overviewOf(feeds))
-    if (body.endpoint === 'viewPreferences') return ok({ preferences: undefined })
-    if (body.endpoint === 'saveViewPreferences') return ok({ preferences: body.payload?.preferences })
-    if (body.endpoint === 'duplicateHints') return ok({ hints: [] })
-    if (body.endpoint === 'backfillHistory') {
-      backfillCalls += 1
-      if (holdBackfill !== undefined) await holdBackfill
-      const custom = backfill === undefined ? undefined : await backfill(body.payload, backfillCalls)
-      if (custom?.error !== undefined) return failEnvelope(custom.error)
-      return ok(custom?.value ?? reportOf(body.payload))
-    }
-    return failEnvelope({ code: 'unknown-endpoint', message: '桩未实现 ' + body.endpoint, details: {} })
-  }
-  const trackedFetch = async (...args) => {
-    pendingFetches += 1
-    try { return await fetchStub(...args) } finally { pendingFetches -= 1 }
-  }
-  globalThis.fetch = trackedFetch
-  win.fetch = trackedFetch
-
-  const nextTask = () => new Promise((resolve) => {
-    if (typeof win.MessageChannel !== 'function') { setTimeout(resolve, 0); return }
-    const channel = new win.MessageChannel()
-    channel.port1.onmessage = () => { channel.port1.close(); channel.port2.close(); resolve() }
-    channel.port2.postMessage(0)
-  })
-  /** 等 DOM 连续两跳不变；allowPending 用于「请求被扣住、但要点界面」的断言。 */
-  const settle = async ({ timeout = 2000, allowPending = false } = {}) => {
-    let mutations = 0
-    const observer = new win.MutationObserver(() => { mutations += 1 })
-    observer.observe(win.document, { subtree: true, childList: true, attributes: true, characterData: true })
-    try {
-      let seen = -1
-      let quiet = 0
-      let ticks = 0
-      const deadline = Date.now() + timeout
-      while (Date.now() < deadline) {
-        await nextTask()
-        await new Promise((resolve) => setTimeout(resolve, 0))
-        ticks += 1
-        if (!allowPending && pendingFetches > 0) { quiet = 0; continue }
-        if (mutations === seen) {
-          quiet += 1
-          if (quiet >= 2 && ticks >= 2) return
-        } else {
-          seen = mutations
-          quiet = 0
-        }
+  const h = await mountReaderDom({
+    tag: 'backfill-dom',
+    rpc: async (endpoint, payload, { fail }) => {
+      if (endpoint === 'refresh' || endpoint === 'overview') return overviewOf(feeds)
+      if (endpoint === 'viewPreferences') return { preferences: undefined }
+      if (endpoint === 'saveViewPreferences') return { preferences: payload?.preferences }
+      if (endpoint === 'duplicateHints') return { hints: [] }
+      if (endpoint === 'backfillHistory') {
+        backfillCalls += 1
+        if (holdBackfill !== undefined) await holdBackfill
+        const custom = backfill === undefined ? undefined : await backfill(payload, backfillCalls)
+        if (custom?.error !== undefined) fail(custom.error)
+        return custom?.value ?? reportOf(payload)
       }
-      throw new Error('等界面稳定超时（' + timeout + 'ms）：在飞请求 ' + pendingFetches + ' 个，DOM 变更 ' + mutations + ' 次')
-    } finally {
-      observer.disconnect()
-    }
+      fail({ code: 'unknown-endpoint', message: '桩未实现 ' + endpoint, details: {} })
+    },
+  })
+  return {
+    win: h.win,
+    store: h.store,
+    requests: h.requests,
+    press: h.press,
+    settle: h.settle,
+    waitFor: h.waitFor,
+    cleanup: h.cleanup,
+    $: h.$,
   }
-
-  let captured = null
-  win.__ModuleLoader__ = { load: (entry) => { captured = entry } }
-  vm.runInThisContext(readFileSync(BUNDLE, 'utf8'), { filename: 'client.js' })
-  assert.ok(captured !== null, 'bundle 没有调用 window.__ModuleLoader__.load')
-  const requireFn = (specifier) => {
-    if (specifier === 'react') return React
-    if (specifier === 'react/jsx-runtime') return jsxRuntime
-    throw new Error('未预期的外部依赖：' + specifier)
-  }
-  const exportsObj = captured.factory(requireFn)
-  const store = exportsObj.createReaderStore()
-  const reactRoot = createRoot(win.document.getElementById('root'))
-  reactRoot.render(React.createElement(exportsObj.createReader(store)))
-  await waitFor(() => win.document.getElementById('root').childNodes.length > 0, { label: 'Reader 首次上屏' })
-  await settle()
-
-  const press = (key, shiftKey = false) => {
-    const event = new win.KeyboardEvent('keydown', { key, shiftKey, bubbles: true, cancelable: true })
-    win.document.dispatchEvent(event)
-    return event.defaultPrevented
-  }
-  let closing
-  const cleanup = () => {
-    if (closing !== undefined) return closing
-    reactRoot.unmount()
-    closing = closeDomAfterUnmount(dom, globalSnapshot)
-    return closing
-  }
-  liveCleanups.push(cleanup)
-  const $ = (selector) => win.document.querySelector(selector)
-  return { win, store, requests, press, settle, waitFor, cleanup, $ }
-}
-
-/** 受控 input 的值写进去并派发 React 认的 input 事件（原生 setter 绕过 value tracker）。 */
-function setControlValue(win, element, value) {
-  const setter = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, 'value')?.set
-  if (setter === undefined) throw new Error('找不到 INPUT 的 value setter')
-  setter.call(element, value)
-  element.dispatchEvent(new win.Event('input', { bubbles: true }))
 }
 
 /** 管理页里某个源的那一行。 */
@@ -240,11 +106,7 @@ async function openFeedsView(h) {
   await h.settle()
 }
 
-afterEach(async () => {
-  while (liveCleanups.length > 0) {
-    try { await liveCleanups.pop()() } catch (error) { console.warn('[backfill-dom] 收尾失败：', error) }
-  }
-})
+afterEach(cleanupAllDom)
 
 test('R9 03 回溯表单：行内「回溯」展开归档页 / 篇数（默认 20）/ 开始 / 取消，再点一次收起', skip, async () => {
   const h = await mount()

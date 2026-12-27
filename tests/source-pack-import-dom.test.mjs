@@ -10,46 +10,11 @@
  */
 import { test, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { checkoutRoot, closeDomAfterUnmount, shellReactPackages } from './helpers/dsh-react.mjs'
-import { createRequire } from 'node:module'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import vm from 'node:vm'
+import { cleanupAllDom, createDomSession, domSkip, waitFor } from './helpers/dom-harness.mjs'
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
-const BUNDLE = join(ROOT, 'lib', 'client.js')
-const require_ = createRequire(join(ROOT, 'package.json'))
+const skip = domSkip
 
-function loadStack() {
-  const checkout = checkoutRoot()
-  if (checkout === undefined) return undefined
-  try {
-    const jsdomPath = require_.resolve('jsdom', { paths: [checkout] })
-    const reactPackages = shellReactPackages(checkout)
-    if (reactPackages === undefined) return undefined
-    return { JSDOM: require_(jsdomPath).JSDOM, ...reactPackages }
-  } catch (error) {
-    console.warn('[source-pack-import-dom] 真实 React/jsdom 装配失败，跳过本组测试：', error instanceof Error ? error.message : error)
-    return undefined
-  }
-}
-
-const STACK = loadStack()
-const skip = STACK === undefined ? { skip: '环境缺真实 React/jsdom（见本文件顶部说明）' } : {}
-const liveCleanups = []
-
-afterEach(async () => {
-  while (liveCleanups.length > 0) await liveCleanups.pop()()
-})
-
-async function waitFor(check, label) {
-  for (let i = 0; i < 200; i += 1) {
-    if (check()) return
-    await new Promise((resolve) => setTimeout(resolve, 5))
-  }
-  throw new Error('等待超时：' + label)
-}
+afterEach(cleanupAllDom)
 
 const ENTRY = (url, extra = {}) => ({ url, title: '源 ' + url, addedAt: '2026-10-10T00:00:00.000Z', ...extra })
 
@@ -76,30 +41,8 @@ function packState(patch = {}) {
 }
 
 async function mountView(state, overrides = {}) {
-  const { JSDOM } = STACK
-  const globalSnapshot = {}
-  for (const key of ['window', 'document', 'HTMLElement', 'Element', 'Node']) globalSnapshot[key] = globalThis[key]
-  const dom = new JSDOM('<!DOCTYPE html><html><body><div id="root"></div></body></html>')
-  const win = dom.window
-  globalThis.window = win
-  globalThis.document = win.document
-  globalThis.HTMLElement = win.HTMLElement
-  globalThis.Element = win.Element
-  globalThis.Node = win.Node
-
-  const React = require_(STACK.reactPath)
-  const jsxRuntime = require_(join(STACK.reactPath, 'jsx-runtime'))
-  const createRoot = require_(join(STACK.reactDomPath, 'client')).createRoot
-
-  let captured = null
-  win.__ModuleLoader__ = { load: (entry) => { captured = entry } }
-  vm.runInThisContext(readFileSync(BUNDLE, 'utf8'), { filename: 'client.js' })
-  assert.ok(captured !== null, 'bundle 没有调用 window.__ModuleLoader__.load')
-  const exportsObj = captured.factory((specifier) => {
-    if (specifier === 'react') return React
-    if (specifier === 'react/jsx-runtime') return jsxRuntime
-    throw new Error('未预期的外部依赖：' + specifier)
-  })
+  const session = createDomSession({ tag: 'source-pack-import-dom' })
+  const { win, React, exports: exportsObj } = session
   assert.equal(typeof exportsObj.SourcePackView, 'function', 'SourcePackView 必须能从 bundle 取到（仅供 DOM 测试的导出）')
 
   const calls = []
@@ -125,29 +68,16 @@ async function mountView(state, overrides = {}) {
     backLabel: '← 返回列表（Esc）',
     ...overrides,
   }
-  const root = createRoot(win.document.getElementById('root'))
-  root.render(React.createElement(exportsObj.SourcePackView, props))
-  await waitFor(() => win.document.querySelector('[data-rss-pack-page]') !== null, '精选源视图上屏')
-
-  let closing
-  const cleanup = () => {
-    if (closing !== undefined) return closing
-    try {
-      root.unmount()
-    } catch (error) {
-      console.warn('[source-pack-import-dom] unmount 失败：', error)
-    }
-    closing = closeDomAfterUnmount(dom, globalSnapshot)
-    return closing
-  }
-  liveCleanups.push(cleanup)
+  const root = session.mountNode(React.createElement(exportsObj.SourcePackView, props))
+  session.onCleanup(() => root.unmount())
+  await waitFor(() => session.$('[data-rss-pack-page]') !== null, { timeout: 1000, label: '精选源视图上屏' })
 
   return {
     win,
     calls,
-    cleanup,
-    $: (selector) => win.document.querySelector(selector),
-    $$: (selector) => [...win.document.querySelectorAll(selector)],
+    cleanup: session.cleanup,
+    $: session.$,
+    $$: session.$$,
   }
 }
 

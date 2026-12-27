@@ -12,34 +12,9 @@
  */
 import { test, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import vm from 'node:vm'
-import { checkoutRoot, closeDomAfterUnmount, shellReactPackages } from './helpers/dsh-react.mjs'
-import { captureLongTimers } from './helpers/timer-capture.mjs'
+import { cleanupAllDom, domSkip, mountReaderDom, setControlValue } from './helpers/dom-harness.mjs'
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
-const BUNDLE = join(ROOT, 'lib', 'client.js')
-const require_ = createRequire(join(ROOT, 'package.json'))
-
-function loadStack() {
-  const checkout = checkoutRoot()
-  if (checkout === undefined) return undefined
-  try {
-    const jsdomPath = require_.resolve('jsdom', { paths: [checkout] })
-    const reactPackages = shellReactPackages(checkout)
-    if (reactPackages === undefined) return undefined
-    return { JSDOM: require_(jsdomPath).JSDOM, ...reactPackages }
-  } catch (error) {
-    console.warn('[settings-page-dom] 真实 React/jsdom 装配失败，跳过本组测试：', error instanceof Error ? error.message : error)
-    return undefined
-  }
-}
-
-const STACK = loadStack()
-const skip = STACK === undefined ? { skip: '环境缺真实 React/jsdom（见本文件顶部说明）' } : {}
+const skip = domSkip
 
 const TUNABLE_DEFAULTS = {
   refreshFeedsPerRound: 20,
@@ -56,48 +31,7 @@ const TUNABLE_DEFAULTS = {
   translateNoticeAck: false,
 }
 
-/** 本轮 mount 的收尾函数登记表：afterEach 统一清（未决 handle 会拖死变异判定）。 */
-const liveCleanups = []
-
-/** 等 predicate 为真；固定 sleep 是在赌机器速度。 */
-// 600ms：正常路径 5–10ms，取 2000 的一半再留 60 倍余量（2026-11-30 P1，与 scroll-dom 同一条理由）。
-async function waitFor(predicate, { timeout = 600, interval = 5, label = '条件' } = {}) {
-  const deadline = Date.now() + timeout
-  for (;;) {
-    if (await predicate()) return
-    if (Date.now() >= deadline) throw new Error('等待超时（' + timeout + 'ms）：' + label)
-    await new Promise((resolve) => setTimeout(resolve, interval))
-  }
-}
-
-/**
- * 起一个 DOM 环境 + 渲染真实 Reader。返回的对象与 scroll-dom.test.mjs 的同名夹具同形
- * （press / settle / waitFor / store），但只桩本票会碰到的端点。
- */
 async function mount({ settings, saveSettings, testRsshub, rsshubPool, saveRsshubSettings, items, cleanupStub, article, prefs = { value: undefined, writes: [] } } = {}) {
-  const { JSDOM } = STACK
-  const globalSnapshot = {}
-  for (const key of ['window', 'document', 'HTMLElement', 'Element', 'Node', 'KeyboardEvent', 'ResizeObserver', 'fetch']) {
-    globalSnapshot[key] = globalThis[key]
-  }
-  const dom = new JSDOM('<!DOCTYPE html><html><body><div id="root"></div></body></html>', { pretendToBeVisual: true })
-  const win = dom.window
-  globalThis.window = win
-  globalThis.document = win.document
-  globalThis.HTMLElement = win.HTMLElement
-  globalThis.Element = win.Element
-  globalThis.Node = win.Node
-  globalThis.KeyboardEvent = win.KeyboardEvent
-  // jsdom 无布局引擎：getClientRects 恒为空 ⇒ keyboard-routing 的「面板可见」守卫会直接 return。
-  win.Element.prototype.getClientRects = function () { return [{}] }
-  class ResizeObserverStub { observe() {} unobserve() {} disconnect() {} }
-  globalThis.ResizeObserver = ResizeObserverStub
-  win.ResizeObserver = ResizeObserverStub
-
-  const React = require_(STACK.reactPath)
-  const jsxRuntime = require_(join(STACK.reactPath, 'jsx-runtime'))
-  const createRoot = require_(join(STACK.reactDomPath, 'client')).createRoot
-
   // 条目数组可变：cleanup 的桩件要能「预演只算、执行才删」，列表重载后也能看见真实删没删。
   let storedItems = [...(items ?? [])]
   const overview = {
@@ -123,169 +57,105 @@ async function mount({ settings, saveSettings, testRsshub, rsshubPool, saveRsshu
   let settingsState = settings ?? { effective: { ...TUNABLE_DEFAULTS }, defaults: { ...TUNABLE_DEFAULTS } }
   // R15 01：实例池快照与 settings 分开取（池子住在 config.json）。默认空池。
   let rsshubState = rsshubPool ?? { instances: [], hiddenNamespaces: [], hideNsfw: true }
-  const ok = (value) => ({ ok: true, status: 200, json: async () => ({ ok: true, value }) })
-  // 宿主通道的真实形态：HTTP 200 + 信封 ok:false（browserRpc 先看 response.ok 再看信封）。
-  const failEnvelope = (error) => ({ ok: true, status: 200, json: async () => ({ ok: false, error }) })
-  const requests = []
-  let pendingFetches = 0
-  const fetchStub = async (_url, init) => {
-    const body = JSON.parse(init.body)
-    requests.push({ endpoint: body.endpoint, payload: body.payload })
-    if (body.endpoint === 'settings') return ok({ settings: settingsState })
-    if (body.endpoint === 'rsshubSettings') return ok({ rsshub: rsshubState })
-    if (body.endpoint === 'saveRsshubSettings') {
-      // 桩与宿主同形：坏项由宿主丢弃；用例可以整体改写回包（失败 / 延迟）。
-      if (saveRsshubSettings !== undefined) {
-        const custom = await saveRsshubSettings(body.payload)
-        if (custom?.error !== undefined) return failEnvelope(custom.error)
-        if (custom?.rsshub !== undefined) { rsshubState = custom.rsshub; return ok({ rsshub: rsshubState }) }
-      }
-      // 桩照宿主契约：隐藏列表与实例池是同一份 rsshub 快照的两部分，一起写回。
-      rsshubState = {
-        ...rsshubState,
-        instances: [...(body.payload?.instances ?? [])],
-        ...(Array.isArray(body.payload?.hiddenNamespaces)
-          ? { hiddenNamespaces: [...body.payload.hiddenNamespaces] }
-          : {}),
-      }
-      return ok({ rsshub: rsshubState })
-    }
-    if (body.endpoint === 'saveSettings') {
-      // 桩默认按 patch 合并生效值并回同形快照；用例可以用 saveSettings 选项改写（失败 / 延迟）。
-      if (saveSettings !== undefined) {
-        const custom = await saveSettings(body.payload)
-        if (custom?.error !== undefined) return failEnvelope(custom.error)
-        if (custom?.settings !== undefined) { settingsState = custom.settings; return ok({ settings: settingsState }) }
-      }
-      // R11 07：恢复默认的客户端契约只看「生效值全默认」；文件层删/写规则由 endpoints 测试证明。
-      if (body.payload?.resetToDefaults === true) {
-        settingsState = { ...settingsState, effective: { ...settingsState.defaults } }
-        return ok({ settings: settingsState })
-      }
-      const patch = body.payload?.patch ?? {}
-      settingsState = { ...settingsState, effective: { ...settingsState.effective, ...patch } }
-      return ok({ settings: settingsState })
-    }
-    // R8a 01：RSSHub 探活端点。默认桩回「通过」；用例可整体改写回包。
-    if (body.endpoint === 'testRsshub') {
-      if (testRsshub !== undefined) return ok(await testRsshub(body.payload))
-      return ok({ passed: true, message: '测试通过：实例返回了 Radar 规则 JSON' })
-    }
-    // R11 04：cleanup 桩件必须支持 dryRun —— 预演只算不删，执行才删（C19 第一条）。
-    if (body.endpoint === 'cleanup') {
-      if (cleanupStub !== undefined) {
-        const custom = await cleanupStub(body.payload)
-        if (custom?.error !== undefined) return failEnvelope(custom.error)
-        if (custom?.value !== undefined) return ok(custom.value)
-      }
-      const dryRun = body.payload?.dryRun === true
-      // 与宿主同一条判据的**最小投影**：已读、未星标、未保持未读。
-      const doomed = storedItems.filter((entry) => entry.readAt !== undefined
-        && entry.starred !== true && entry.keptUnread !== true)
-      const freedChars = doomed.reduce((sum, entry) => sum + (entry.summary?.length ?? 0), 0)
-      if (!dryRun) {
-        const ids = new Set(doomed.map((entry) => entry.id))
-        storedItems = storedItems.filter((entry) => !ids.has(entry.id))
-        overview.items = storedItems
-      }
-      return ok({ deleted: doomed.length, freedChars, cutoff: '2020-01-01T00:00:00.000Z', dryRun, unread: 0 })
-    }
-    // 视图记忆（R11 05）：重开面板 = 新 store 读同一份宿主 prefs，写盘落进同一个对象。
-    if (body.endpoint === 'viewPreferences') return ok({ preferences: prefs.value })
-    if (body.endpoint === 'saveViewPreferences') {
-      prefs.value = body.payload?.preferences
-      prefs.writes.push(body.payload?.preferences)
-      return ok({ preferences: prefs.value })
-    }
-    if (body.endpoint === 'article') {
-      if (article !== undefined) {
-        const payload = typeof article === 'function' ? article(body.payload.itemId) : article
-        if (payload !== undefined) return ok(payload)
-      }
-      return ok({ itemId: body.payload.itemId, title: 'ART', blocks: [{ kind: 'p', text: '正文' }] })
-    }
-    // 打开即已读：回包必须带完整账目（宿主契约），否则左栏角标会被 undefined 覆盖。
-    if (body.endpoint === 'markRead' || body.endpoint === 'unmarkRead') {
-      const ids = Array.isArray(body.payload?.itemIds) ? body.payload.itemIds : []
-      for (const id of ids) {
-        const entry = storedItems.find((candidate) => candidate.id === id)
-        if (entry !== undefined) entry.readAt = body.endpoint === 'markRead' ? '2026-11-22T00:00:00.000Z' : undefined
-      }
-      return ok({ ...overviewNow(), changed: ids.length })
-    }
-    if (body.endpoint === 'overview' || body.endpoint === 'refresh') return ok(overviewNow())
-    if (body.endpoint === 'duplicateHints') return ok({ hints: [] })
-    return failEnvelope({ code: 'unknown-endpoint', message: '桩未实现 ' + body.endpoint, details: {} })
-  }
-  const trackedFetch = async (...args) => {
-    pendingFetches += 1
-    try { return await fetchStub(...args) } finally { pendingFetches -= 1 }
-  }
-  globalThis.fetch = trackedFetch
-  win.fetch = trackedFetch
 
-  const nextTask = () => new Promise((resolve) => {
-    if (typeof win.MessageChannel !== 'function') { setTimeout(resolve, 0); return }
-    const channel = new win.MessageChannel()
-    channel.port1.onmessage = () => { channel.port1.close(); channel.port2.close(); resolve() }
-    channel.port2.postMessage(0)
+  const h = await mountReaderDom({
+    tag: 'settings-page-dom',
+    waitTimeout: 600,
+    settleTimeout: 600,
+    rpc: async (endpoint, payload, { fail }) => {
+      if (endpoint === 'settings') return { settings: settingsState }
+      if (endpoint === 'rsshubSettings') return { rsshub: rsshubState }
+      if (endpoint === 'saveRsshubSettings') {
+        if (saveRsshubSettings !== undefined) {
+          const custom = await saveRsshubSettings(payload)
+          if (custom?.error !== undefined) fail(custom.error)
+          if (custom?.rsshub !== undefined) { rsshubState = custom.rsshub; return { rsshub: rsshubState } }
+        }
+        rsshubState = {
+          ...rsshubState,
+          instances: [...(payload?.instances ?? [])],
+          ...(Array.isArray(payload?.hiddenNamespaces)
+            ? { hiddenNamespaces: [...payload.hiddenNamespaces] }
+            : {}),
+        }
+        return { rsshub: rsshubState }
+      }
+      if (endpoint === 'saveSettings') {
+        if (saveSettings !== undefined) {
+          const custom = await saveSettings(payload)
+          if (custom?.error !== undefined) fail(custom.error)
+          if (custom?.settings !== undefined) { settingsState = custom.settings; return { settings: settingsState } }
+        }
+        if (payload?.resetToDefaults === true) {
+          settingsState = { ...settingsState, effective: { ...settingsState.defaults } }
+          return { settings: settingsState }
+        }
+        const patch = payload?.patch ?? {}
+        settingsState = { ...settingsState, effective: { ...settingsState.effective, ...patch } }
+        return { settings: settingsState }
+      }
+      if (endpoint === 'testRsshub') {
+        if (testRsshub !== undefined) return await testRsshub(payload)
+        return { passed: true, message: '测试通过：实例返回了 Radar 规则 JSON' }
+      }
+      if (endpoint === 'cleanup') {
+        if (cleanupStub !== undefined) {
+          const custom = await cleanupStub(payload)
+          if (custom?.error !== undefined) fail(custom.error)
+          if (custom?.value !== undefined) return custom.value
+        }
+        const dryRun = payload?.dryRun === true
+        const doomed = storedItems.filter((entry) => entry.readAt !== undefined
+          && entry.starred !== true && entry.keptUnread !== true)
+        const freedChars = doomed.reduce((sum, entry) => sum + (entry.summary?.length ?? 0), 0)
+        if (!dryRun) {
+          const ids = new Set(doomed.map((entry) => entry.id))
+          storedItems = storedItems.filter((entry) => !ids.has(entry.id))
+          overview.items = storedItems
+        }
+        return { deleted: doomed.length, freedChars, cutoff: '2020-01-01T00:00:00.000Z', dryRun, unread: 0 }
+      }
+      if (endpoint === 'viewPreferences') return { preferences: prefs.value }
+      if (endpoint === 'saveViewPreferences') {
+        prefs.value = payload?.preferences
+        prefs.writes.push(payload?.preferences)
+        return { preferences: prefs.value }
+      }
+      if (endpoint === 'article') {
+        if (article !== undefined) {
+          const resolved = typeof article === 'function' ? article(payload.itemId) : article
+          if (resolved !== undefined) return resolved
+        }
+        return { itemId: payload.itemId, title: 'ART', blocks: [{ kind: 'p', text: '正文' }] }
+      }
+      if (endpoint === 'markRead' || endpoint === 'unmarkRead') {
+        const ids = Array.isArray(payload?.itemIds) ? payload.itemIds : []
+        for (const id of ids) {
+          const entry = storedItems.find((candidate) => candidate.id === id)
+          if (entry !== undefined) entry.readAt = endpoint === 'markRead' ? '2026-11-22T00:00:00.000Z' : undefined
+        }
+        return { ...overviewNow(), changed: ids.length }
+      }
+      if (endpoint === 'overview' || endpoint === 'refresh') return overviewNow()
+      if (endpoint === 'duplicateHints') return { hints: [] }
+      fail({ code: 'unknown-endpoint', message: '桩未实现 ' + endpoint, details: {} })
+    },
   })
-  const settle = async ({ timeout = 600 } = {}) => {
-    const deadline = Date.now() + timeout
-    let quiet = 0
-    while (Date.now() < deadline) {
-      await nextTask()
-      await new Promise((resolve) => setTimeout(resolve, 0))
-      if (pendingFetches > 0) { quiet = 0; continue }
-      quiet += 1
-      if (quiet >= 2) return
-    }
-    throw new Error('等界面稳定超时（' + timeout + 'ms）：在飞请求 ' + pendingFetches + ' 个')
-  }
-
-  let captured = null
-  win.__ModuleLoader__ = { load: (entry) => { captured = entry } }
-  vm.runInThisContext(readFileSync(BUNDLE, 'utf8'), { filename: 'client.js' })
-  assert.ok(captured !== null, 'bundle 没有调用 window.__ModuleLoader__.load')
-  const requireFn = (specifier) => {
-    if (specifier === 'react') return React
-    if (specifier === 'react/jsx-runtime') return jsxRuntime
-    throw new Error('未预期的外部依赖：' + specifier)
-  }
-  const exportsObj = captured.factory(requireFn)
-  // 通知的 10s 自动消失窗口只捕获不排程（见 tests/helpers/timer-capture.mjs）。
-  const longTimers = captureLongTimers()
-  const store = exportsObj.createReaderStore({ setTimeout: longTimers.setTimeout, clearTimeout: longTimers.clearTimeout })
-  const reactRoot = createRoot(win.document.getElementById('root'))
-  reactRoot.render(React.createElement(exportsObj.createReader(store)))
-  await waitFor(() => win.document.getElementById('root').childNodes.length > 0, { label: 'Reader 首次上屏' })
-  await settle()
-
-  const press = (key, shiftKey = false) => {
-    const event = new win.KeyboardEvent('keydown', { key, shiftKey, bubbles: true, cancelable: true })
-    win.document.dispatchEvent(event)
-    return event.defaultPrevented
-  }
-  let unmounted = false
-  /** 关面板但保留 store / JSDOM（R11 05 的「重开面板」用例要再挂一次）。 */
-  let closing
-  const unmount = async () => {
-    if (closing !== undefined || unmounted) return
-    unmounted = true
-    reactRoot.unmount()
-    await settle()
-  }
-  const cleanup = () => {
-    if (closing !== undefined) return closing
-    if (!unmounted) { unmounted = true; reactRoot.unmount() }
-    closing = closeDomAfterUnmount(dom, globalSnapshot)
-    return closing
-  }
-  liveCleanups.push(cleanup)
-  const $ = (selector) => win.document.querySelector(selector)
   /** 预演前后的条目与读态快照：C19 要求「逐条不变」，所以读态一起带上。 */
   const itemsNow = () => storedItems.map((entry) => ({ id: entry.id, readAt: entry.readAt, starred: entry.starred === true, keptUnread: entry.keptUnread === true }))
-  return { win, store, requests, press, settle, waitFor, cleanup, unmount, $, itemsNow, prefs }
+  return {
+    win: h.win,
+    store: h.store,
+    requests: h.requests,
+    press: h.press,
+    settle: h.settle,
+    waitFor: h.waitFor,
+    cleanup: h.cleanup,
+    unmount: h.unmount,
+    $: h.$,
+    itemsNow,
+    prefs,
+  }
 }
 
 
@@ -325,14 +195,6 @@ function assertNumberRowShape(row, { key, allowAction = false } = {}) {
   }
 }
 
-/** 把受控 input 的值设进去并派发 React 认的 input 事件（原生 setter 绕过 React 的 value tracker）。 */
-function setControlValue(win, element, value) {
-  const setter = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, 'value')?.set
-  if (setter === undefined) throw new Error('找不到 INPUT 的 value setter')
-  setter.call(element, value)
-  element.dispatchEvent(new win.Event('input', { bubbles: true }))
-}
-
 /** 等一个设置行上的「已保存 ✓」/红字标记出现（设置页的反馈是异步的）。 */
 async function waitForSaved(h, key) {
   await h.waitFor(() => h.$('[data-rss-setting-saved="' + key + '"]') !== null, { label: key + ' 的「已保存 ✓」' })
@@ -345,11 +207,7 @@ async function openSettings(h) {
   await h.settle()
 }
 
-afterEach(async () => {
-  while (liveCleanups.length > 0) {
-    try { await liveCleanups.pop()() } catch (error) { console.warn('[settings-page-dom] 收尾失败：', error) }
-  }
-})
+afterEach(cleanupAllDom)
 
 test('R11 01 设置页骨架：工具栏进入、标题与返回按钮、分区按 D13 顺序（R7 02 插入「翻译」）、首行只读值', skip, async () => {
   const h = await mount({
