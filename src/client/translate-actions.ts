@@ -38,6 +38,8 @@ import type { ReaderStoreDeps, StateSlice } from './store.js'
 
 /** 连续多少批失败就整篇停止（spec §4.7 / D15）：三批。 */
 const TRANSLATE_MAX_CONSECUTIVE_FAILURES = 3
+/** 客户端翻译内存缓存上限（按 Map 插入序 FIFO/最近写入淘汰，跳过运行中与活跃条目）。 */
+export const MAX_TRANSLATION_CACHE_ENTRIES = 30
 
 /** 内存键：条目 + 正文版本 + 目标语言（spec §4.6 / D11）。 */
 export function translationKeyOf(itemId: string, contentVersion: string, target: TargetLanguage): string {
@@ -110,10 +112,20 @@ export function createTranslateActions(host: TranslateActionHost) {
    */
   let requestQueue: Promise<void> = Promise.resolve()
 
-  /** 整份替换 Map（不改原对象，React 才会看到变化）。 */
+  /** 整份替换 Map（不改原对象，React 才会看到变化），并按最近写入序限制缓存容量。 */
   const storeEntry = (entry: TranslationEntry): void => {
     const next = new Map(get().translations)
+    // 先删后插：重复写入同一 key 时把它移至尾部，保证头部始终是最久未更新的条目。
+    next.delete(entry.key)
     next.set(entry.key, entry)
+    if (next.size > MAX_TRANSLATION_CACHE_ENTRIES) {
+      for (const [key, value] of next) {
+        if (next.size <= MAX_TRANSLATION_CACHE_ENTRIES) break
+        if (key === entry.key || key === active?.key || value.status === 'running') continue
+        next.delete(key)
+        ownerByKey.delete(key)
+      }
+    }
     set({ translations: next })
   }
 

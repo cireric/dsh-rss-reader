@@ -296,3 +296,36 @@ test('R7 优化 翻译中的批在原文下方显示「正在翻译」占位，�
     h.cleanup()
   }
 })
+
+test('译文内存缓存容量上限：超过 30 篇时淘汰最旧非活跃条目，保留最近 30 篇', skip, async () => {
+  const total = 32
+  const items = Array.from({ length: total }, (_, idx) => itemOf('a' + idx))
+  const articles = Object.fromEntries(items.map((it) => [it.id, articleOf(it.id, [{ kind: 'p', text: '正文 ' + it.id }])]))
+  const h = await mount({
+    items,
+    articles,
+    translateBatch: async (payload) => ({
+      value: {
+        model: 'fake/m',
+        items: payload.items.map((item) => ({ id: item.id, text: '译:' + item.text })),
+      },
+    }),
+  })
+  try {
+    for (let idx = 0; idx < total; idx += 1) {
+      const id = 'a' + idx
+      await openArticle(h, id)
+      h.$('[data-rss-translate]').click()
+      await h.waitFor(() => [...h.store.get().translations.values()].some((e) => e.key.startsWith(id + ':') && e.status === 'done'),
+        { label: id + ' 完成', timeout: 10000 })
+    }
+    const keys = [...h.store.get().translations.keys()]
+    assert.equal(keys.length, 30, '译文缓存必须封顶 30 篇')
+    assert.equal(keys.some((key) => key.startsWith('a0:')), false, '最早一篇 a0 应当被淘汰')
+    assert.equal(keys.some((key) => key.startsWith('a1:')), false, '次早一篇 a1 应当被淘汰')
+    assert.equal(keys.some((key) => key.startsWith('a2:')), true, '第 3 篇 a2 应当保留')
+    assert.equal(keys.some((key) => key.startsWith('a31:')), true, '最新一篇 a31 应当保留')
+  } finally {
+    h.cleanup()
+  }
+})

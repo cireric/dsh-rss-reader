@@ -654,3 +654,52 @@ test('F1：重定向后的相对 link 按**落点**绝对化（finalUrl 而不�
   assert.equal(store.item(itemId).link, 'https://hub-a.test/rel-redirect/baoyu/post/1',
     '相对链接按落点目录解析，不是按订阅 URL 的目录')
 })
+
+// ── SSRF 边界：failover 不得继承调用方的 trustedTarget（A9 统一）──────────────
+
+test('failover 请求不继承调用方的 trustedTarget', async () => {
+  const store = strictMemoryStore()
+  const feedUrl = 'https://hub-a.test/untrusted/baoyu'
+  const pool = ['https://hub-a.test', 'https://hub-b.test']
+  await store.saveFeed(feedUrl, {
+    url: feedUrl,
+    title: '博客',
+    rsshub: { namespace: 'untrusted', path: '/untrusted/baoyu', instance: 'https://hub-a.test' },
+  })
+  const { impl, calls } = fetchStub({
+    [feedUrl]: { kind: 'ok', body: rss('不可信'), finalUrl: feedUrl },
+  })
+
+  await refreshFeeds([feedUrl], store, {
+    ...BASE_OPTIONS,
+    limits: { timeoutMs: 30_000, maxBytes: 512_000, trustedTarget: true },
+    instances: pool,
+    fetchFeedImpl: impl,
+  })
+
+  assert.equal(calls.length, 1)
+  assert.equal('trustedTarget' in calls[0].limits, false, 'RSSHub 实例池不继承 trustedTarget')
+  assert.equal(calls[0].limits.maxBytes, 512_000, '体积上限保留调用方配置')
+  assert.equal(calls[0].limits.timeoutMs, RSSHUB_ATTEMPT_TIMEOUT_MS, '超时仍受单实例 12s 上限约束')
+})
+
+test('私网实例在真实 fetchFeed 下被拒绝', async () => {
+  const store = strictMemoryStore()
+  const feedUrl = 'http://127.0.0.1:1200/private/baoyu'
+  const pool = ['http://127.0.0.1:1200']
+  await store.saveFeed(feedUrl, {
+    url: feedUrl,
+    title: '内网实例',
+    rsshub: { namespace: 'private', path: '/private/baoyu', instance: 'http://127.0.0.1:1200' },
+  })
+
+  // 不注入 fetchFeedImpl：走真实 fetchFeed，验证即使 options.limits 带 trustedTarget: true 也会拒私网。
+  const outcomes = await refreshFeeds([feedUrl], store, {
+    ...BASE_OPTIONS,
+    limits: { timeoutMs: 2000, maxBytes: 1_000_000, trustedTarget: true },
+    instances: pool,
+  })
+
+  assert.equal(outcomes[0].status, 'failed')
+  assert.match(outcomes[0].reason ?? '', /内网地址/, '应由 SSRF 边界明确拒绝私网实例')
+})

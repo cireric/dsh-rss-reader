@@ -1,8 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { spawn } from 'node:child_process'
 import { MUTATIONS } from '../scripts/mutation/table.mjs'
-import { judgeSpec } from '../scripts/mutation/suite.mjs'
+import { judgeSpec, killProcessGroup } from '../scripts/mutation/suite.mjs'
+import { affectedPredicate } from '../scripts/mutation/incremental.mjs'
 
 /**
  * 结构判据：入口 + scripts/mutation/ 下全部模块。
@@ -186,4 +188,65 @@ test('judgeTests 零漂移：每条变异声明的测试名都能在 judge 或 h
     if (spec.drift) drifted.push(mutation.id + ' → ' + spec.missing.join('、'))
   }
   assert.deepEqual(drifted, [], 'judgeTests 漂移：\n' + drifted.join('\n'))
+})
+
+test('worker 进程组清理：killProcessGroup 连同孙进程一并回收，且 worker 终止路径先杀进程组', async () => {
+  const workerSrc = sourceOf('scripts/mutation/worker.mjs')
+  assert.ok(workerSrc.includes('killActiveChildren(); worker.terminate()'), 'worker 超预算必须先杀活跃子进程组再 terminate')
+  assert.ok(workerSrc.includes('killProcessGroup(pid'), 'worker 必须通过 killProcessGroup 回收子进程树')
+  assert.ok(workerSrc.includes("type: 'child_pid'") && workerSrc.includes("type: 'child_done'"), 'worker 必须上报并注销活跃子进程 pid')
+
+  // 非 Windows 下用 detached 子进程再拉起常驻孙进程，验证整组回收不会残留孤儿进程。
+  if (process.platform === 'win32') return
+  const child = spawn(process.execPath, [
+    '-e',
+    "const { spawn } = require('node:child_process'); const g = spawn(process.execPath, ['-e', 'setInterval(() => {}, 10000)'], { stdio: 'ignore' }); process.stdout.write(String(g.pid) + '\\n'); setInterval(() => {}, 10000);",
+  ], { detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
+  const grandchildPid = await new Promise((resolve, reject) => {
+    let buf = ''
+    child.stdout.on('data', (chunk) => {
+      buf += chunk.toString('utf8')
+      const line = buf.split('\n')[0].trim()
+      if (/^\d+$/.test(line)) resolve(Number(line))
+    })
+    child.once('error', reject)
+    child.once('exit', (code) => reject(new Error('测试父进程提前退出：' + code)))
+  })
+  const exited = new Promise((resolve) => child.once('exit', resolve))
+  killProcessGroup(child.pid, 'SIGKILL')
+  await exited
+
+  // 等操作系统回收孙进程，确认 kill(pid, 0) 抛 ESRCH。
+  let alive = true
+  for (let i = 0; i < 40; i += 1) {
+    try {
+      process.kill(grandchildPid, 0)
+      await new Promise((resolve) => setTimeout(resolve, 25))
+    } catch (error) {
+      if (error && error.code === 'ESRCH') { alive = false; break }
+      throw error
+    }
+  }
+  assert.equal(alive, false, 'killProcessGroup 后孙进程 ' + grandchildPid + ' 仍存活')
+})
+
+test('affectedPredicate：共享根模块沿反向导入图传递命中 lib/client.js，helper 展开到消费测试', () => {
+  const dividerPred = affectedPredicate(['src/today-divider.ts'])
+  assert.equal(dividerPred({ file: 'lib/today-divider.js', judges: [] }), true)
+  assert.equal(dividerPred({ file: 'lib/client.js', judges: [] }), true)
+  assert.equal(dividerPred({ file: 'lib/refresh.js', judges: [] }), false)
+
+  const cursorPred = affectedPredicate(['src/cursor.ts'])
+  assert.equal(cursorPred({ file: 'lib/cursor.js', judges: [] }), true)
+  assert.equal(cursorPred({ file: 'lib/item-page.js', judges: [] }), true)
+  assert.equal(cursorPred({ file: 'lib/store-sqlite.js', judges: [] }), true)
+  assert.equal(cursorPred({ file: 'lib/client.js', judges: [] }), true)
+
+  const helperPred = affectedPredicate(['tests/helpers/dom-harness.mjs'])
+  assert.equal(helperPred({ file: 'lib/client.js', judges: ['scroll-dom.test.mjs'] }), true)
+  assert.equal(helperPred({ file: 'lib/refresh.js', judges: ['refresh.test.mjs'] }), false)
+
+  const docPred = affectedPredicate(['docs/PLAN.md'])
+  assert.equal(docPred({ file: 'lib/client.js', judges: ['scroll-dom.test.mjs'] }), false)
+  assert.equal(docPred({ file: 'lib/refresh.js', judges: ['refresh.test.mjs'] }), false)
 })

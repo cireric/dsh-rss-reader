@@ -4332,4 +4332,15 @@ export const MUTATIONS = [
     judgeTests: ['解码与资源清理：Content-Type 与 meta charset 生效，302/304/非2xx 取消响应体'],
     from: '    const headerCharset = contentType\n        ? /;\\s*charset\\s*=\\s*["\']?([A-Za-z0-9._-]+)["\']?/i.exec(contentType)?.[1]?.toLowerCase()\n        : undefined;',
     to: '    const headerCharset = undefined;' },
+  // ── 第 1 轮优化（SSRF 统一 + 翻译缓存上限）─────────────────────────────
+  { id: 'rsshub-failover-透传trustedTarget', file: 'lib/refresh.js',
+    judges: ['rsshub-failover.test.mjs'],
+    judgeTests: ['failover 请求不继承调用方的 trustedTarget', '私网实例在真实 fetchFeed 下被拒绝'],
+    from: '        const failoverLimits = {\n            timeoutMs: Math.min(RSSHUB_ATTEMPT_TIMEOUT_MS, remaining),\n            maxBytes: options.limits.maxBytes,\n        };',
+    to: '        const failoverLimits = { ...options.limits, timeoutMs: Math.min(RSSHUB_ATTEMPT_TIMEOUT_MS, remaining) };' },
+  { id: 'client-译文缓存无上限', file: 'lib/client.js',
+    judges: ['translate-view.test.mjs'],
+    judgeTests: ['译文内存缓存容量上限：超过 30 篇时淘汰最旧非活跃条目，保留最近 30 篇'],
+    from: '\t\t\t\tif (next.size > 30) for (const [key, value] of next) {\n\t\t\t\t\tif (next.size <= 30) break;',
+    to: '\t\t\t\tif (false) for (const [key, value] of next) {\n\t\t\t\t\tif (next.size <= 30) break;' },
 ]

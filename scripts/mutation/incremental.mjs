@@ -37,21 +37,143 @@ export function libOfSource(file) {
   return matched === null ? undefined : 'lib/' + matched[1] + '.js'
 }
 
-// git 里的改动 → 受影响的变异。判据只有两条（用户裁决的口径）：
-//   改了某个 lib 文件 → 跑该文件的全部变异；改了测试文件 → 让所有 judge 含该测试的变异失效。
-// 其余（文档/AGENTS 等）不影响判据。
-export function affectedPredicate(files) {
+const IMPORT_SPEC_RE = /(?:import|export)\s+(?:type\s+)?(?:[^'";]+?\s+from\s+)?['"](\.[^'"]+)['"]|import\(\s*['"](\.[^'"]+)['"]\s*\)/g
+
+function walkFiles(dir, predicate, acc = []) {
+  if (!existsSync(dir)) return acc
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name)
+    if (entry.isDirectory()) walkFiles(full, predicate, acc)
+    else if (predicate(full)) acc.push(full)
+  }
+  return acc
+}
+
+function toPosix(rel) {
+  return rel.split(path.sep).join('/')
+}
+
+function resolveRelativeSource(root, fromRel, specifier) {
+  const fromDir = path.posix.dirname(fromRel)
+  const rawTarget = path.posix.normalize(path.posix.join(fromDir, specifier))
+  const candidates = []
+  if (rawTarget.endsWith('.js') || rawTarget.endsWith('.jsx')) {
+    const stem = rawTarget.replace(/\.jsx?$/, '')
+    candidates.push(stem + '.ts', stem + '.tsx', rawTarget)
+  } else if (rawTarget.endsWith('.ts') || rawTarget.endsWith('.tsx') || rawTarget.endsWith('.mjs')) {
+    candidates.push(rawTarget)
+  } else {
+    candidates.push(rawTarget + '.ts', rawTarget + '.tsx', rawTarget + '.mjs', rawTarget + '/index.ts', rawTarget + '/index.tsx')
+  }
+  for (const candidate of candidates) {
+    if (existsSync(path.join(root, candidate))) return candidate
+  }
+  return undefined
+}
+
+function collectReverseDeps(root, files) {
+  const reverse = new Map()
+  for (const rel of files) {
+    const text = readFileSync(path.join(root, rel), 'utf8')
+    IMPORT_SPEC_RE.lastIndex = 0
+    let match
+    while ((match = IMPORT_SPEC_RE.exec(text)) !== null) {
+      const spec = match[1] ?? match[2]
+      if (!spec) continue
+      const target = resolveRelativeSource(root, rel, spec)
+      if (target === undefined) continue
+      let list = reverse.get(target)
+      if (list === undefined) {
+        list = new Set()
+        reverse.set(target, list)
+      }
+      list.add(rel)
+    }
+  }
+  return reverse
+}
+
+function expandReverse(seeds, reverseDeps) {
+  const visited = new Set(seeds)
+  const queue = [...seeds]
+  while (queue.length > 0) {
+    const current = queue.shift()
+    const parents = reverseDeps.get(current)
+    if (parents === undefined) continue
+    for (const parent of parents) {
+      if (visited.has(parent)) continue
+      visited.add(parent)
+      queue.push(parent)
+    }
+  }
+  return visited
+}
+
+/** 从 src/** 构造反向导入图：改动共享根模块时，必须沿引用链追到所有消费者与 lib/client.js。 */
+export function buildSourceReverseGraph(root = ROOT) {
+  const files = walkFiles(path.join(root, 'src'), (file) => /\.(ts|tsx)$/.test(file))
+    .map((file) => toPosix(path.relative(root, file)))
+  return collectReverseDeps(root, files)
+}
+
+function buildTestReverseGraph(root = ROOT) {
+  const files = walkFiles(path.join(root, 'tests'), (file) => file.endsWith('.mjs'))
+    .map((file) => toPosix(path.relative(root, file)))
+  return collectReverseDeps(root, files)
+}
+
+// git 里的改动 → 受影响的变异。
+//   · src/** 沿静态反向导入图传递展开，任何受影响的 src/client/** 都会连带命中 lib/client.js；
+//   · tests/*.test.mjs 直接命中引用它的 judges，tests/ 下非 test 辅助文件沿反向导入展开到引用它的 *.test.mjs；
+//   · 构建与运行器配置按影响面落到 lib/client.js 或全量。其余（文档/AGENTS 等）不影响判据。
+export function affectedPredicate(files, root = ROOT) {
   const libFiles = new Set()
   const testFiles = new Set()
+  const srcSeeds = []
+  const helperSeeds = []
   let all = false
-  for (const file of files) {
+  for (const rawFile of files) {
+    const file = toPosix(rawFile)
     if (file.startsWith('lib/')) libFiles.add(file)
-    else if (file.startsWith('tests/')) testFiles.add(file.split('/').pop())
-    else if (file.startsWith('src/')) {
+    else if (file.startsWith('tests/')) {
+      if (file.endsWith('.test.mjs')) testFiles.add(path.posix.basename(file))
+      else if (file.endsWith('.mjs')) helperSeeds.push(file)
+    } else if (file.startsWith('src/')) {
       const lib = libOfSource(file)
       if (lib === undefined) all = true
-      else libFiles.add(lib)
-    } else if (file === 'package.json' || file === 'scripts/mutation-test.mjs' || file.startsWith('scripts/mutation/') || file === 'scripts/build.sh') all = true
+      else srcSeeds.push(file)
+    } else if (file === 'tsdown.config.ts' || file === 'tsconfig.client.json') {
+      libFiles.add('lib/client.js')
+    } else if (
+      file === 'tsconfig.json'
+      || file === 'package.json'
+      || file === 'scripts/mutation-test.mjs'
+      || file.startsWith('scripts/mutation/')
+      || file === 'scripts/build.sh'
+    ) {
+      all = true
+    }
+  }
+  if (!all && srcSeeds.length > 0) {
+    const reverseSrc = buildSourceReverseGraph(root)
+    const impacted = expandReverse(srcSeeds, reverseSrc)
+    for (const rel of impacted) {
+      const lib = libOfSource(rel)
+      if (lib !== undefined) libFiles.add(lib)
+    }
+  }
+  if (!all && helperSeeds.length > 0) {
+    const reverseTests = buildTestReverseGraph(root)
+    const impacted = expandReverse(helperSeeds, reverseTests)
+    let foundTest = false
+    for (const rel of impacted) {
+      if (rel.startsWith('tests/') && rel.endsWith('.test.mjs')) {
+        testFiles.add(path.posix.basename(rel))
+        foundTest = true
+      }
+    }
+    // 找不到任何 *.test.mjs 引用时保守不漏报（可能是动态 import）。
+    if (!foundTest) all = true
   }
   return (m) => all || libFiles.has(m.file) || (m.judges ?? []).some((judge) => testFiles.has(judge))
 }

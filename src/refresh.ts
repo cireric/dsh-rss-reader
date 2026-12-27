@@ -391,6 +391,13 @@ async function refreshOne(
     // 第一个实例最多吃 12 s；它用满之后第二个只剩 8 s，两次合计不超过 20 s。
     if (remaining <= 0) break
     instancesAttempted.push(instance)
+    // 白名单构造：与 testRsshub（endpoints.ts）、radar.ts、explore-catalog-fetch.ts、
+    // endpoints-rsshub.ts 一致，RSSHub 实例池始终按第三方不可信目标处理，不继承调用方的
+    // trustedTarget: true，防止向私网/本机地址出网（A9）。
+    const failoverLimits = {
+      timeoutMs: Math.min(RSSHUB_ATTEMPT_TIMEOUT_MS, remaining),
+      maxBytes: options.limits.maxBytes,
+    }
     const result = await doFetch(
       rsshubInstanceUrl(feedId, instance),
       // 条件请求只对**上次成功的那台**有意义：记录里的实例已移出池子、或正在冷却被排到后面时，
@@ -398,7 +405,7 @@ async function refreshOne(
       // 那会被当成成功，并把 rsshub.instance 记成一台根本没取过内容的实例（真 bug）。
       // 老记录没有 instance 时一律不带：多一次 200 是可接受的，记错来源不是。
       instance === rsshub?.instance ? validators : {},
-      { ...options.limits, timeoutMs: Math.min(RSSHUB_ATTEMPT_TIMEOUT_MS, remaining) },
+      failoverLimits,
       signal,
     )
     if (result.kind === 'failed') {

@@ -585,25 +585,39 @@ export const contractCases = [
 
       await assert.rejects(() => store.setItemTags('i1', ['no-such-tag']), '未知标签 id 必须整次失败，不许部分写入')
       assert.deepEqual(store.itemTags('i1'), [], '失败之后不许留下半截状态')
+
+      await assert.rejects(() => store.setItemTags('missing-item', [a.id]), /文章不存在/, '文章不存在必须拒绝')
+      assert.throws(() => store.itemTags('missing-item'), /文章不存在/, '读取不存在文章的标签必须拒绝')
+      await assert.rejects(() => store.deleteTag('missing-tag'), /标签不存在/, '删除不存在的标签必须拒绝')
     },
   },
   {
-    name: 'mergeItems：keeper 记录与 loser 的标签关联在同一事务里落盘，loser 消失',
+    name: 'mergeItems：keeper 记录与 loser 的标签关联在同一事务里落盘，loser 消失，阅读进度接住且不覆盖已有',
     async run({ store }) {
       const base = { feedId: 'f1', link: 'https://a.example/', fetchedAt: '2026-11-01T00:00:00.000Z', starred: false }
       await store.saveItem('keeper', { ...base, title: 'keeper' })
       await store.saveItem('loser', { ...base, title: 'loser', starred: true })
       const tag = await store.createTag('工作')
       await store.setItemTags('loser', [tag.id])
+      await store.saveReadingProgress('loser', '4:abcd', 0.5)
 
-      await store.mergeItems('keeper', ['loser'], { ...base, title: 'merged' })
+      await store.mergeItems('keeper', ['keeper', 'loser'], { ...base, title: 'merged' })
       assert.equal(store.item('loser'), undefined, 'loser 必须被删')
-      assert.equal(store.item('keeper').title, 'merged', 'keeper 用传进来的记录')
+      assert.equal(store.item('keeper').title, 'merged', 'keeper 用传进来的记录（loserId === keeperId 幂等不误删）')
       assert.deepEqual(store.itemTags('keeper').map((t) => t.id), [tag.id], 'loser 身上的标签必须跟着并过来')
+      assert.deepEqual(store.readingProgress('keeper', '4:abcd'), { ratio: 0.5 }, 'keeper 无进度时必须接住 loser 的进度')
+
+      // keeper 已有进度时不许被 loser 覆盖。
+      await store.saveItem('keeper2', { ...base, title: 'keeper2' })
+      await store.saveItem('loser2', { ...base, title: 'loser2' })
+      await store.saveReadingProgress('keeper2', '4:abcd', 0.2)
+      await store.saveReadingProgress('loser2', '4:abcd', 0.9)
+      await store.mergeItems('keeper2', ['loser2'], { ...base, title: 'merged2' })
+      assert.deepEqual(store.readingProgress('keeper2', '4:abcd'), { ratio: 0.2 }, 'keeper 已有进度时不许被覆盖')
     },
   },
   {
-    name: 'readingProgress：版本对不上就当没有；ratio 夹到 [0,1]；条目不存在拒绝；clear 幂等',
+    name: 'readingProgress：版本对不上就当没有；ratio 夹到 [0,1] 且 NaN 归 0；条目不存在拒绝；clear 幂等',
     async run({ store }) {
       await store.saveItem('i1', { feedId: 'f1', title: 't', link: 'https://a.example/1', fetchedAt: '2026-11-01T00:00:00.000Z', starred: false })
       assert.equal(store.readingProgress('i1', 'v1'), undefined, '没记过 ⇒ undefined')
@@ -614,12 +628,69 @@ export const contractCases = [
 
       await store.saveReadingProgress('i1', 'v1', 1.5)
       assert.deepEqual(store.readingProgress('i1', 'v1'), { ratio: 1 }, 'ratio 必须夹到 1')
+      await store.saveReadingProgress('i1', 'v1', Number.NaN)
+      assert.deepEqual(store.readingProgress('i1', 'v1'), { ratio: 0 }, 'NaN 必须夹为 0')
 
       await assert.rejects(() => store.saveReadingProgress('missing', 'v1', 0.5), '条目不存在必须拒绝')
 
       await store.clearReadingProgress('i1')
       assert.equal(store.readingProgress('i1', 'v1'), undefined)
       await store.clearReadingProgress('i1')
+    },
+  },
+  {
+    name: 'listRecent：同 recency 下按码点（BINARY）升序排列，大写字母排在小写前',
+    async run({ store }) {
+      const at = '2026-11-01T00:00:00.000Z'
+      await store.saveItem('a', { feedId: 'f1', title: 'a', link: 'https://a.example/a', publishedAt: at, fetchedAt: at, starred: false })
+      await store.saveItem('B', { feedId: 'f1', title: 'B', link: 'https://a.example/B', publishedAt: at, fetchedAt: at, starred: false })
+      const ids = store.listRecent(10).map(([id]) => id)
+      assert.deepEqual(ids, ['B', 'a'], '与 SQLite BINARY 排序一致：码点 66(B) < 97(a)')
+    },
+  },
+  {
+    name: '批量方法：selectUnreadIdsForScope / markItemsRead / unmarkItemsRead / deleteItems 契约一致',
+    async run({ store }) {
+      const tag = await store.createTag('精选')
+      const base = { fetchedAt: '2026-11-10T00:00:00.000Z' }
+      await store.saveItem('u1', { ...base, feedId: 'f1', title: 'u1', link: 'https://a.example/1', publishedAt: '2026-11-05T00:00:00.000Z', starred: true })
+      await store.saveItem('u2', { ...base, feedId: 'f1', title: 'u2', link: 'https://a.example/2', publishedAt: '2026-11-06T00:00:00.000Z', starred: false, keptUnread: true })
+      await store.saveItem('u3', { ...base, feedId: 'f2', title: 'u3', link: 'https://b.example/3', publishedAt: '2026-11-07T00:00:00.000Z', starred: false })
+      await store.saveItem('r1', { ...base, feedId: 'f1', title: 'r1', link: 'https://a.example/4', publishedAt: '2026-11-08T00:00:00.000Z', readAt: '2026-11-09T00:00:00.000Z', starred: false })
+      await store.setItemTags('u1', [tag.id])
+      await store.saveReadingProgress('u1', 'v1', 0.4)
+
+      assert.deepEqual(store.selectUnreadIdsForScope({ feedIds: [] }), [], '空 feedIds 必须回空')
+      assert.deepEqual(store.selectUnreadIdsForScope({ feedIds: ['f1'] }), ['u2', 'u1'], '按 recency 降序且排除已读')
+      assert.deepEqual(store.selectUnreadIdsForScope({ feedIds: ['f1'], skipKept: true }), ['u1'])
+      assert.deepEqual(store.selectUnreadIdsForScope({ starred: true }), ['u1'])
+      assert.deepEqual(store.selectUnreadIdsForScope({ tagId: tag.id }), ['u1'])
+      assert.deepEqual(store.selectUnreadIdsForScope({ before: '2026-11-06T00:00:00.000Z' }), ['u1'])
+      assert.deepEqual(
+        store.selectUnreadIdsForScope({ window: { from: '2026-11-06T00:00:00.000Z', to: '2026-11-08T00:00:00.000Z' } }),
+        ['u3', 'u2'],
+      )
+
+      // markItemsRead：幂等、遵守 skipKept / before、成功后清 keptUnread。
+      const readAt = '2026-11-11T00:00:00.000Z'
+      assert.deepEqual(await store.markItemsRead(['u1', 'u2', 'r1', 'missing'], readAt, { skipKept: true }), ['u1'])
+      assert.equal(store.item('u1').readAt, readAt)
+      assert.equal(store.item('u2').readAt, undefined)
+      assert.deepEqual(await store.markItemsRead(['u2', 'u3'], readAt, { before: '2026-11-07T00:00:00.000Z' }), ['u2'])
+      assert.equal(store.item('u2').keptUnread, undefined, '批量标读必须清除 keptUnread')
+      assert.deepEqual(await store.markItemsRead(['u2'], readAt), [], '重复标读幂等返回空数组')
+
+      // unmarkItemsRead：只计真正从未读改回来的行数，且幂等。
+      assert.equal(await store.unmarkItemsRead(['u1', 'u3', 'missing']), 1)
+      assert.equal(store.item('u1').readAt, undefined)
+      assert.equal(await store.unmarkItemsRead(['u1']), 0)
+
+      // deleteItems：返回实际删除数，并级联清理标签与阅读进度。
+      assert.equal(await store.deleteItems(['u1', 'u3', 'missing']), 2)
+      assert.equal(store.item('u1'), undefined)
+      assert.equal(store.item('u3'), undefined)
+      assert.equal(store.readingProgress('u1', 'v1'), undefined)
+      assert.equal(store.listTags().find((t) => t.id === tag.id).itemCount, 0)
     },
   },
 ]

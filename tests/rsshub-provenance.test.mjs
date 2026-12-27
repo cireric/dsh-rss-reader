@@ -217,59 +217,79 @@ const REFRESH_OPTIONS = {
   maxArticleCacheChars: 1000000, refreshConcurrency: 2,
 }
 
-test('refreshFeeds：无字段的老记录 origin 命中实例池，首次 200 成功后补写来源（A7）', async () => {
-  const instance = await rssServer({ '/baoyu/blog': '博客' })
-  const native = await rssServer({ '/feed.xml': '原生源' })
-  try {
-    const store = strictMemoryStore()
-    const rsshubUrl = instance.origin + '/baoyu/blog'
-    const nativeUrl = native.origin + '/feed.xml'
-    await store.saveFeed(rsshubUrl, { url: rsshubUrl, title: '博客' })
-    await store.saveFeed(nativeUrl, { url: nativeUrl, title: '原生源' })
-
-    const outcomes = await refreshFeeds([rsshubUrl, nativeUrl], store, { ...REFRESH_OPTIONS, instances: [instance.origin] })
-    assert.deepEqual(outcomes.map((outcome) => outcome.status), ['added', 'added'])
-    assert.deepEqual(store.feed(rsshubUrl).rsshub,
-      { namespace: 'baoyu', path: '/baoyu/blog', instance: instance.origin },
-      '刷新成功是补写来源的写入点：不迁移 URL、不丢已读，只补字段')
-    assert.equal(store.feed(nativeUrl).rsshub, undefined, '非 RSSHub 源零变化：不许被标来源')
-  } finally {
-    await instance.close(); await native.close()
+/** 造一份本地测试桩 fetchFeed：测试 A7 的来源补写语义，不测 SSRF（failover 已统一拒绝私网实例）。 */
+function stubFetchFrom(routes) {
+  return async (url) => {
+    const body = routes[url]
+    if (body === undefined) return { kind: 'failed', reason: 'unexpected url: ' + url }
+    return { kind: 'ok', body, finalUrl: url }
   }
+}
+
+function rssDoc(title) {
+  return '<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>' + title
+    + '</title><item><title>条</title><link>https://ex.test/p</link><guid>g1</guid></item></channel></rss>'
+}
+
+test('refreshFeeds：无字段的老记录 origin 命中实例池，首次 200 成功后补写来源（A7）', async () => {
+  const store = strictMemoryStore()
+  const instanceOrigin = 'https://hub.example'
+  const rsshubUrl = instanceOrigin + '/baoyu/blog'
+  const nativeUrl = 'https://native.example/feed.xml'
+  await store.saveFeed(rsshubUrl, { url: rsshubUrl, title: '博客' })
+  await store.saveFeed(nativeUrl, { url: nativeUrl, title: '原生源' })
+
+  const outcomes = await refreshFeeds([rsshubUrl, nativeUrl], store, {
+    ...REFRESH_OPTIONS,
+    instances: [instanceOrigin],
+    fetchFeedImpl: stubFetchFrom({
+      [rsshubUrl]: rssDoc('博客'),
+      [nativeUrl]: rssDoc('原生源'),
+    }),
+  })
+  assert.deepEqual(outcomes.map((outcome) => outcome.status), ['added', 'added'])
+  assert.deepEqual(store.feed(rsshubUrl).rsshub,
+    { namespace: 'baoyu', path: '/baoyu/blog', instance: instanceOrigin },
+    '刷新成功是补写来源的写入点：不迁移 URL、不丢已读，只补字段')
+  assert.equal(store.feed(nativeUrl).rsshub, undefined, '非 RSSHub 源零变化：不许被标来源')
 })
 
 test('refreshFeeds：304 也是成功，同样补写/保留来源；池子为空时已有字段不许丢', async () => {
-  const instance = await rssServer({ '/baoyu/blog': '博客' })
-  try {
-    const url = instance.origin + '/baoyu/blog'
-    const store = strictMemoryStore()
-    await store.saveFeed(url, { url, title: '博客', etag: 'W/"v1"' })
+  const instanceOrigin = 'https://hub.example'
+  const url = instanceOrigin + '/baoyu/blog'
+  const store = strictMemoryStore()
+  await store.saveFeed(url, { url, title: '博客', etag: 'W/"v1"' })
 
-    const outcomes = await refreshFeeds([url], store, { ...REFRESH_OPTIONS, instances: [instance.origin] })
-    assert.equal(outcomes[0].status, 'added')
+  const outcomes = await refreshFeeds([url], store, {
+    ...REFRESH_OPTIONS,
+    instances: [instanceOrigin],
+    fetchFeedImpl: stubFetchFrom({ [url]: rssDoc('博客') }),
+  })
+  assert.equal(outcomes[0].status, 'added')
 
-    // 第二轮：源回 304（服务端忽略条件请求也返回 200？这里用桩 fetch 精确表达 304 分支）
-    const store304 = strictMemoryStore()
-    await store304.saveFeed(url, { url, title: '博客', etag: 'W/"v1"' })
-    const notModified = await refreshFeeds([url], store304, {
-      ...REFRESH_OPTIONS,
-      instances: [instance.origin],
-      fetchFeedImpl: async () => ({ kind: 'not-modified', etag: 'W/"v1"', lastModified: undefined }),
-    })
-    assert.equal(notModified[0].status, 'not-modified')
-    assert.deepEqual(store304.feed(url).rsshub,
-      { namespace: 'baoyu', path: '/baoyu/blog', instance: instance.origin },
-      '304 逐字段重建同样要带上来源，否则第二轮就消失')
+  // 第二轮：源回 304（精确表达 304 分支）
+  const store304 = strictMemoryStore()
+  await store304.saveFeed(url, { url, title: '博客', etag: 'W/"v1"' })
+  const notModified = await refreshFeeds([url], store304, {
+    ...REFRESH_OPTIONS,
+    instances: [instanceOrigin],
+    fetchFeedImpl: async () => ({ kind: 'not-modified', etag: 'W/"v1"', lastModified: undefined }),
+  })
+  assert.equal(notModified[0].status, 'not-modified')
+  assert.deepEqual(store304.feed(url).rsshub,
+    { namespace: 'baoyu', path: '/baoyu/blog', instance: instanceOrigin },
+    '304 逐字段重建同样要带上来源，否则第二轮就消失')
 
-    // 池子清空后再刷新成功：已有字段优先（历史事实），不许被「池里没有」抹掉。
-    const storeKept = strictMemoryStore()
-    const rec = { namespace: 'baoyu', path: '/baoyu/blog', instance: 'https://old.example' }
-    await storeKept.saveFeed(url, { url, title: '博客', rsshub: rec })
-    await refreshFeeds([url], storeKept, { ...REFRESH_OPTIONS, instances: [] })
-    assert.deepEqual(storeKept.feed(url).rsshub, rec, '池子为空时沿用 previous.rsshub')
-  } finally {
-    await instance.close()
-  }
+  // 池子清空后再刷新成功：已有字段优先（历史事实），不许被「池里没有」抹掉。
+  const storeKept = strictMemoryStore()
+  const rec = { namespace: 'baoyu', path: '/baoyu/blog', instance: 'https://old.example' }
+  await storeKept.saveFeed(url, { url, title: '博客', rsshub: rec })
+  await refreshFeeds([url], storeKept, {
+    ...REFRESH_OPTIONS,
+    instances: [],
+    fetchFeedImpl: stubFetchFrom({ [url]: rssDoc('博客') }),
+  })
+  assert.deepEqual(storeKept.feed(url).rsshub, rec, '池子为空时沿用 previous.rsshub')
 })
 
 test('overview wire：来源由宿主下发（老记录按 origin 识别）；非 RSSHub 源没有这个字段', async () => {

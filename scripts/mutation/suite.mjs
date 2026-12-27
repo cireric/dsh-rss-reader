@@ -1,21 +1,19 @@
 /**
  * 套件执行与判定：跑一次 node --test、把结果分成 caught / survived / crashed、从输出里反查 judge 文件。
  *
- * 这里的四个函数同时被**主进程**（基线、fast）与**worker 模板**（`worker.mjs` 用
+ * 这里的函数同时被**主进程**（基线、fast）与**worker 模板**（`worker.mjs` 用
  * Function.prototype.toString 注入）使用：所以它们必须自包含 —— 自由变量只能来自 worker 模板
- * 里那段 require 头与序列化常量（`runSuite` 依赖 execFileSync/readdirSync/path 与三个 SUITE_*）。
+ * 里那段 require 头与序列化常量（`buildSuiteCommand` 依赖 readdirSync/path 与三个 SUITE_*；
+ * `runSuite` 依赖 execFileSync；`runSuiteAsync` 依赖 spawn/killProcessGroup）。
  */
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { SUITE_CONCURRENCY, SUITE_HEAP_MB, SUITE_TIMEOUT_MS } from './host.mjs'
 
-// 「跑一次套件」。root 参数化（隔离副本跑副本、源目录跑基线）。
-// spec 省缺 = 全量内环 glob；{ files } = 只跑这些文件；{ files, patterns } 再叠加测试名过滤（P1）。
-// 为什么把测试名过滤放在这一层：runSuite 是 gate / fast / 基线三条路径共用的唯一执行点，
-// 过滤只有落在这里，才不会出现「gate 跑一套、fast 跑另一套」的双份语义。
-export function runSuite(root, spec) {
-  // baseline 可以传更宽的 timeout：worker 副本要同时跑完整的 1380 条测试，
+// 同步与异步执行共用同一套命令行、堆上限与超时配置，避免两条路径参数漂移。
+export function buildSuiteCommand(root, spec) {
+  // baseline 可以传更宽的 timeout：worker 副本要同时跑完整的测试套件，
   // 若与其它 worker 的变异套件争 CPU，120s 可能偶发超时；超时会被误判成「副本基线红」。
   const timeoutMs = typeof spec?.timeoutMs === 'number' ? spec.timeoutMs : SUITE_TIMEOUT_MS
   const files = spec?.files
@@ -31,8 +29,35 @@ export function runSuite(root, spec) {
   // 只靠「后面的覆盖前面的」虽然实测有效（4096+1024 ⇒ 1216 MB），但那依赖 V8 的取值次序，太脆。
   const inherited = (process.env.NODE_OPTIONS ?? '').replace(/--max-old-space-size=\d+/g, '').trim()
   const nodeOptions = (inherited + ' --max-old-space-size=' + SUITE_HEAP_MB).trim()
+  return { argv, timeoutMs, env: { ...process.env, NODE_OPTIONS: nodeOptions } }
+}
+
+// 杀掉整个进程组（非 Windows）：worker.terminate() 杀不掉 execFileSync 拉起的 node --test 子进程树。
+export function killProcessGroup(pid, signal = 'SIGKILL') {
+  if (!Number.isInteger(pid) || pid <= 0) return
+  if (process.platform !== 'win32') {
+    try {
+      process.kill(-pid, signal)
+      return
+    } catch (error) {
+      if (error && error.code === 'ESRCH') return
+    }
+  }
   try {
-    const out = execFileSync(process.execPath, argv, { cwd: root, encoding: "utf8", maxBuffer: 128 * 1024 * 1024, timeout: timeoutMs, env: { ...process.env, NODE_OPTIONS: nodeOptions } })
+    process.kill(pid, signal)
+  } catch (error) {
+    if (error && error.code === 'ESRCH') return
+  }
+}
+
+// 「跑一次套件」（同步版，供主进程基线与 fast 模式使用）。root 参数化（隔离副本跑副本、源目录跑基线）。
+// spec 省缺 = 全量内环 glob；{ files } = 只跑这些文件；{ files, patterns } 再叠加测试名过滤（P1）。
+// 为什么把测试名过滤放在这一层：runSuite 是 gate / fast / 基线三条路径共用的唯一执行点，
+// 过滤只有落在这里，才不会出现「gate 跑一套、fast 跑另一套」的双份语义。
+export function runSuite(root, spec) {
+  const { argv, timeoutMs, env } = buildSuiteCommand(root, spec)
+  try {
+    const out = execFileSync(process.execPath, argv, { cwd: root, encoding: "utf8", maxBuffer: 128 * 1024 * 1024, timeout: timeoutMs, env })
     return { ok: true, out: out }
   } catch (error) {
     // 超时（SIGTERM 杀）也是「判定无效」：分类器见 timeout 标志记 crashed——红 ≠ 被抓住。
@@ -40,6 +65,66 @@ export function runSuite(root, spec) {
     //    判式写成 !== undefined 时每一条正常的套件红都被误判成「套件超时」，138 条全 crashed）
     return { ok: false, timeout: error.killed === true || Boolean(error.signal), out: String(error.stdout || '') + String(error.stderr || '') }
   }
+}
+
+// 异步版套件执行（worker 线程专用）：detached 建独立进程组并上报 pid，确保超时 / 低内存终止时
+// 能连同 node --test 的孙进程一并回收，而不是把子进程树留在内存里继续吃 RSS。
+export function runSuiteAsync(root, spec, hooks) {
+  const { argv, timeoutMs, env } = buildSuiteCommand(root, spec)
+  const MAX_BUFFER = 128 * 1024 * 1024
+  return new Promise((resolve) => {
+    let settled = false
+    let timedOut = false
+    let outBytes = 0
+    const chunks = []
+    let termTimer
+    let killTimer
+    const child = spawn(process.execPath, argv, {
+      cwd: root,
+      env,
+      detached: process.platform !== 'win32',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    const pid = child.pid
+    if (pid !== undefined) hooks?.onSpawn?.(pid)
+    const append = (chunk) => {
+      if (outBytes >= MAX_BUFFER) return
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk))
+      const slice = buf.length > MAX_BUFFER - outBytes ? buf.subarray(0, MAX_BUFFER - outBytes) : buf
+      chunks.push(slice)
+      outBytes += slice.length
+    }
+    child.stdout?.on('data', append)
+    child.stderr?.on('data', append)
+    const cleanup = () => {
+      clearTimeout(termTimer)
+      clearTimeout(killTimer)
+      if (pid !== undefined) hooks?.onExit?.(pid)
+    }
+    const finish = (result) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      resolve(result)
+    }
+    termTimer = setTimeout(() => {
+      timedOut = true
+      killProcessGroup(pid, 'SIGTERM')
+      killTimer = setTimeout(() => killProcessGroup(pid, 'SIGKILL'), 1000)
+      killTimer.unref?.()
+    }, timeoutMs)
+    child.on('error', (error) => {
+      append(String(error?.message ?? error))
+      finish({ ok: false, timeout: timedOut, out: Buffer.concat(chunks).toString('utf8') })
+    })
+    child.on('close', (code, signal) => {
+      finish({
+        ok: !timedOut && code === 0 && signal === null,
+        timeout: timedOut || signal !== null,
+        out: Buffer.concat(chunks).toString('utf8'),
+      })
+    })
+  })
 }
 
 // 分类器：原 :1009-1023 逐字搬入（含三坑注释）。res.ok 参与 caught/survived 的区分，故入参是 res。

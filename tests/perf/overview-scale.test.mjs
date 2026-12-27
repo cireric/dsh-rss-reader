@@ -10,7 +10,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { rmSync } from 'node:fs'
-import { freshLargeStore, counting, deps, OVERVIEW_BUDGET_MS, DEFAULTS, recentWindow } from '../helpers/overview-scale-fixture.mjs'
+import { freshLargeStore, counting, deps, OVERVIEW_BUDGET_MS, DEFAULTS, FEEDS, feedIdOf, recentWindow } from '../helpers/overview-scale-fixture.mjs'
 import { createDispatch } from '../../lib/endpoints.js'
 import { Config } from '../../lib/config.js'
 
@@ -84,6 +84,33 @@ test('10 万行：带拆分的账目（写端点回包）耗时在既有预算�
       result.value.unread, '前置条件：三分恒等于全部未读（否则量到的不是那份账）')
     assert.ok(elapsedMs < OVERVIEW_BUDGET_MS,
       '带拆分的账目耗时 ' + elapsedMs.toFixed(1) + ' ms，超过预算 ' + OVERVIEW_BUDGET_MS + ' ms')
+  } finally {
+    db.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+/**
+ * 带窗每源未读基准观测：EXPLAIN 显示该查询在 `i2` 范围扫描后需要 `USE TEMP B-TREE FOR GROUP BY`。
+ * 用 10 万行合成库直接测量墙钟耗时，验证当前规模下是否仍守住 OVERVIEW_BUDGET_MS。
+ */
+test('10 万行：带窗 unreadPerFeed（TEMP B-TREE）耗时在既有预算内', async () => {
+  const { store, db, dir } = await freshLargeStore('perf-window-unread')
+  try {
+    const { from, to } = recentWindow()
+    const feedIds = Array.from({ length: FEEDS }, (_, i) => feedIdOf(i))
+
+    const started = process.hrtime.bigint()
+    const perFeed = store.unreadPerFeed(feedIds, { from, to })
+    const elapsedMs = Number(process.hrtime.bigint() - started) / 1e6
+
+    assert.equal(Object.keys(perFeed).length, FEEDS, '键域必须包含全部 200 个源')
+    const total = Object.values(perFeed).reduce((sum, count) => sum + count, 0)
+    // 每源 500 条中 i % 3 === 0 为已读且无发布时间（167 条），其余 333 条在窗内且未读。
+    assert.equal(total, FEEDS * 333, '窗内未读总数应与合成夹具精确吻合')
+    console.log('10 万行带窗 unreadPerFeed 耗时：' + elapsedMs.toFixed(1) + ' ms（total=' + total + '）')
+    assert.ok(elapsedMs < OVERVIEW_BUDGET_MS,
+      '带窗 unreadPerFeed 耗时 ' + elapsedMs.toFixed(1) + ' ms，超过预算 ' + OVERVIEW_BUDGET_MS + ' ms')
   } finally {
     db.close()
     rmSync(dir, { recursive: true, force: true })

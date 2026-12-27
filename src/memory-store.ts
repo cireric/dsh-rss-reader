@@ -17,7 +17,7 @@ import { applyFeedIntent } from './feed-intent.js'
 import { addFolder, deleteFolder, folderViews, moveFeedToFolder, renameFolder } from './folders.js'
 import { deriveFeedOrder, orderedFeedEntries, reorderFeedOrder, withoutFeedOrder } from './feed-order.js'
 import { normalizeTagIds, normalizeTagName, requireTagId, TagError } from './tags.js'
-import { type TagView } from './shared.js'
+import { clampReadingRatio, type TagView } from './shared.js'
 import { DEFAULT_VIEW_PREFERENCES, sanitizeViewPreferences } from './preferences.js'
 import type { ViewPreferences } from './preferences.js'
 import { recencyOf } from './cursor.js'
@@ -27,6 +27,9 @@ import { inDisplayWindow } from './display-window.js'
 import { countUnreadPerFeed, countUnreadSplit } from './unread.js'
 // 字符口径的唯一实现（替身不许另立一套判据，见 listArticleCacheEntries 的注释）
 import { articleCharsOf } from './retention.js'
+
+/** 与 SQLite BINARY 排序一致的码点比较器，避免 localeCompare 与生产排序方向分叉。 */
+const compareCodePoint = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0)
 
 export interface MemoryStore extends ReaderStore {
   /** 裸露的 Map：用例直接断言 / 注入并发写（见 tests/helpers/reader-store-memory.mjs）。 */
@@ -200,8 +203,8 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): MemoryStore
         return true
       })
       rows.sort(([idA, a], [idB, b]) => {
-        const byTime = recencyOf(b).localeCompare(recencyOf(a))
-        return byTime !== 0 ? byTime : idA.localeCompare(idB)
+        const byTime = compareCodePoint(recencyOf(b), recencyOf(a))
+        return byTime !== 0 ? byTime : compareCodePoint(idA, idB)
       })
       // 续页谓词与另两份实现同源：JS 侧共用 src/item-page.ts 的 afterCursor（ADR-0004）。
       const after = cursor === undefined
@@ -293,29 +296,41 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): MemoryStore
     },
     deleteTag: async (id) => {
       const tagId = requireTagId(id)
+      if (!tags.has(tagId)) throw new TagError('not-found', '标签不存在：' + tagId)
       tags.delete(tagId)
       for (const [itemId, ids] of itemTagIds.entries()) {
         itemTagIds.set(itemId, ids.filter((entry) => entry !== tagId))
       }
     },
-    itemTags: (itemId) => (itemTagIds.get(itemId) ?? [])
-      .map((id) => tags.get(id))
-      .filter((tag): tag is TagRecord => tag !== undefined)
-      .map(tagViewOf),
+    itemTags: (itemId) => {
+      const target = requireTagId(itemId, '文章 ID')
+      if (!items.has(target)) throw new TagError('not-found', '文章不存在：' + target)
+      return (itemTagIds.get(target) ?? [])
+        .map((id) => tags.get(id))
+        .filter((tag): tag is TagRecord => tag !== undefined)
+        .map(tagViewOf)
+    },
     tagIdsForItems: (itemIds) => Object.fromEntries(itemIds.map((id) => [id, [...(itemTagIds.get(id) ?? [])]])),
     setItemTags: async (itemId, tagIds) => {
+      const target = requireTagId(itemId, '文章 ID')
+      if (!items.has(target)) throw new TagError('not-found', '文章不存在：' + target)
       const ids = normalizeTagIds(tagIds)
       const known = knownTagIds()
       for (const id of ids) {
         if (!known.has(id)) throw new TagError('not-found', '标签不存在：' + id)
       }
-      itemTagIds.set(itemId, ids)
+      itemTagIds.set(target, ids)
       return ids.map((id) => tags.get(id)).filter((tag): tag is TagRecord => tag !== undefined).map(tagViewOf)
     },
     mergeItems: async (keeperId, loserIds, record) => {
       const merged = new Set<string>(itemTagIds.get(keeperId) ?? [])
       for (const loserId of loserIds) {
+        if (loserId === keeperId) continue
         for (const tagId of itemTagIds.get(loserId) ?? []) merged.add(tagId)
+        if (!progress.has(keeperId)) {
+          const loserProgress = progress.get(loserId)
+          if (loserProgress !== undefined) progress.set(keeperId, loserProgress)
+        }
         items.delete(loserId)
         progress.delete(loserId)
         itemTagIds.delete(loserId)
@@ -344,11 +359,11 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): MemoryStore
 
     readingProgress: (itemId, contentVersion) => {
       const row = progress.get(itemId)
-      return row === undefined || row.version !== contentVersion ? undefined : { ratio: row.ratio }
+      return row === undefined || row.version !== contentVersion ? undefined : { ratio: clampReadingRatio(row.ratio) }
     },
     saveReadingProgress: async (itemId, contentVersion, ratio) => {
       if (!items.has(itemId)) throw new Error('saveReadingProgress 拒绝：条目 ' + itemId + ' 不在库里（写一次不等于创建）')
-      progress.set(itemId, { version: contentVersion, ratio: Math.max(0, Math.min(1, ratio)) })
+      progress.set(itemId, { version: contentVersion, ratio: clampReadingRatio(ratio) })
     },
     clearReadingProgress: async (itemId) => { progress.delete(itemId) },
 
@@ -378,7 +393,7 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): MemoryStore
         matched.push([id, record])
       }
       matched.sort(([idA, a], [idB, b]) =>
-        recencyOf(b).localeCompare(recencyOf(a)) || idA.localeCompare(idB))
+        compareCodePoint(recencyOf(b), recencyOf(a)) || compareCodePoint(idA, idB))
       return matched.map(([id]) => id)
     },
 

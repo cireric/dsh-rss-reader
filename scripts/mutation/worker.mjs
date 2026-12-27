@@ -12,7 +12,7 @@ import { cpSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { Worker } from 'node:worker_threads'
 import { HOST_FLOOR_MB, ROOT, SUITE_CONCURRENCY, SUITE_HEAP_MB, SUITE_TIMEOUT_MS, WORKER_BUDGET_MS, hostFreeMB } from './host.mjs'
-import { classify, crashName, judgesFromFails, judgeSpec, runSuite } from './suite.mjs'
+import { buildSuiteCommand, classify, crashName, judgesFromFails, judgeSpec, killProcessGroup, runSuiteAsync } from './suite.mjs'
 
 // 隔离副本骨架（docs/pitfalls.md §1.3：变异门槛绝不在源目录改 lib/）。
 // 副本必须忠实于「测试可见面」（两条实测教训，2026-10-15 校准轮）：
@@ -61,7 +61,7 @@ export function partitionMutations(mutations, n) {
 // 结果用 postMessage 回传；worker 内任何异常都记成 crashed，不许静默吞掉一条变异。
 export function buildWorkerScript(workerRoot, mutations) {
   return `
-const { execFileSync } = require('node:child_process')
+const { spawn } = require('node:child_process')
 const { readFileSync, writeFileSync, existsSync, readdirSync } = require('node:fs')
 const path = require('node:path')
 const { parentPort } = require('node:worker_threads')
@@ -73,12 +73,19 @@ const WORKER_BUDGET_MS = ${JSON.stringify(WORKER_BUDGET_MS)}
 const SUITE_CONCURRENCY = ${JSON.stringify(SUITE_CONCURRENCY)}
 const SUITE_HEAP_MB = ${JSON.stringify(SUITE_HEAP_MB)}
 const mutations = ${JSON.stringify(mutations)}
-const runSuite = ${runSuite.toString()}
+const buildSuiteCommand = ${buildSuiteCommand.toString()}
+const killProcessGroup = ${killProcessGroup.toString()}
+const runSuiteAsync = ${runSuiteAsync.toString()}
 const classify = ${classify.toString()}
 const crashName = ${crashName.toString()}
 const judgesFromFails = ${judgesFromFails.toString()}
 const judgeSpec = ${judgeSpec.toString()}
 const applyMutation = ${applyMutation.toString()}
+const hooks = {
+  onSpawn: (pid) => parentPort.postMessage({ type: 'child_pid', pid }),
+  onExit: (pid) => parentPort.postMessage({ type: 'child_done', pid }),
+}
+;(async () => {
 // 副本基线卫兵：副本不忠实（如 mtime 反超让 client-bundle:265 必红）⇒ 每条变异的套件必红 ⇒
 // 「幸存 0」就是空洞判据。基线红 ⇒ 本副本全部变异记 worker_error，主进程计入失败清单。
 // P1（gate 调优轮）：变异只被**它自己的 judges** 审 —— 与 fast 通道同一语义。
@@ -89,10 +96,10 @@ const applyMutation = ${applyMutation.toString()}
 // 副本基线卫兵：基线红 = 本副本的判定全部无效。先重试一次（与单条变异的超时重试同一条理由：
 // 并行负载下偶发超时，重试即愈），并给 baseline 更宽的 timeout；仍红才报告，
 // 同时把失败用例带回去，避免「136 条幸存」这种不可诊断的结论。
-let base = runSuite(root, { timeoutMs: Math.max(SUITE_TIMEOUT_MS * 2, 240000) })
+let base = await runSuiteAsync(root, { timeoutMs: Math.max(SUITE_TIMEOUT_MS * 2, 240000) }, hooks)
 if (!base.ok) {
   console.log('  · 副本基线红，重试一次…')
-  base = runSuite(root, { timeoutMs: Math.max(SUITE_TIMEOUT_MS * 2, 240000) })
+  base = await runSuiteAsync(root, { timeoutMs: Math.max(SUITE_TIMEOUT_MS * 2, 240000) }, hooks)
 }
 if (!base.ok) {
   const firstFail = base.out.split('\\n').filter((line) => /^\\s*✖/.test(line)).slice(0, 3).join(' | ')
@@ -108,7 +115,7 @@ if (!base.ok) {
     let narrowed = false
     const startedAt = Date.now()
     try {
-      res = runSuite(root, spec)
+      res = await runSuiteAsync(root, spec, hooks)
       // 测试名漂移兜底（P1）：judgeSpec 在跑之前已经校验过名字还在不在。
       // 名字找不到 ⇒ 退回整文件（老语义），并在输出里点名缺了哪条 —— 不许静默跳过。
       if (spec?.drift) {
@@ -120,7 +127,7 @@ if (!base.ok) {
       // 仍记 crashed 且文案标「确定性」，人工判读不再需要复跑排除。
       if (res.timeout) {
         console.log('  · ' + m.id.padEnd(26) + ' → 套件超时，重试一次…')
-        res = runSuite(root, spec)
+        res = await runSuiteAsync(root, spec, hooks)
         if (res.timeout) res = { ...res, deterministic: true }
       }
     } finally { writeFileSync(path.join(root, m.file), applied.original) }
@@ -134,6 +141,7 @@ if (!base.ok) {
     parentPort.postMessage({ id: m.id, status: 'crashed', crash: 'worker 内异常：' + error.message, fails: [] })
   }
 }
+})()
 `
 }
 
@@ -141,8 +149,17 @@ export function runWorker(workerRoot, mutations) {
   return new Promise((resolve) => {
     const worker = new Worker(buildWorkerScript(workerRoot, mutations), { eval: true })
     const results = []
+    const activeChildPids = new Set()
     let guardTimer
+    const killActiveChildren = () => {
+      for (const pid of activeChildPids) {
+        killProcessGroup(pid, 'SIGTERM')
+        killProcessGroup(pid, 'SIGKILL')
+      }
+      activeChildPids.clear()
+    }
     const sweep = (why) => {
+      killActiveChildren()
       clearTimeout(deadline)
       clearInterval(guardTimer)
       // worker 本体崩了（eval 失败 / 未捕获异常 / 非零退出 / 超预算）：没回传结果的变异全部记 crashed，不许静默丢
@@ -151,20 +168,34 @@ export function runWorker(workerRoot, mutations) {
       }
       resolve(results)
     }
-    // worker 总预算（终审 C1 第二道网）：卡死的 worker 强制回收，由 sweep 收尾
-    const deadline = setTimeout(() => { worker.terminate(); sweep('worker 超预算 ' + WORKER_BUDGET_MS + 'ms——强制回收') }, WORKER_BUDGET_MS)
+    // worker 总预算（终审 C1 第二道网）：卡死的 worker 强制回收，先杀子进程组再 terminate
+    const deadline = setTimeout(() => { killActiveChildren(); worker.terminate(); sweep('worker 超预算 ' + WORKER_BUDGET_MS + 'ms——强制回收') }, WORKER_BUDGET_MS)
     // 宿主资源闸（2026-10-18）：可用内存跌破底线就整体收手 —— 判定无效(refund)远好过整机进 compressor 死亡螺旋。
     // 为什么不在 runSuite 里判：单套件峰值实测仅 332 MB，真正会涨的是被留下继续跑的子进程树，
     // 只有主进程看得到全局（worker 之间互相看不见）。
     guardTimer = setInterval(() => {
       const free = hostFreeMB()
       if (free < HOST_FLOOR_MB) {
+        killActiveChildren()
         worker.terminate()
         sweep('宿主可用内存 ' + free + 'MB < ' + HOST_FLOOR_MB + 'MB——强制回收保护整机')
       }
     }, 3000)
-    worker.on('message', (r) => results.push(r))
-    worker.on('error', (error) => sweep('worker 未捕获：' + error.message))
-    worker.on('exit', (code) => { if (code !== 0) sweep('worker exit ' + code); else { clearTimeout(deadline); clearInterval(guardTimer); resolve(results) } })
+    worker.on('message', (r) => {
+      if (r && r.type === 'child_pid') { activeChildPids.add(r.pid); return }
+      if (r && r.type === 'child_done') { activeChildPids.delete(r.pid); return }
+      results.push(r)
+    })
+    worker.on('error', (error) => { killActiveChildren(); sweep('worker 未捕获：' + error.message) })
+    worker.on('exit', (code) => {
+      if (code !== 0) {
+        killActiveChildren()
+        sweep('worker exit ' + code)
+      } else {
+        clearTimeout(deadline)
+        clearInterval(guardTimer)
+        resolve(results)
+      }
+    })
   })
 }
