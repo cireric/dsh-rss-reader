@@ -16,7 +16,9 @@ import { articleDateOf } from './article-date.js'
 import { fetchFeed, type FetchLimits } from './feed/fetch.js'
 import { MIN_CONTENT_CHARS } from './shared.js'
 import { decodeEntities, htmlToText, preToText } from './html-text.js'
+import { attrOf, eachTag, makeClosingFinder, rewriteTagRegions, stripComments } from './html-scan.js'
 import { blocksToText, collapseWhitespace, runsToText, safeUrl, type ArticleBlock, type CellAlign, type InlineRun } from './article-text.js'
+export { attrOf } from './html-scan.js'
 
 /**
  * 纯文本投影住在零 node 依赖的 `article-text.ts`（2026-11-21，R5 01），本文件只做 re-export。
@@ -87,6 +89,14 @@ const DECORATIVE_IMAGE_MAX = 200
 /** 同一个 src 在正文里出现到这个次数以上就只留第一张（卡片区会把同一张图重复塞进来）。 */
 const MAX_SAME_IMAGE = 2
 
+/** 表格展开上限：防止畸形 `<td colspan="50000">` 之类输入撑爆内存或引发 O(行×列) 膨胀。 */
+const MAX_TABLE_COLSPAN = 100
+const MAX_TABLE_ROWSPAN = 200
+const MAX_TABLE_CELLS = 20_000
+
+/** 标题剥离站点后缀的输入长度上限：异常超长标题直接原样保留，避免无意义扫描。 */
+const MAX_TITLE_STRIP_CHARS = 500
+
 
 /** 抽取结果：标题 + 结构化块。 */
 export interface ExtractedArticle {
@@ -113,15 +123,6 @@ export function isFrameable(headers: Headers): boolean {
     }
   }
   return true
-}
-
-/** 从标签串里取属性（大小写不敏感，支持单双引号与无引号）。 */
-export function attrOf(tag: string, name: string): string | undefined {
-  const pattern = new RegExp('\\s' + name + '\\s*=\\s*(?:"([^"]*)"|\'([^\']*)\'|([^\\s>]+))', 'i')
-  const match = pattern.exec(tag)
-  if (match === null) return undefined
-  const value = match[1] ?? match[2] ?? match[3]
-  return value === undefined ? undefined : decodeEntities(value).trim()
 }
 
 /**
@@ -173,109 +174,7 @@ export function pickImageUrl(tag: string, base: string | undefined): string | un
   return undefined
 }
 
-/**
- * —— 线性标签扫描基本件（2026-10-07 补）——
- *
- * 动机：抽取层原先每一段都是「惰性匹配 + 全局替换」的形状，遇到**没有闭合标签**的载荷会在
- * 每个起点重扫到文末，退化成 O(标签数 x 全文)。实测 25,000 个标签时就已超预算：
- * 未闭合 script 654ms、title 599ms、figure 672ms、裸尖括号 219ms；外推到默认的 2MB 上限
- * （约 25 万个标签）是 60 秒级——而这段代码跑在 host 进程里，一次按键足以冻住整个 DSH
- * （所有会话、所有流）。
- *
- * 下面这套基本件把同一批载荷压到 1~10ms，且对正常页面的结果与原先一致
- * （既有 article 单测继续作为行为护栏）。
- */
-
-/** 标签头：可选斜杠 + 名字。sticky——只在 lastIndex 处试一次，O(1)。 */
-const TAG_HEAD = /<\/?([a-zA-Z][a-zA-Z0-9-]*)/y
-
-
-/** 去掉 HTML 注释；没有闭合标记的当普通文本留下（与正则同义）。O(n)。 */
-function stripComments(html: string): string {
-  let out = ''
-  let cursor = 0
-  for (;;) {
-    const at = html.indexOf('<!--', cursor)
-    if (at === -1) return out + html.slice(cursor)
-    const end = html.indexOf('-->', at + 4)
-    if (end === -1) return out + html.slice(cursor)
-    out += html.slice(cursor, at) + ' '
-    cursor = end + 3
-  }
-}
-
-interface TagHit {
-  readonly name: string
-  readonly closing: boolean
-  readonly start: number
-  readonly end: number
-}
-
-/** 线性遍历正文里的每个标签；不能构成标签的尖括号只前进一个字符。整体 O(n)。 */
-function* eachTag(text: string): Generator<TagHit> {
-  let i = 0
-  for (;;) {
-    const lt = text.indexOf('<', i)
-    if (lt === -1) return
-    TAG_HEAD.lastIndex = lt
-    const head = TAG_HEAD.exec(text)
-    if (head === null) {
-      i = lt + 1
-      continue
-    }
-    const gt = text.indexOf('>', TAG_HEAD.lastIndex)
-    if (gt === -1) return
-    yield { name: head[1].toLowerCase(), closing: text[lt + 1] === '/', start: lt, end: gt + 1 }
-    i = gt + 1
-  }
-}
-
-/**
- * 找同名闭合标签的位置。
- *
- * 同一个名字一旦在某个位置之后就再也没有闭合标签，就记下来不再尝试——否则「很多开标签 +
- * 一个闭合标签」的载荷仍会让每个开标签各扫一遍文末，又退回二次行为。
- */
-function makeClosingFinder(text: string, lower: string): (name: string, from: number) => number {
-  const exhausted = new Set<string>()
-  return (name, from) => {
-    if (exhausted.has(name)) return -1
-    let searchFrom = from
-    for (;;) {
-      const at = lower.indexOf('</' + name, searchFrom)
-      if (at === -1) {
-        exhausted.add(name)
-        return -1
-      }
-      if (text[at + 2 + name.length] === '>') return at
-      searchFrom = at + 2
-    }
-  }
-}
-
-/**
- * 把开闭标签之间的整段交给 render 重写（只看第一个同名闭合标签，与惰性正则同义）。
- * 一次前进，整体 O(n)。
- */
-function rewriteTagRegions(
-  body: string,
-  isTarget: (name: string) => boolean,
-  render: (name: string, inner: string) => string,
-): string {
-  const lower = body.toLowerCase()
-  const findClosing = makeClosingFinder(body, lower)
-  let out = ''
-  let cursor = 0
-  for (const hit of eachTag(body)) {
-    if (hit.closing || hit.start < cursor || !isTarget(hit.name)) continue
-    const closeAt = findClosing(hit.name, hit.end)
-    if (closeAt === -1) continue
-    const closeEnd = body.indexOf('>', closeAt) + 1
-    out += body.slice(cursor, hit.start) + render(hit.name, body.slice(hit.end, closeAt))
-    cursor = closeEnd
-  }
-  return out + body.slice(cursor)
-}
+/** 线性扫描原语已迁入零 Node 依赖的 `html-scan.ts`，此处保留本模块专用的区域辅助。 */
 
 /** 把整段丢弃标签换成空格（等价于逐标签惰性替换，但只走一遍）。 */
 function dropRegions(html: string): string {
@@ -922,13 +821,19 @@ function cellsOf(rowInner: string): TableCell[] {
  * 返回值里的 `width` 是「本行占位总数」（= 各格 colspan 之和 + 被上方占住的格数），
  * `colCount` 取所有行的最大值 —— 于是**每行等长**、也不存在「超宽行」需要截断。
  */
-function layOutRow(cells: readonly TableCell[], occupied: readonly number[], rowIndex: number, rowCount: number): {
+function layOutRow(
+  cells: readonly TableCell[],
+  occupied: readonly number[],
+  rowIndex: number,
+  rowCount: number,
+  maxCols: number,
+): {
   readonly line: string[]
   readonly width: number
   readonly nextBlocked: number[]
   /** 本行在哪些列上**声明**了对齐（与 `line` 同长；没声明的列是 undefined）。 */
   readonly declared: ReadonlyArray<CellAlign | undefined>
-} {
+} | undefined {
   const line: string[] = []
   const declared: Array<CellAlign | undefined> = []
   /** 本行铺完之后每一列还被占用的剩余行数。 */
@@ -937,10 +842,13 @@ function layOutRow(cells: readonly TableCell[], occupied: readonly number[], row
   for (const cell of cells) {
     // 跳过被上方 rowspan 占住的列：这些格子属于上面的行，本行该列必须留空且**不左移**
     while (column < occupied.length && occupied[column] > 0) {
+      if (column >= maxCols) return undefined
       line.push('')
       declared.push(undefined)
       column += 1
     }
+    // 铺格前先判宽：超出上限整表降级丢弃，避免在循环里分配超大数组
+    if (column + cell.colspan > maxCols) return undefined
     // 这一格占住的列区间从 `column` 起 —— 必须在自增**之前**记下来，否则占位会右移一列
     // （实测踩到：`rowspan=2` 的格子把下一列标成占用，本行反而左移）。
     const start = column
@@ -966,6 +874,7 @@ function layOutRow(cells: readonly TableCell[], occupied: readonly number[], row
   }
   // 行尾仍可能被上方 rowspan 占住（本行自己的单元格比那些列少）：那些列同样留空，不许左移
   while (column < occupied.length && occupied[column] > 0) {
+    if (column >= maxCols) return undefined
     line.push('')
     declared.push(undefined)
     column += 1
@@ -1006,17 +915,34 @@ function tableBlockOf(inner: string): ArticleBlock | undefined {
   ]
   if (headerCells === undefined && dataCells.length === 0) return undefined
 
+  // 超限整表降级丢弃（不截断以防列错位，且绝不展开超大跨度）
+  const totalRows = (headerCells !== undefined ? 1 : 0) + dataCells.length
+  if (totalRows === 0 || totalRows > MAX_TABLE_CELLS) return undefined
+  const exceedsSpanLimit = (cells: readonly TableCell[]): boolean =>
+    cells.some((cell) => cell.colspan > MAX_TABLE_COLSPAN || cell.rowspan > MAX_TABLE_ROWSPAN)
+  if (headerCells !== undefined && exceedsSpanLimit(headerCells)) return undefined
+  if (dataCells.some(exceedsSpanLimit)) return undefined
+  const maxCols = Math.floor(MAX_TABLE_CELLS / totalRows)
+  if (maxCols < 1) return undefined
+
   // 占位网格：先算每行占位总数，取最大值当列数，再把短行右补空串（于是每行等长）
   const rowCount = dataCells.length
   let blocked: number[] = []
-  const laid: Array<ReturnType<typeof layOutRow>> = []
+  const laid: Array<NonNullable<ReturnType<typeof layOutRow>>> = []
   for (const [index, cells] of dataCells.entries()) {
-    const laidOut = layOutRow(cells, blocked, index, rowCount)
+    const laidOut = layOutRow(cells, blocked, index, rowCount, maxCols)
+    if (laidOut === undefined) return undefined
     laid.push(laidOut)
     blocked = laidOut.nextBlocked
   }
-  const headerLine = headerCells === undefined ? undefined : layOutRow(headerCells, [], 0, 0)
-  const colCount = Math.max(headerLine?.width ?? 0, ...laid.map((row) => row.width), 0)
+  const headerLine = headerCells === undefined ? undefined : layOutRow(headerCells, [], 0, 0, maxCols)
+  if (headerCells !== undefined && headerLine === undefined) return undefined
+  // 不用 Math.max(...arr)：超多行表格展开参数会触发 RangeError 栈溢出；
+  // 总单元格上限已由传给 layOutRow 的 maxCols = floor(MAX_TABLE_CELLS / totalRows) 在分配前唯一把关。
+  let colCount = headerLine?.width ?? 0
+  for (const row of laid) {
+    if (row.width > colCount) colCount = row.width
+  }
   if (colCount === 0) return undefined
   const pad = (line: readonly string[]): string[] => {
     const out = [...line]
@@ -1187,11 +1113,11 @@ function collectBlocks(html: string, baseUrl: string | undefined): ArticleBlock[
 
   // ④ 按边界切分剩余散文，并**在同一遍里按文档顺序重建块**
   //    （闭合与开始标签都算边界；实测有站点省略 </p>，只按闭合切会把多段粘成一段）
-  const boundary = /<\/(?:p|div|li|h[1-6]|blockquote|section|article|figure|tr|td)>|<(?:p|div|li|h[1-6]|blockquote|section|article|figure|tr|td)\b[^>]*>|<br\s*\/?>/gi
   const blocks: ArticleBlock[] = []
   // ⚠️ 必须把边界**替换成换行**再切分：直接 split 会丢掉分隔信息，相邻的两段文字会首尾相接
   // （实测：div 版式的两段被粘成一块 121 字符）。join('\n') 之后按占位符与换行分别处理。
-  for (const piece of body.replace(boundary, '\n').split(/(\u0000B\d+\u0000)/)) {
+  // 用线性标签扫描而非 `<p\b[^>]*>` 正则：未闭合 `<p` 会让正则引擎退化为 O(n²)。
+  for (const piece of replaceBoundaryTags(body).split(/(\u0000B\d+\u0000)/)) {
     const marker = /^\u0000B(\d+)\u0000$/.exec(piece)
     if (marker !== null) {
       const block = stashed.get(Number(marker[1]))
@@ -1251,8 +1177,26 @@ function dedupeImages(blocks: readonly ArticleBlock[]): ArticleBlock[] {
   return out
 }
 
+/** 块级散文边界标签（与 `<br>` 开标签一并线性替换为换行）。 */
+const BLOCK_BOUNDARY_TAGS: ReadonlySet<string> = new Set([
+  'p', 'div', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+  'blockquote', 'section', 'article', 'figure', 'tr', 'td',
+])
+
+/** 线性替换散文边界标签为换行，避免未闭合 `<p` 等载荷触发正则 O(n²) 回溯。 */
+function replaceBoundaryTags(body: string): string {
+  let out = ''
+  let cursor = 0
+  for (const hit of eachTag(body)) {
+    if (!BLOCK_BOUNDARY_TAGS.has(hit.name) && (hit.closing || hit.name !== 'br')) continue
+    out += body.slice(cursor, hit.start) + '\n'
+    cursor = hit.end
+  }
+  return out + body.slice(cursor)
+}
+
 /**
- * 标题里的站点后缀分隔符，**只认实测到的两种**：`标题 - 少数派`（少数派）、`标题 | 爱范儿`（爱范儿）。
+ * 标题里的站点后缀剥离，**只认实测到的两种分隔符**：`标题 - 少数派`（少数派）、`标题 | 爱范儿`（爱范儿）。
  *
  * 为什么要剥掉（2026-10-09）：og:title 常带站点名，而正文里另有一个 h1 是纯标题 —— 两者同时在
  * 阅读视图里出现时，读者看到的是同一个标题写了两遍（用户截图里的现象）。
@@ -1260,19 +1204,27 @@ function dedupeImages(blocks: readonly ArticleBlock[]): ArticleBlock[] {
  * 为什么**不认**中文破折号 `——`：中文标题里它更常是副标题分隔符（`标题 —— 副标题`），而不是站点名，
  * 拿它当站点后缀会把标题拦腰砍断。同理不认 `·` —— 两者都没有实测样本，按「不为未经实测的样本扩规则」
  * 留在外面。没有分隔符的标题一律原样保留（不猜、不改写）。
+ *
+ * 单遍从右向左 O(n) 扫描（取代原先循环内反复切片 + 非锚定正则，避免纯空白超长标题退化为 O(n²)）。
  */
-const TITLE_SUFFIX = /\s+[|\-]\s+\S/
-
 function stripSiteSuffix(title: string): string {
-  // 从右往左找到第一个分隔符；只接受「后缀明显短于标题」的情况，避免把含连字符的长标题切掉
-  for (let at = title.length - 1; at > 0; at -= 1) {
-    if (!/\s/.test(title[at])) continue
-    const rest = title.slice(at)
-    if (!TITLE_SUFFIX.test(rest)) continue
-    const head = title.slice(0, at).trim()
-    const tail = title.slice(at).replace(/^\s+[|\-–—·]\s+/, '').trim()
-    if (head.length < MIN_TITLE_CHARS || tail.length === 0 || tail.length > head.length / 2) return title
-    return head
+  if (title.length > MAX_TITLE_STRIP_CHARS) return title
+  let seenNonSpace = false
+  let seenNonSpaceAfterSpace = false
+  for (let i = title.length - 1; i > 0; i -= 1) {
+    const ch = title[i]
+    if (/\s/.test(ch)) {
+      if (seenNonSpace) seenNonSpaceAfterSpace = true
+      continue
+    }
+    if ((ch === '|' || ch === '-') && seenNonSpaceAfterSpace && /\s/.test(title[i - 1]) && /\s/.test(title[i + 1])) {
+      const head = title.slice(0, i).trim()
+      const tail = title.slice(i + 1).trim()
+      if (head.length < MIN_TITLE_CHARS || tail.length === 0 || tail.length > head.length / 2) return title
+      return head
+    }
+    seenNonSpace = true
+    seenNonSpaceAfterSpace = false
   }
   return title
 }

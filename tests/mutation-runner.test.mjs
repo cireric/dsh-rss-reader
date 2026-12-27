@@ -166,3 +166,13 @@ test('变异锚点：每条 from 在目标文件里恰好命中一次', () => {
   }
   assert.deepEqual(problems, [], '变异锚点失效（重构/改名后要重锚）:\n' + problems.join('\n'))
 })
+
+test('恢复后基线未恢复干净必须非零退出，不许打印全部被抓到', () => {
+  const entry = sourceOf(ENTRY)
+  const contaminated = entry.indexOf('if (!after.ok)')
+  const allCaught = entry.indexOf("console.log('全部被抓到。')")
+  assert.ok(contaminated >= 0, '缺少 !after.ok 的显式失败分支')
+  assert.ok(allCaught > contaminated, '!after.ok 分支必须置于「全部被抓到。」之前')
+  const guard = entry.slice(contaminated, allCaught)
+  assert.ok(guard.includes('process.exitCode = 1') && guard.includes('return'), '!after.ok 必须置 exitCode = 1 并立即返回')
+})

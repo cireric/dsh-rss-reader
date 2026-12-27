@@ -351,3 +351,13 @@ test('agent 模式：仅保留链接地址、不还原样式、图片输出 [图
     ].join('\n\n'),
   )
 })
+
+test('表格：超多行表格不触发 Math.max 展开栈溢出', () => {
+  const rows = Array.from({ length: 150_000 }, () => ['a'])
+  const markdown = renderArticleMarkdown([{ kind: 'table', header: ['列'], rows }])
+  const lines = markdown.split('\n')
+  assert.equal(lines.length, 150_002, '应为表头 1 行 + 分隔行 1 行 + 数据 150000 行')
+  assert.equal(lines[0], '| 列 |')
+  assert.equal(lines[1], '| --- |')
+  assert.equal(lines[150_001], '| a |')
+})

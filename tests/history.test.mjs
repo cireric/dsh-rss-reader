@@ -342,3 +342,16 @@ test('articleDateOf：meta 的三种写法（property / name=date / itemprop=dat
     assert.equal(articleDateOf(meta, 'https://example.com/a.html'), expected, meta)
   }
 })
+
+test('articleDateOf：线性扫描不误匹配同名自定义前缀标签，未闭合 script/注释不抛错', () => {
+  assert.equal(
+    articleDateOf('<time-zone datetime="2026-10-11T19:30:36+08:00">x</time-zone>', 'https://example.com/a.html'),
+    undefined,
+    '<time-zone> 不得被当成 <time>',
+  )
+  assert.equal(
+    articleDateOf('<script>var x = 1;'.repeat(50) + '<!--未闭合注释' + '<p>日期：2023年7月8日</p>', 'https://example.com/a.html'),
+    '2023-07-07T16:00:00.000Z',
+    '未闭合 <script> / <!-- 按普通文本跳过，不抛错且后续可见日期仍可识别',
+  )
+})

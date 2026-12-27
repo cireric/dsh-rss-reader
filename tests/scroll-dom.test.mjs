@@ -962,6 +962,45 @@ test('阅读进度：切走再回来接着读、滚动不写盘、离开时落�
   assert.equal(afterClose[1].payload.ratio, 0, 'b 停在顶部 ⇒ 记 0')
 })
 
+test('阅读进度：卸载离屏节点几何归零时，离开仍落盘已滚过的真实比例（M3）', skip, async () => {
+  const h = await mountReader({
+    items: [item({ id: 'a' })],
+    article: { itemId: 'a', title: 'ART', blocks: [{ kind: 'p', text: '中'.repeat(100) }], contentVersion: '5:aaaa' },
+  })
+  try {
+    await h.store.load('overview')
+    await h.settle()
+    h.press('V', true)
+    await h.waitFor(() => h.box('article') !== null, { timeout: 300, label: '正文容器出现' })
+    const box = h.box('article')
+    // 模拟真机行为：节点在文档中时返回真实几何，一旦脱离文档（isConnected === false）全部归零
+    let top = 0
+    Object.defineProperty(box, 'scrollHeight', { get: () => (box.isConnected ? 3000 : 0), configurable: true })
+    Object.defineProperty(box, 'clientHeight', { get: () => (box.isConnected ? 300 : 0), configurable: true })
+    Object.defineProperty(box, 'scrollTop', {
+      get: () => (box.isConnected ? top : 0),
+      set: (next) => { top = next },
+      configurable: true,
+    })
+    h.userScroll(box, 1800)
+    await h.settle()
+    assert.equal(h.requests.filter((entry) => entry.endpoint === 'saveReadingProgress').length, 0, '滚动中不写盘')
+
+    h.press('Escape')
+    await h.settle()
+    const saved = h.requests.filter((entry) => entry.endpoint === 'saveReadingProgress')
+    assert.equal(saved.length, 1, '卸载时应落盘一次')
+    assert.equal(saved[0].payload.itemId, 'a')
+    assert.equal(saved[0].payload.contentVersion, '5:aaaa')
+    assert.ok(
+      Math.abs(saved[0].payload.ratio - 1800 / 2700) < 1e-9,
+      '离屏节点几何归零时仍必须保存滚动过的真实比例，实际 ' + saved[0].payload.ratio,
+    )
+  } finally {
+    h.cleanup()
+  }
+})
+
 test('跨源重复提示：行内可展开看别的来源，且展开不会把那篇标成已读（M5 03）', skip, async () => {
   const h = await mountReader({
     items: [item({ id: 'a' }), item({ id: 'b', feedId: 'g', feedTitle: '源 G' })],

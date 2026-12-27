@@ -11,7 +11,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs'
+import { closeSync, copyFileSync, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
@@ -58,6 +58,7 @@ test('缺文件：rss.db 不在就把「缺什么」说清楚', () => {
     const result = verify(dir)
     assert.equal(result.status, 2, '缺库必须拒绝恢复')
     assert.match(result.stderr, /rss\.db 缺失/)
+    assert.doesNotMatch(result.stderr, /rss\.db 打不开/, 'rss.db 不存在时不应再尝试打开并多报打不开')
     assert.match(result.stderr, /原数据未做任何改动/)
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
@@ -144,4 +145,86 @@ test('P2-4 config.json 里的 feed 记录不合 FeedRecord ⇒ 拒绝恢复（�
     assert.equal(result.status, 2, '不可装载的 config.json 不许判「可以恢复」：' + result.stderr)
     assert.match(result.stderr, /不能装载/)
   } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('空壳库：user_version=1 但缺核心表 items/texts/cursors ⇒ 拒绝恢复（exit 2）', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rss-backup-empty-shell-'))
+  try {
+    const db = new DatabaseSync(join(dir, 'rss.db'))
+    db.exec('PRAGMA user_version = 1')
+    db.close()
+    writeConfigFile(join(dir, 'config.json'), { version: 1, feeds: { [FEED]: { url: FEED, title: '源 A' } } })
+    const result = verify(dir)
+    assert.equal(result.status, 2, '空壳库必须拒绝恢复，实际 stderr：' + result.stderr)
+    assert.match(result.stderr, /缺少必需表.*items/)
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('高版本缺表：user_version=5 但缺 reading_progress ⇒ 拒绝恢复（exit 2）', () => {
+  const dir = makeBackup('missing-progress')
+  try {
+    const db = new DatabaseSync(join(dir, 'rss.db'))
+    db.exec('DROP TABLE reading_progress')
+    db.close()
+    const result = verify(dir)
+    assert.equal(result.status, 2, '高版本缺表必须拒绝恢复，实际 stderr：' + result.stderr)
+    assert.match(result.stderr, /缺少必需表.*reading_progress/)
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('非空 rss.db-wal：发出告警但不误判为不可恢复', () => {
+  const srcDir = makeBackup('wal-src')
+  const copyDir = mkdtempSync(join(tmpdir(), 'rss-backup-wal-copy-'))
+  let db
+  try {
+    // 打开真实 WAL 库并写入未 checkpoint 事务，随后连同边车拷贝到校验目录
+    db = new DatabaseSync(join(srcDir, 'rss.db'))
+    db.exec('PRAGMA journal_mode = WAL')
+    db.exec('PRAGMA wal_autocheckpoint = 0')
+    db.prepare('INSERT INTO items (id, feed_id, title, link, fetched_at, starred) VALUES (?, ?, ?, ?, ?, 0)')
+      .run('wal-item', FEED, 'WAL 条目', 'https://a.example/wal', ROUND)
+    copyFileSync(join(srcDir, 'rss.db'), join(copyDir, 'rss.db'))
+    if (existsSync(join(srcDir, 'rss.db-wal'))) copyFileSync(join(srcDir, 'rss.db-wal'), join(copyDir, 'rss.db-wal'))
+    if (existsSync(join(srcDir, 'rss.db-shm'))) copyFileSync(join(srcDir, 'rss.db-shm'), join(copyDir, 'rss.db-shm'))
+    copyFileSync(join(srcDir, 'config.json'), join(copyDir, 'config.json'))
+    db.close()
+    db = undefined
+
+    const result = verify(copyDir)
+    assert.equal(result.status, 0, '带有效边车的 WAL 副本应可通过校验，实际 stderr：' + result.stderr)
+    assert.match(result.stderr, /非空 rss\.db-wal/)
+    assert.match(result.stdout, /可以恢复/)
+  } finally {
+    if (db !== undefined) db.close()
+    rmSync(srcDir, { recursive: true, force: true })
+    rmSync(copyDir, { recursive: true, force: true })
+  }
+})
+
+test('settings.json：合法通过；损坏拒绝恢复且保持只读不改名隔离', () => {
+  const okDir = makeBackup('settings-ok')
+  const badDir = makeBackup('settings-bad')
+  try {
+    writeFileSync(join(okDir, 'settings.json'), JSON.stringify({ version: 1, overrides: { refreshFeedsPerRound: 10 } }, null, 2))
+    const okRes = verify(okDir)
+    assert.equal(okRes.status, 0, '合法 settings.json 应当通过：' + okRes.stderr)
+    assert.match(okRes.stdout, /settings\.json 合法（覆盖 1 项）/)
+
+    const badText = '{not valid json'
+    const badPath = join(badDir, 'settings.json')
+    writeFileSync(badPath, badText)
+    const badRes = verify(badDir)
+    assert.equal(badRes.status, 2, '损坏 settings.json 必须拒绝恢复')
+    assert.match(badRes.stderr, /settings\.json 不可用/)
+    assert.equal(existsSync(badPath), true, '只读校验绝不能把原 settings.json 改名搬走')
+    assert.equal(readFileSync(badPath, 'utf8'), badText, '原 settings.json 内容必须一字未动')
+    assert.equal(
+      readdirSync(badDir).some((name) => name.includes('.corrupt-')),
+      false,
+      '只读校验目录里不许生成 .corrupt-* 隔离文件',
+    )
+  } finally {
+    rmSync(okDir, { recursive: true, force: true })
+    rmSync(badDir, { recursive: true, force: true })
+  }
 })

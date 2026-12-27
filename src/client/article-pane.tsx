@@ -879,10 +879,13 @@ export function ArticleView({ article, item, onBack, onRetry, scrollAttr, canPre
   /** 我们自己写进去的 scrollTop：滚动事件里的值与它不一致 ⇒ 说明是用户滚的。 */
   const expectedTopRef = useRef(0)
   /**
-   * 卸载时 ref 回调会先用 null 覆盖 boxRef，而被动 effect 的 cleanup 跑在那之后 ——
-   * 所以「离开这篇时读到哪儿」必须另存一个**只增不删**的节点引用（节点被摘掉后 scrollTop 仍在）。
+   * 上一次已知的阅读比例（0..1）。
+   *
+   * 为什么不用 `lastBoxRef` 在卸载 cleanup 里现量 DOM 几何：真机浏览器在节点脱离文档后
+   * `scrollHeight` / `clientHeight` 会归零，`readingRatioOf(0, 0, 0)` 恒返回 `0`，
+   * 会把真实进度覆盖为 0（jsdom 桩保留离屏属性而掩盖了该问题；见 `view-navigation.ts` 同款注释）。
    */
-  const lastBoxRef = useRef<HTMLDivElement | null>(null)
+  const lastRatioRef = useRef(0)
   /** 待恢复的比例（M5 02）：内容长高时按它重算位置，直到用户自己滚走。 */
   const restoreRatioRef = useRef<number | undefined>(undefined)
 
@@ -920,17 +923,19 @@ export function ArticleView({ article, item, onBack, onRetry, scrollAttr, canPre
   const pinToBottom = useCallback((box: HTMLDivElement): void => {
     box.scrollTop = edgeTopFor(box.scrollHeight - box.clientHeight, 'bottom')
     expectedTopRef.current = box.scrollTop
+    lastRatioRef.current = readingRatioOf(box.scrollTop, box.scrollHeight, box.clientHeight)
   }, [])
 
   const handleScroll = useCallback((): void => {
     const box = boxRef.current
     if (box === null) return
+    const ratio = readingRatioOf(box.scrollTop, box.scrollHeight, box.clientHeight)
+    lastRatioRef.current = ratio
     // R16 04：滚动过程中持续记录当前位置（卸载时量不到，见 rememberScroll 的说明）。
     // 记的是「哪一篇」由 articleRef 现取：换篇后监听器仍挂在同一个容器上。
     const current = articleRef.current
     if (current !== undefined) {
-      rememberScrollRef.current(current.itemId, current.contentVersion, box.scrollTop,
-        readingRatioOf(box.scrollTop, box.scrollHeight, box.clientHeight))
+      rememberScrollRef.current(current.itemId, current.contentVersion, box.scrollTop, ratio)
     }
     // 容差 2px：滚动位置是小数、浏览器也可能做亚像素取整，不该因这点偏差误判成用户滚动
     if (Math.abs(box.scrollTop - expectedTopRef.current) > 2) {
@@ -944,10 +949,7 @@ export function ArticleView({ article, item, onBack, onRetry, scrollAttr, canPre
     const previous = boxRef.current
     if (previous !== null && previous !== node) previous.removeEventListener('scroll', handleScroll)
     boxRef.current = node
-    if (node !== null) {
-      lastBoxRef.current = node
-      node.addEventListener('scroll', handleScroll)
-    }
+    if (node !== null) node.addEventListener('scroll', handleScroll)
   }, [handleScroll])
 
   /** 跳到文章一端。容器量不到时什么都不做 —— 没有容器就没得滚，不该抛错。 */
@@ -959,6 +961,7 @@ export function ArticleView({ article, item, onBack, onRetry, scrollAttr, canPre
       pinnedRef.current = false
       box.scrollTop = edgeTopFor(box.scrollHeight - box.clientHeight, 'top')
       expectedTopRef.current = box.scrollTop
+      lastRatioRef.current = 0
       return
     }
     pinnedRef.current = true
@@ -979,6 +982,7 @@ export function ArticleView({ article, item, onBack, onRetry, scrollAttr, canPre
   useEffect(() => {
     pinnedRef.current = false
     restoreRatioRef.current = undefined
+    lastRatioRef.current = 0
     const box = boxRef.current
     if (box !== null) box.scrollTop = 0
   }, [article?.itemId])
@@ -1009,6 +1013,7 @@ export function ArticleView({ article, item, onBack, onRetry, scrollAttr, canPre
       box.scrollTop = memory.top
       expectedTopRef.current = memory.top
       restoreRatioRef.current = memory.ratio
+      lastRatioRef.current = memory.ratio
       return
     }
     // 回退态没有 contentVersion，也就没有可恢复的阅读进度（R4-B5）：别拿旧比例去对一段摘要。
@@ -1020,6 +1025,7 @@ export function ArticleView({ article, item, onBack, onRetry, scrollAttr, canPre
     expectedTopRef.current = top
     // 图片还没进场时内容更矮：记住这个比例，长高时按它补正（用户一动就解除，见 handleScroll）
     restoreRatioRef.current = ratio
+    lastRatioRef.current = ratio
   }, [article?.itemId, article?.contentVersion, article?.loading, article?.failure, article?.restoreRatio, bodyState])
 
   /**
@@ -1035,9 +1041,8 @@ export function ArticleView({ article, item, onBack, onRetry, scrollAttr, canPre
     // 回退态不写阅读进度：摘要不是原站正文，没有 contentVersion，也不该被记成「读到哪儿」（R4-B5）。
     if (itemId === undefined || contentVersion === undefined || bodyState === 'fallback') return undefined
     return () => {
-      const box = boxRef.current ?? lastBoxRef.current
-      if (box === null) return
-      onSaveProgress(itemId, contentVersion, readingRatioOf(box.scrollTop, box.scrollHeight, box.clientHeight))
+      // 直接读缓存比例，不再查询已脱离文档的 DOM 几何（真机卸载后 scrollHeight/clientHeight 为 0）
+      onSaveProgress(itemId, contentVersion, lastRatioRef.current)
     }
   }, [article?.itemId, article?.contentVersion, bodyState, onSaveProgress])
 
@@ -1062,6 +1067,7 @@ export function ArticleView({ article, item, onBack, onRetry, scrollAttr, canPre
       const top = restoreTopFor(ratio, box.scrollHeight, box.clientHeight)
       box.scrollTop = top
       expectedTopRef.current = top
+      lastRatioRef.current = ratio
     })
     observer.observe(content)
     return () => { observer.disconnect() }

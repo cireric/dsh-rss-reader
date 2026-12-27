@@ -9,29 +9,25 @@
  * 三条判据来自 spec §4.2，都写成这里的单一实现：调用方只做取舍（样本不足就拒绝），
  * 不自己再筛一遍。
  */
-import { decodeEntities } from './html-text.js'
+import { attrOf, eachTag } from './html-scan.js'
 import { sameArticleKeyOf } from './duplicates.js'
-
-/**
- * `<a href>` 的三种引号形态：双引号 / 单引号 / 无引号。
- *
- * `(?:\s)href` 要求 href 是一个**独立属性**：`data-href` 前面是 `-` 不是空白，因此不会被
- * 当成链接（真实站点里 data-href 多是懒加载占位值，收进来就是假链接）。
- */
-const ANCHOR_WITH_HREF = /<a\b[^>]*?(?:\s)href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>`]+))/gi
 
 /**
  * 归档页 HTML → 绝对链接表（文档顺序，已去重）。
  *
  * 规则（spec §4.2）：只留 `http:` / `https:`；相对地址按 `base`（调用方传**最终落点**）解析；
  * 去 fragment；同一个地址只留第一次出现。认不出的地址直接跳过——不猜、不补。
+ *
+ * 改用线性标签扫描 + `attrOf`（属性名前必须有空白，避免 `data-href` 冒充 `href`，且已做实体解码），
+ * 防止未闭合 `<a` 触发正则引擎 O(n²) 回溯。
  */
 export function extractArchiveLinks(html: string, base: string): string[] {
   const links: string[] = []
   const seen = new Set<string>()
-  for (const match of html.matchAll(ANCHOR_WITH_HREF)) {
-    // 实体解码必须在 new URL 之前：`?a=1&amp;b=2` 不解码会把 `amp;b` 当成参数名的一部分
-    const raw = decodeEntities(match[1] ?? match[2] ?? match[3] ?? '').trim()
+  for (const hit of eachTag(html)) {
+    if (hit.closing || hit.name !== 'a') continue
+    const raw = attrOf(html.slice(hit.start, hit.end), 'href')
+    if (raw === undefined) continue
     let url: URL
     try {
       url = new URL(raw, base)

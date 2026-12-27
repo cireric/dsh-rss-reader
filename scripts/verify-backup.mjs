@@ -23,6 +23,7 @@ import { SCHEMA_VERSION } from '../lib/storage/db.js'
 // 与装载路径**同一份**校验：readConfigFile 会逐条过 feedRecordSchema（strict）并校验 folders 形状。
 // 校验器的唯一职责是回答「这份副本能不能拿来恢复」，不能只验「是不是合法 JSON」。
 import { readConfigFile } from '../lib/storage/config-file.js'
+import { readSettingsFile } from '../lib/storage/settings-file.js'
 
 const CONFIG_VERSION = 1
 
@@ -36,21 +37,37 @@ function main(argv) {
   const failures = []
   const notes = []
   const ok = (text) => notes.push('  ✓ ' + text)
+  const warn = (text) => { notes.push('  ! ' + text); console.error('  ! ' + text) }
   // 失败项同时写 stderr：运维通常只重定向 stderr（2>verify.log），失败原因不能只躺在 stdout 里
   const bad = (text) => { failures.push(text); notes.push('  ✗ ' + text); console.error('  ✗ ' + text) }
 
   const dbPath = join(dir, 'rss.db')
+  const walPath = join(dir, 'rss.db-wal')
   const configPath = join(dir, 'config.json')
+  const settingsPath = join(dir, 'settings.json')
 
   // ① 文件在不在
   let dbSize = 0
+  let dbExists = false
   try {
     const stat = statSync(dbPath)
     if (!stat.isFile()) throw new Error('不是普通文件')
     dbSize = stat.size
+    dbExists = true
     ok('rss.db 存在（' + dbSize + ' 字节）')
   } catch (error) {
     bad('rss.db 缺失或不可读：' + dbPath + '（' + String(error) + '）')
+  }
+
+  // 检查非空 WAL：只拷贝主库会丢掉未 checkpoint 的最近事务，提醒运维确认边车一并保留
+  try {
+    const walStat = statSync(walPath)
+    if (walStat.isFile() && walStat.size > 0) {
+      warn('检测到非空 rss.db-wal（' + walStat.size + ' 字节）：存在未 checkpoint 事务，恢复时须保留 -wal/-shm 或停插件后重备')
+    }
+  } catch (error) {
+    const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined
+    if (code !== 'ENOENT') warn('检查 rss.db-wal 失败：' + String(error))
   }
 
   let config = undefined
@@ -82,12 +99,28 @@ function main(argv) {
     }
   }
 
-  // ②③④ 库：版本、完整性、订阅非空
+  // 校验 settings.json（只读，不隔离改名）：存在但损坏的设置文件必须在恢复前暴露
+  const settings = readSettingsFile(settingsPath, { quarantine: false })
+  if (settings.status === 'absent') {
+    ok('settings.json 未设置（将沿用默认配置）')
+  } else if (settings.status === 'ok') {
+    if (settings.dropped > 0) {
+      warn('settings.json 有 ' + settings.dropped + ' 个不合法键会在读取时被忽略')
+    } else {
+      ok('settings.json 合法（覆盖 ' + Object.keys(settings.overrides).length + ' 项）')
+    }
+  } else {
+    bad('settings.json 不可用：' + settings.reason)
+  }
+
+  // ②③④ 库：版本、完整性、核心表齐全、订阅非空
   let db
-  try {
-    db = new DatabaseSync(dbPath, { readOnly: true })
-  } catch (error) {
-    bad('rss.db 打不开（' + String(error) + '）')
+  if (dbExists) {
+    try {
+      db = new DatabaseSync(dbPath, { readOnly: true })
+    } catch (error) {
+      bad('rss.db 打不开（' + String(error) + '）')
+    }
   }
   if (db !== undefined) {
     try {
@@ -105,14 +138,22 @@ function main(argv) {
       if (integrity !== 'ok') bad('integrity_check 不通过：' + JSON.stringify(integrity))
       else ok('integrity_check = ok')
 
-      // 老库（v1/v2）没有 tags 表，缺表是正常的；其余错误一律往上抛，不静默当 0
+      const tables = new Set()
+      for (const row of db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()) {
+        if (typeof row.name === 'string') tables.add(row.name)
+      }
+      // 任何合法版本（1..SCHEMA_VERSION）都必须具备核心表，空壳库必须拒绝恢复
+      const requiredTables = ['items', 'texts', 'cursors']
+      if (typeof version === 'number' && version >= 2) requiredTables.push('tags', 'item_tags')
+      if (typeof version === 'number' && version >= 3) requiredTables.push('reading_progress')
+      const missingTables = requiredTables.filter((name) => !tables.has(name))
+      if (missingTables.length > 0) {
+        bad('库缺少必需表：' + missingTables.join(', ') + ' —— 不能作为可恢复副本')
+      }
+
       const count = (table) => {
-        try {
-          return Number(db.prepare('SELECT COUNT(*) AS n FROM ' + table).get().n)
-        } catch (error) {
-          if (String(error).includes('no such table')) return undefined
-          throw error
-        }
+        if (!tables.has(table)) return undefined
+        return Number(db.prepare('SELECT COUNT(*) AS n FROM ' + table).get().n)
       }
       const items = count('items')
       const feedCount = config !== undefined && config !== null && typeof config === 'object'
@@ -122,7 +163,7 @@ function main(argv) {
       if (items !== undefined && items > 0 && feedCount === 0) {
         // 与 src/index.ts 的 assertSubscriptionsNotLost 同一条判据
         bad('库里有 ' + items + ' 条条目，但 config.json 里一条订阅都没有 —— 订阅副本丢了，拒绝恢复')
-      } else if (items !== undefined) {
+      } else if (items !== undefined && missingTables.length === 0) {
         ok('条目 ' + items + ' 条；正文缓存 ' + (count('texts') ?? 0) + ' 条；标签 ' + (count('tags') ?? 0) + ' 个')
       }
     } catch (error) {

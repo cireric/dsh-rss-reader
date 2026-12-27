@@ -7,7 +7,8 @@
  * 只认 spec §4.4 列出的五级来源，**依次尝试、命中即停**；一级里解析失败就交给下一级。
  * 认不出就返回 `undefined` —— 不拿抓取时间冒充（AGENTS「不编造数据」、spec §4.4）。
  */
-import { decodeEntities, htmlToText } from './html-text.js'
+import { htmlToText } from './html-text.js'
+import { attrOf, eachTag, rewriteTagRegions, stripComments } from './html-scan.js'
 
 /**
  * 无时区的日期按这个偏移解释。spec §11 D10 拍板 +08:00（样本与目标站点都在中国）；
@@ -86,24 +87,19 @@ function parseIsoDate(raw: string): string | undefined {
   })
 }
 
-/** 取出页面里所有同名标签（`<time …>` / `<abbr …>` / `<meta …>` 的整段原文）。 */
+/** 取出页面里所有同名开标签的整段原文（线性扫描，避免未闭合标签触发 ReDoS）。 */
 function tagsOf(html: string, name: string): string[] {
-  return [...html.matchAll(new RegExp('<' + name + '\\b[^>]*>', 'gi'))].map((match) => match[0])
-}
-
-/** 读一个属性的值（三种引号形态）；attribute 前必须有空白，避免 `data-href` 冒充 `href`。 */
-function attributeOf(tag: string, name: string): string | undefined {
-  const pattern = new RegExp('\\s' + name + '\\s*=\\s*(?:"([^"]*)"|\'([^\']*)\'|([^\\s>]+))', 'i')
-  const match = pattern.exec(tag)
-  if (match === null) return undefined
-  const value = match[1] ?? match[2] ?? match[3]
-  return value === undefined ? undefined : decodeEntities(value).trim()
+  const tags: string[] = []
+  for (const hit of eachTag(html)) {
+    if (!hit.closing && hit.name === name) tags.push(html.slice(hit.start, hit.end))
+  }
+  return tags
 }
 
 /** 第 1 级：`<time datetime="…">`。 */
 function fromTimeElement(html: string): string | undefined {
   for (const tag of tagsOf(html, 'time')) {
-    const raw = attributeOf(tag, 'datetime')
+    const raw = attrOf(tag, 'datetime')
     if (raw === undefined) continue
     const iso = parseIsoDate(raw)
     if (iso !== undefined) return iso
@@ -114,9 +110,9 @@ function fromTimeElement(html: string): string | undefined {
 /** 第 2 级：`<abbr class="published" title="…">`（阮一峰样本）。 */
 function fromAbbrPublished(html: string): string | undefined {
   for (const tag of tagsOf(html, 'abbr')) {
-    const classes = attributeOf(tag, 'class')?.toLowerCase().split(/\s+/).filter((token) => token !== '') ?? []
+    const classes = attrOf(tag, 'class')?.toLowerCase().split(/\s+/).filter((token) => token !== '') ?? []
     if (!classes.includes('published')) continue
-    const raw = attributeOf(tag, 'title')
+    const raw = attrOf(tag, 'title')
     if (raw === undefined) continue
     const iso = parseIsoDate(raw)
     if (iso !== undefined) return iso
@@ -130,9 +126,9 @@ const META_DATE_KEYS = new Set(['article:published_time', 'date', 'datepublished
 /** 第 3 级：`<meta property="article:published_time">` / `<meta name="date">` / `<meta itemprop="datePublished">`。 */
 function fromMeta(html: string): string | undefined {
   for (const tag of tagsOf(html, 'meta')) {
-    const key = (attributeOf(tag, 'property') ?? attributeOf(tag, 'name') ?? attributeOf(tag, 'itemprop') ?? '').toLowerCase()
+    const key = (attrOf(tag, 'property') ?? attrOf(tag, 'name') ?? attrOf(tag, 'itemprop') ?? '').toLowerCase()
     if (!META_DATE_KEYS.has(key)) continue
-    const raw = attributeOf(tag, 'content')
+    const raw = attrOf(tag, 'content')
     if (raw === undefined) continue
     const iso = parseIsoDate(raw)
     if (iso !== undefined) return iso
@@ -212,11 +208,12 @@ function parseVisibleDate(rest: string): string | undefined {
 /**
  * 可见文本：先把 `script` / `style` / 注释整段去掉，再交给 `htmlToText`。
  * 它们的内容不是「读者看得见的字」——JS 里的 `date: 2020-01-03` 不该冒充发布日期。
+ * 改用线性扫描而非惰性点号正则，防止未闭合 `<script>` / `<!--` 退化为 O(n²)。
  */
 function visibleTextOf(html: string): string {
-  return htmlToText(html
-    .replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, ' ')
-    .replace(/<!--[\s\S]*?-->/g, ' '))
+  return htmlToText(
+    stripComments(rewriteTagRegions(html, (name) => name === 'script' || name === 'style', () => ' ')),
+  )
 }
 
 /** 第 4 级：可见文本里「日期词 + 日期串」的第一条（`htmlToText` 之后，不会读到标签属性）。 */

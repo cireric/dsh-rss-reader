@@ -198,7 +198,11 @@ function tableOf(block: Block): string {
   const rows = Array.isArray(block['rows'])
     ? block['rows'].map(cellsOf).filter((row): row is string[] => row !== undefined)
     : []
-  const width = Math.max(header?.length ?? 0, ...rows.map((row) => row.length))
+  // 不用 Math.max(...arr)：超多行表格展开参数会触发 RangeError 栈溢出
+  let width = header?.length ?? 0
+  for (const row of rows) {
+    if (row.length > width) width = row.length
+  }
   if (width === 0) return ''
   const lineOf = (cells: readonly string[]): string => {
     const padded = [...cells]

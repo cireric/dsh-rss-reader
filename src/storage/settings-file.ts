@@ -43,7 +43,9 @@ export type SettingsReadOutcome =
  * 它们没有可隔离的坏数据，改名也修不好权限 ⇒ 返回 `unreadable`，让调用方用继承值继续并说明原因。
  * 把「读不出来」当成「没有」会让一次权限故障冒充首装，用户永远不会知道自己的设置为什么没生效。
  */
-export function readSettingsFile(path: string): SettingsReadOutcome {
+export function readSettingsFile(path: string, options?: { readonly quarantine?: boolean }): SettingsReadOutcome {
+  // 只读校验（如 verify-backup）传 quarantine: false，避免损坏文件被就地改名隔离
+  const quarantine = options?.quarantine ?? true
   let text: string
   try {
     text = readFileSync(path, 'utf8')
@@ -57,18 +59,18 @@ export function readSettingsFile(path: string): SettingsReadOutcome {
   try {
     parsed = JSON.parse(text)
   } catch (error) {
-    return corrupt(path, '不是合法 JSON：' + String(error))
+    return corrupt(path, '不是合法 JSON：' + String(error), quarantine)
   }
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    return corrupt(path, '顶层不是对象（读到 ' + describe(parsed) + '）')
+    return corrupt(path, '顶层不是对象（读到 ' + describe(parsed) + '）', quarantine)
   }
   const record = parsed as Record<string, unknown>
   if (record['version'] !== SETTINGS_VERSION) {
-    return corrupt(path, '版本是 ' + JSON.stringify(record['version']) + '，本版只认 ' + SETTINGS_VERSION)
+    return corrupt(path, '版本是 ' + JSON.stringify(record['version']) + '，本版只认 ' + SETTINGS_VERSION, quarantine)
   }
   const rawOverrides = record['overrides']
   if (typeof rawOverrides !== 'object' || rawOverrides === null || Array.isArray(rawOverrides)) {
-    return corrupt(path, 'overrides 不是对象（读到 ' + describe(rawOverrides) + '）')
+    return corrupt(path, 'overrides 不是对象（读到 ' + describe(rawOverrides) + '）', quarantine)
   }
 
   const overrides: TunableOverrides = {}
@@ -111,7 +113,8 @@ export function writeSettingsFile(path: string, overrides: TunableOverrides): vo
 }
 
 /** 整份隔离：改名保留原文件，绝不让下一次启动继续读同一份坏数据。 */
-function corrupt(path: string, reason: string): SettingsReadOutcome {
+function corrupt(path: string, reason: string, quarantine = true): SettingsReadOutcome {
+  if (!quarantine) return { status: 'corrupt', reason }
   const target = path + '.corrupt-' + new Date().toISOString().replace(/:/g, '-')
   try {
     renameSync(path, target)

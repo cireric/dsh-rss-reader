@@ -11,6 +11,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { extractArticle } from '../../lib/article.js'
+import { articleDateOf } from '../../lib/article-date.js'
+import { discoverFeedUrls } from '../../lib/feed/discover.js'
+import { extractArchiveLinks } from '../../lib/history.js'
 
 /** 各面各一个载荷：未闭合的丢弃块 / 未闭合的标题 / 未闭合的块级标签 / 裸尖括号 / 实体前缀。 */
 const PAYLOADS = {
@@ -51,4 +54,23 @@ test('抽取规模闸门：原始事故载荷（2MB / 25 万个未闭合 script�
   const elapsed = Date.now() - started
   assert.ok(Array.isArray(result.blocks), 'blocks 必须是数组')
   assert.ok(elapsed < 1000, '耗时 ' + elapsed + 'ms —— 修复前在同一台机器上实测 67.1 秒')
+})
+
+test('ReDoS 线性耗时闸门：5 处不可信 HTML / 标题载荷均须在 ' + BUDGET_MS + 'ms 内完成', () => {
+  const cases = [
+    ['article <p', () => extractArticle('<p'.repeat(25000), 'https://ex.test/')],
+    ['article stripSiteSuffix', () => extractArticle('<title>' + ' '.repeat(30000) + '</title>', 'https://ex.test/')],
+    ['article-date <time', () => articleDateOf('<time'.repeat(25000), 'https://ex.test/')],
+    ['article-date <script>', () => articleDateOf('<script>'.repeat(25000), 'https://ex.test/')],
+    ['article-date <!--', () => articleDateOf('<!--'.repeat(25000), 'https://ex.test/')],
+    ['discover <link', () => discoverFeedUrls('<link'.repeat(25000), 'https://ex.test/')],
+    ['discover <a', () => discoverFeedUrls('<a'.repeat(25000), 'https://ex.test/')],
+    ['history <a', () => extractArchiveLinks('<a'.repeat(25000), 'https://ex.test/')],
+  ]
+  for (const [label, run] of cases) {
+    const started = Date.now()
+    run()
+    const elapsed = Date.now() - started
+    assert.ok(elapsed < BUDGET_MS, label + ' 耗时 ' + elapsed + 'ms，超过 ' + BUDGET_MS + 'ms —— 疑似退化为二次扫描')
+  }
 })

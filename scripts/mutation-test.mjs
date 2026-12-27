@@ -211,6 +211,13 @@ async function main() {
     process.exitCode = 1
     return
   }
+  if (!after.ok) {
+    // 即使全部变异被抓到，恢复后的主工作区基线未恢复干净也绝不能判通过
+    console.error('恢复后基线未恢复干净，拒绝判通过 —— 请检查主工作区产物或测试状态：')
+    console.error(after.out.split('\n').filter((l) => /^\s*(✖|not ok)/.test(l)).slice(0, 5).join('\n'))
+    process.exitCode = 1
+    return
+  }
   console.log('全部被抓到。')
 }
 

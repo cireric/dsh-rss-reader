@@ -867,3 +867,45 @@ test('fetchArticle：ok 回包带 publishedAt（同一份 HTML 解析一次）�
   assert.equal(undated.kind, 'ok')
   assert.equal(undated.publishedAt, undefined, '认不出日期就是 undefined，不拿抓取时间冒充')
 })
+
+test('表格：超大 colspan / rowspan 或单元格总数超限时整表降级丢弃（防 OOM）', () => {
+  const tablesOf = (html) => extractArticle('<article>' + html + '<p>' + PAD.repeat(2) + '</p></article>', BASE)
+    .blocks.filter((block) => block.kind === 'table')
+
+  // 73 字节载荷曾产出 50000 列数组：整表降级丢弃，同页正常段落保留
+  const hugeColspan = extractArticle('<article><table><tr><td colspan="50000">a</td></tr></table><p>' + PAD.repeat(2) + '</p></article>', BASE)
+  assert.equal(hugeColspan.blocks.filter((block) => block.kind === 'table').length, 0, '超大 colspan 整表丢弃')
+  assert.ok(hugeColspan.blocks.some((block) => block.kind === 'p'), '同页正常段落必须保留')
+
+  // colspan 边界：100 保留且列数为 100；101 整表丢弃
+  const atColLimit = tablesOf('<table><tr><td colspan="100">a</td></tr></table>')
+  assert.equal(atColLimit.length, 1, 'colspan=100 仍在上限内，应当保留')
+  assert.equal(atColLimit[0].rows[0].length, 100, 'colspan=100 展开后列数应为 100')
+  assert.equal(tablesOf('<table><tr><td colspan="101">a</td></tr></table>').length, 0, 'colspan=101 超限应整表丢弃')
+
+  // rowspan 边界：201 整表丢弃
+  assert.equal(tablesOf('<table><tr><td rowspan="201">a</td></tr></table>').length, 0, 'rowspan=201 超限应整表丢弃')
+
+  // 总单元格乘积超限：201 行 × 100 列 = 20100 > 20000 整表丢弃
+  const manyRows = '<table>' + '<tr><td colspan="100">a</td></tr>'.repeat(201) + '</table>'
+  assert.equal(tablesOf(manyRows).length, 0, '总单元格数超过 20000 时整表丢弃')
+})
+
+test('标题剥离站点后缀：认 - 与 |，不误剥 —— 与短标题，超长标题原样保留', () => {
+  const titleOf = (raw) => extractArticle(
+    '<html><head><title>' + raw + '</title></head><body><p>' + PAD.repeat(2) + '</p></body></html>',
+    BASE,
+  ).title
+  assert.equal(titleOf('深入理解事件循环与任务调度 - 少数派'), '深入理解事件循环与任务调度')
+  assert.equal(titleOf('深入理解事件循环与任务调度 | 爱范儿'), '深入理解事件循环与任务调度')
+  assert.equal(titleOf('深入理解事件循环与任务调度 —— 副标题'), '深入理解事件循环与任务调度 —— 副标题')
+  assert.equal(titleOf('短标题 - 站'), '短标题 - 站', '头段不足 MIN_TITLE_CHARS 时不剥离')
+  const longTitle = 'A'.repeat(501) + ' - Site'
+  assert.equal(titleOf(longTitle), longTitle, '超过 500 字符的异常标题原样保留不剥离')
+})
+
+test('边界标签线性扫描：大量未闭合 <p 存在时仍能抽出同页正常段落', () => {
+  const html = '<html><body>' + '<p'.repeat(1000) + '<p>' + PAD.repeat(2) + '</p></body></html>'
+  const blocks = extractArticle(html, BASE).blocks
+  assert.ok(blocks.some((block) => block.kind === 'p' && block.text.includes('正文')), '未闭合 <p 不得阻断后续正常段落抽取')
+})

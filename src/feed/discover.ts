@@ -9,15 +9,8 @@
  * 扫描方式：**逐标签线性匹配**，每个正则都没有嵌套量词（与 article.ts 里那批抽取器同一条理由）。
  */
 
-/** 从一个标签串里取属性值（双引号 / 单引号 / 裸值三种写法都吃）。 */
-function attr(tag: string, name: string): string | undefined {
-  const match = new RegExp('\\b' + name + '\\s*=\\s*(?:"([^"]*)"|\'([^\']*)\'|([^\\s"\'>]+))', 'i').exec(tag)
-  if (match === null) return undefined
-  return match[1] ?? match[2] ?? match[3]
-}
+import { attrOf, eachTag } from '../html-scan.js'
 
-const FEED_LINK_TAG = /<link\b[^>]*>/gi
-const ANCHOR_TAG = /<a\b[^>]*>/gi
 /** 声明 feed 的 type：RSS / Atom 都是 feed+xml 这一族 */
 const FEED_TYPE = /(?:rss|atom)\+xml/i
 /** §3.1 的官方兜底词表 */
@@ -51,18 +44,21 @@ export function discoverFeedUrls(html: string, baseUrl: string): string[] {
     found.push(value)
   }
 
-  // 主路径：标准的 link rel=alternate
-  for (const tag of html.match(FEED_LINK_TAG) ?? []) {
-    const rel = attr(tag, 'rel') ?? ''
+  // 主路径：标准的 link rel=alternate（线性标签扫描，防止未闭合 `<link` 触发 ReDoS）
+  for (const hit of eachTag(html)) {
+    if (hit.closing || hit.name !== 'link') continue
+    const tag = html.slice(hit.start, hit.end)
+    const rel = attrOf(tag, 'rel') ?? ''
     if (!/\balternate\b/i.test(rel)) continue
-    if (!FEED_TYPE.test(attr(tag, 'type') ?? '')) continue
-    push(attr(tag, 'href'))
+    if (!FEED_TYPE.test(attrOf(tag, 'type') ?? '')) continue
+    push(attrOf(tag, 'href'))
   }
   if (found.length > 0) return found
 
   // 兜底：页面上那个「橙色图标」通常就是个 <a href="…/feed">（§3.1 的官方指引）
-  for (const tag of html.match(ANCHOR_TAG) ?? []) {
-    const href = attr(tag, 'href')
+  for (const hit of eachTag(html)) {
+    if (hit.closing || hit.name !== 'a') continue
+    const href = attrOf(html.slice(hit.start, hit.end), 'href')
     if (href === undefined || !FEED_HINT.test(href)) continue
     push(href)
   }

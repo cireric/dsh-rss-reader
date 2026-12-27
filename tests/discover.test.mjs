@@ -58,3 +58,21 @@ test('isSameOrigin：同源才继承信任（信任不传播的判据）', () =>
   assert.equal(isSameOrigin('https://a.test/x', 'http://a.test/y'), false, '协议不同就算跨源')
   assert.equal(isSameOrigin('not a url', 'https://a.test/y'), false)
 })
+
+test('线性扫描边界：data-href 不冒充 href、实体解码、未闭合 <link 不影响后续声明', () => {
+  assert.deepEqual(
+    discoverFeedUrls('<a data-href="/feed.xml">假链接</a>', PAGE),
+    [],
+    'data-href 不得被当成 href',
+  )
+  assert.deepEqual(
+    discoverFeedUrls('<link rel="alternate" type="application/rss+xml" href="/feed.xml?a=1&amp;b=2">', PAGE),
+    ['https://site.test/feed.xml?a=1&b=2'],
+    'href 中的 HTML 实体应当先解码',
+  )
+  assert.deepEqual(
+    discoverFeedUrls('<link'.repeat(200) + '<link rel="alternate" type="application/rss+xml" href="/ok.xml">', PAGE),
+    ['https://site.test/ok.xml'],
+    '大量未闭合 <link 后仍应正常抽出闭合声明',
+  )
+})
