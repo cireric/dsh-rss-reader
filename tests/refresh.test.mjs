@@ -1015,7 +1015,13 @@ async function requestRefresh(handler, payload = {}) {
     method: 'POST',
     async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify({ endpoint: 'refresh', payload })) },
   }
-  const response = { status: 0, body: '', writeHead(status) { this.status = status }, end(body) { this.body = body } }
+  // `once`：refresh 现在是可中止端点（响应断开即中止），HTTP 壳会在响应上挂一个 close 监听。
+  const response = {
+    status: 0, body: '', writableEnded: false,
+    writeHead(status) { this.status = status },
+    end(body) { this.writableEnded = true; this.body = body },
+    once() { return this },
+  }
   await handler(request, response)
   return response
 }
@@ -1468,6 +1474,67 @@ test('FR-02 A4：全量轮在飞时单源请求回 in-flight，且不新增任�
   })
 })
 
+test('票04：归属者中止刷新 —— 抓取停止、不写失败记录、不盖完成时间', async () => {
+  let release
+  const gate = { promise: new Promise((resolve) => { release = resolve }), release: () => release?.() }
+  await withRealLifecycle({ feedsPerRound: 3, gate }, async ({ hits, lc, feedIds }) => {
+    const controller = new AbortController()
+    const pending = lc.refreshNow({ signal: controller.signal })
+    const deadline = Date.now() + 5000
+    while (hits.length < 3 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5))
+    assert.equal(hits.length, 3, '前置条件：三个源都已发出请求、响应仍挂着')
+    controller.abort()
+    const run = await pending
+    assert.equal(run.outcome, 'ran', '仍按「本轮真的发起过抓取」回报')
+    for (const id of feedIds) {
+      const record = lc.ready().feed(id)
+      assert.equal(record?.lastFailure, undefined, '取消不是源的失败：不写 lastFailure')
+      assert.equal(record?.failureCount ?? 0, 0, '不累计失败次数')
+      assert.equal(record?.lastAttemptedAt, undefined, '也不盖尝试时间')
+      assert.equal(record?.lastFetchedAt, undefined, '没有拿到内容')
+    }
+    assert.equal(lc.lastRefreshCompletedAt(), undefined, '被取消的轮次不写完成时间（不制造节流）')
+    release?.()
+  })
+})
+
+test('票04：并入者中止只停自己的等待 —— 共享轮照常跑完并落库', async () => {
+  let release
+  const gate = { promise: new Promise((resolve) => { release = resolve }), release: () => release?.() }
+  await withRealLifecycle({ feedsPerRound: 3, gate }, async ({ hits, lc, feedIds }) => {
+    const owner = lc.refreshNow()
+    const deadline = Date.now() + 5000
+    while (hits.length < 3 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5))
+    assert.equal(hits.length, 3, '前置条件：共享轮已发出三个请求')
+
+    const joiner = new AbortController()
+    const joinPending = lc.refreshNow({ signal: joiner.signal })
+    await new Promise((resolve) => setImmediate(resolve))
+    joiner.abort()
+    // 中止必须**当场**停等：给一个有界的判据（若实现退回「等共享轮结束」，这里超时判失败，
+    // 而不是永远挂在 await 上）。
+    let timer
+    const raced = await Promise.race([
+      joinPending,
+      new Promise((resolve) => { timer = setTimeout(() => resolve('timeout'), 1000) }),
+    ])
+    clearTimeout(timer)
+    assert.notEqual(raced, 'timeout', '并入者中止后必须立即退出等待，不得等共享轮结束')
+    const joined = raced
+    assert.equal(joined.outcome, 'in-flight', '并入者中止后仍以 in-flight 收尾')
+    assert.equal(joined.attempted, 0, '并入者没有发起新抓取')
+    assert.equal(lc.ready().feed(feedIds[0])?.lastFetchedAt, undefined, '共享轮此刻还没落库')
+
+    release()
+    const run = await owner
+    assert.equal(run.outcome, 'ran', '共享轮照常跑完')
+    for (const id of feedIds) {
+      assert.equal(typeof lc.ready().feed(id)?.lastFetchedAt, 'string', '并入者退出不影响共享轮落库')
+    }
+    assert.equal(hits.length, 3, '没有因并入者退出而重发请求')
+  })
+})
+
 test('FR-02 竞态兜底：目标 id 已不在订阅里 ⇒ ran attempted 0，不发请求也不抛错', async () => {
   await withRealLifecycle({ feedsPerRound: 3 }, async ({ hits, lc }) => {
     // 端点预检会先把未知 id 拦成 not-found（02 票）；这里钉的是「请求前被退订」的竞态：
@@ -1475,5 +1542,49 @@ test('FR-02 竞态兜底：目标 id 已不在订阅里 ⇒ ran attempted 0，�
     const missing = await lc.refreshNow({ feedId: 'https://gone.example/feed.xml' })
     assert.deepEqual(missing, { outcome: 'ran', attempted: 0, total: 3 })
     assert.deepEqual(hits, [], '找不到目标 ⇒ 一个请求都不许发')
+  })
+})
+
+test('票05：正在中止的在途轮不被新请求「并入消化」—— 新请求会新起一轮', async () => {
+  let release
+  const gate = { promise: new Promise((resolve) => { release = resolve }), release: () => release?.() }
+  await withRealLifecycle({ feedsPerRound: 3, gate }, async ({ hits, lc }) => {
+    const owner = new AbortController()
+    const first = lc.refreshNow({ signal: owner.signal })
+    const deadline = Date.now() + 5000
+    while (hits.length < 3 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5))
+    assert.equal(hits.length, 3, '前置条件：第一轮已发出三个请求')
+    // 面板点「刷新」的形状：归属者的请求刚被顶掉/断开，新请求立刻到达。
+    owner.abort()
+    const next = lc.refreshNow()
+    const started = Date.now() + 800
+    while (hits.length < 6 && Date.now() < started) await new Promise((resolve) => setTimeout(resolve, 5))
+    assert.equal(hits.length, 6,
+      '在途轮正在中止时，新请求必须等它收尾后新起一轮；回 in-flight 等于把这次请求吞掉')
+    release()
+    const run = await next
+    assert.equal(run.outcome, 'ran', '新请求以自己的轮次收尾')
+    assert.equal(run.attempted, 3, '新轮抓了三个源')
+    await first
+  })
+})
+
+test('票05：卸载中止在途轮时，并入请求等完之后不再新起一轮（回 not-ready）', async () => {
+  let release
+  const gate = { promise: new Promise((resolve) => { release = resolve }), release: () => release?.() }
+  await withRealLifecycle({ feedsPerRound: 3, gate }, async ({ hits, lc }) => {
+    const first = lc.refreshNow()
+    const deadline = Date.now() + 5000
+    while (hits.length < 3 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5))
+    assert.equal(hits.length, 3, '前置条件：在途轮已发出三个请求')
+    const joiner = lc.refreshNow()
+    await new Promise((resolve) => setImmediate(resolve))
+    const stopping = lc.stop()
+    const joined = await joiner
+    assert.equal(joined.outcome, 'not-ready', '这一代已经卸载：并入请求不许在它关闭后再新起一轮')
+    assert.equal(joined.attempted, 0)
+    assert.equal(hits.length, 3, '不许为这次并入请求发起新的抓取')
+    await stopping
+    await first
   })
 })

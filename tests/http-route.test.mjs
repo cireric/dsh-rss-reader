@@ -80,7 +80,7 @@ test('HTTP 壳：dispatch 抛错或 body 超限 → bad-request 信封（不抛�
 
 test('HTTP 壳：长耗时端点在响应提前断开时中止 signal（M9）', async () => {
   const { request } = await import('node:http')
-  for (const endpoint of ['searchItems', 'translateBatch', 'backfillHistory', 'article']) {
+  for (const endpoint of ['searchItems', 'translateBatch', 'backfillHistory', 'article', 'refresh']) {
     let aborted = false
     let markStarted
     const started = new Promise((resolve) => { markStarted = resolve })

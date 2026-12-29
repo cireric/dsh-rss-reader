@@ -15,7 +15,7 @@ import type { DisplayWindowRange } from '../display-window.js'
 import type { UnreadSplit } from '../unread.js'
 import { DEFAULT_TARGET_LANGUAGE, type TargetLanguage } from '../translate-copy.js'
 import { enqueueNotice, remainingMsOf, removeNotice, withNoticeDeadline, type Notice, type NoticeLevel } from './notices.js'
-import { errorMessageOf, RpcError } from './rpc-error.js'
+import { errorMessageOf, HttpError, RpcError, TransportError } from './rpc-error.js'
 import type { TranslateConfirmRequest, TranslationEntry, TranslationMode } from './translate-state.js'
 
 // 翻译状态与 RpcError 的对外导出面保留在这里：既有组件 / 测试仍从 store 取它们；
@@ -173,6 +173,14 @@ export interface ReaderState {
   filter: Filter
   selectedId: string | undefined
   loading: boolean
+  /**
+   * 面板级（非单源）刷新请求在飞（含**后台**刷新）。
+   *
+   * 不并进 `loading`：面板挂载的后台刷新刻意不置 loading（不闪「刷新中」、不禁用顶栏刷新按钮），
+   * 但「全量轮在飞时逐行刷新按钮禁用」这条既有判据（FR-02 A13）仍要对后台轮成立 ——
+   * 所以「全量轮在飞」单列一个状态，让逐行按钮的禁用不再依赖加载态。
+   */
+  refreshRoundInFlight: boolean
   /**
    * 列表 / 搜索**取数失败**的一句话（FR-03 03 / ADR-0012）：页面内容来源失效时写在这里，
    * 由主栏常驻红条就地说明「这页为什么空着 / 为什么还是旧内容」。
@@ -382,13 +390,19 @@ export type StateSlice<K extends keyof ReaderState> = Pick<ReaderState, K>
  */
 export async function browserRpc<K extends Endpoint>(endpoint: K, ...args: RpcPayloadArgs<K>): Promise<EndpointWireReply<K>> {
   const [payload, signal] = args
-  const response = await fetch(ROUTE_PATH, {
-    method: 'POST',
-    ...(signal === undefined ? {} : { signal }),
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ endpoint, payload: payload ?? null }),
-  })
-  if (!response.ok) throw new Error('HTTP ' + response.status)
+  let response: Response
+  try {
+    response = await fetch(ROUTE_PATH, {
+      method: 'POST',
+      ...(signal === undefined ? {} : { signal }),
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ endpoint, payload: payload ?? null }),
+    })
+  } catch (failure) {
+    // fetch 被拒绝（宿主不可达 / 连接被掐断）单列成可判定的传输失败；message 保留浏览器原文。
+    throw new TransportError(errorMessageOf(failure), failure)
+  }
+  if (!response.ok) throw new HttpError(response.status)
   const result = (await response.json()) as RpcResult<EndpointWireReply<K>>
   if (result?.ok) return result.value
   const error = result?.error
@@ -504,7 +518,7 @@ export function createReaderStore(overrides: Partial<ReaderStoreDeps> = {}) {
   const deps: ReaderStoreDeps = { ...browserDeps, ...overrides }
   let state: ReaderState = {
     items: [], feeds: [], folders: [], tags: [], unread: 0, unreadSplit: undefined, filter: 'all',
-    selectedId: undefined, loading: true, loadError: undefined, undo: undefined,
+    selectedId: undefined, loading: true, refreshRoundInFlight: false, loadError: undefined, undo: undefined,
     view: 'list', returnStack: [], layout: 'list', markAllRange: 'all', displayWindow: 'all', accountWindow: 'all', showUnread: DEFAULT_VIEW_PREFERENCES.showUnread, onlyRunnable: DEFAULT_VIEW_PREFERENCES.onlyRunnable, settings: undefined, settingsError: undefined, rsshubSettings: undefined, rsshubSettingsError: undefined, settingsWarningDismissed: false, explore: undefined, sourcePack: undefined, article: undefined, translations: new Map(), translationMode: 'original', translationInfo: undefined, translateConfirm: undefined, translateTarget: DEFAULT_TARGET_LANGUAGE, translatePending: undefined,
     notices: [], noticeDurationMs: DEFAULT_VIEW_PREFERENCES.noticeDurationMs, feedRefreshBusy: {}, feedRefreshNextAt: {},
     importReport: undefined, discovery: undefined, feedsBusy: false,
@@ -1174,4 +1188,3 @@ export function useReaderStore(store: ReaderStore): ReaderState {
   useEffect(() => store.subscribe(() => force((n) => n + 1)), [store])
   return store.get()
 }
-

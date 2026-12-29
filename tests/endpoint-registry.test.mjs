@@ -301,6 +301,29 @@ test('FR-02：refreshFeedId 转交 refreshNow({ feedId })；缺省 / null 仍走
   } finally { h.cleanup() }
 })
 
+test('票05：refresh 把调用方的取消信号原样转交 refreshNow；没有信号时不塞空字段', async () => {
+  const calls = []
+  const h = makeDispatch({
+    refreshNow: async (options) => {
+      calls.push(options)
+      return { outcome: 'ran', attempted: 0, total: 1 }
+    },
+  })
+  try {
+    const controller = new AbortController()
+    const rotated = await h.dispatch('refresh', {}, controller.signal)
+    assert.equal(rotated.ok, true)
+    assert.equal(calls.at(-1)?.signal, controller.signal, '轮转路径必须把同一个取消信号交给刷新轮次')
+    const targeted = await h.dispatch('refresh', { refreshFeedId: FEED_ID }, controller.signal)
+    assert.equal(targeted.ok, true)
+    assert.equal(calls.at(-1)?.signal, controller.signal, '单源路径同样要拿到取消信号')
+    assert.equal(calls.at(-1)?.feedId, FEED_ID, '信号与 feedId 一起转交，互不覆盖')
+
+    await h.dispatch('refresh', {})
+    assert.deepEqual(calls.at(-1), {}, '没有信号时不许塞 signal: undefined（保住端点原样转交的约定）')
+  } finally { h.cleanup() }
+})
+
 test('FR-02：未知 refreshFeedId ⇒ not-found「该源已不在订阅里」，零请求', async () => {
   const calls = []
   const h = makeDispatch({

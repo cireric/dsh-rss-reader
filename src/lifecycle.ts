@@ -89,6 +89,8 @@ export function createLifecycle(deps: LifecycleDeps): Lifecycle {
   let cancelled = false
   let lastCompletedAt: number | undefined
   let inFlight: Promise<void> | undefined
+  /** 在途轮归属者的取消信号（与 inFlight 同生同灭）：用来判断「这一轮是不是正在被中止」。 */
+  let inFlightSignal: AbortSignal | undefined
   /** 这一代装载链本身的 promise。stop 必须等它：链中间有几次 await（种子/身份修复），它们在写库。 */
   let generation: Promise<void> | undefined
   /** 这一代自己的中止信号。它的存在理由见 stop() 与 refreshSignal 的注释。 */
@@ -227,6 +229,30 @@ export function createLifecycle(deps: LifecycleDeps): Lifecycle {
   }
 
   /**
+   * 以「并入者」身份等在途轮落定；调用方中止时只退出等待。
+   *
+   * 并入者不是这一轮的归属者，它退出绝不能把别人正在跑的抓取一起掐断（inFlight 是共享的）。
+   * 用事件而不是轮询：中止当场返回；轮次正常结束时摘掉监听。
+   */
+  const waitForInFlight = async (signal: AbortSignal | undefined): Promise<void> => {
+    const pending = inFlight
+    if (pending === undefined) return
+    if (signal === undefined) {
+      await pending
+      return
+    }
+    if (signal.aborted) return
+    await new Promise<void>((resolve) => {
+      const finish = (): void => {
+        signal.removeEventListener('abort', finish)
+        resolve()
+      }
+      signal.addEventListener('abort', finish, { once: true })
+      void pending.then(finish, finish)
+    })
+  }
+
+  /**
    * 抓取参数 = 轮转与单源**共用**的那一份（FR-02）。
    *
    * 单源轮不许复制一条抓取路径：limits / 并发 / 正文预算 / 实例池任何一处各写一份，
@@ -259,10 +285,24 @@ export function createLifecycle(deps: LifecycleDeps): Lifecycle {
     const total = target.listFeeds().length
     // 已有在途刷新：等它结束即可，不叠加第二次网络风暴。单源与轮转**共用**这一个互斥：
     // 在途时单源请求同样只并入、不排队（否则一次点击会在全量轮结束后又开一轮网络风暴）。
-    if (inFlight) {
-      await inFlight
+    //
+    // ⚠️ 在途轮可能**正被它的归属者中止**（面板关掉 / 被客户端更新的一条刷新请求顶掉）：
+    // 并入一个正在中止的轮等于什么都没做（客户端还拿到了 `in-flight`「本次未刷新」）。
+    // 这时等它真正收尾后重走一遍判断（通常就是新起一轮），而不是把它当正常在途消化掉。
+    while (inFlight !== undefined) {
+      const roundSignal = inFlightSignal
+      // 并入者退出只停自己的等待（waitForInFlight 的注释）；共享轮次照常跑完。
+      await waitForInFlight(options.signal)
+      if (options.signal?.aborted === true) return { outcome: 'in-flight', attempted: 0, total }
+      if (roundSignal?.aborted === true) continue
       return { outcome: 'in-flight', attempted: 0, total }
     }
+    // 等完那一轮之后这一代可能已经卸载（stop 的 abort 正是让被并入的轮中止的原因）：
+    // 卸载之后不许再新起一轮，按既有「未就绪」口径回。
+    if (ready() === undefined) return { outcome: 'not-ready', attempted: 0, total: 0 }
+    // 「调用方主动取消」的判据：调用方的 signal 中止、而这一代没有在卸载。
+    // 插件卸载（这一代的 signal 中止）仍按既有判据把「已中止」记进源记录（teardown-race 的验收）。
+    const callerCancelled = (): boolean => options.signal?.aborted === true && generationSignal?.aborted !== true
     // ── 单源刷新（FR-02）：带 feedId 就只抓这一个源，跳过 selectStalestFeeds ──────────
     // 分支顺序刻意放在轮转节流**之前**：单源轮有自己按源的短冷却，不该被上一轮全量的
     // lastCompletedAt 挡掉（那正是本项要解决的问题：失败源刚在全量轮里失败，用户点刷新要能立刻重试）。
@@ -286,8 +326,11 @@ export function createLifecycle(deps: LifecycleDeps): Lifecycle {
       // 到了 ⇒ **先记时间再抓**。失败的尝试同样消耗冷却（与 lastAttemptedAt 同一条纪律）：
       // 否则一个坏源会被连点打成请求风暴，而界面上的失败提示恰恰最容易诱发连点。
       lastSingleFeedRefreshAt.set(feedId, attemptedAt)
+      const singleSignal = refreshSignal(options.signal)
+      inFlightSignal = singleSignal
       inFlight = (async () => {
-        const outcomes = await refreshFeeds([feedId], target, refreshOptions(), refreshSignal(options.signal))
+        const outcomes = await refreshFeeds(
+          [feedId], target, refreshOptions(), singleSignal, callerCancelled)
         log(deps.summarize(outcomes))
       })()
       try {
@@ -297,6 +340,7 @@ export function createLifecycle(deps: LifecycleDeps): Lifecycle {
         return { outcome: 'ran', attempted: 1, total }
       } finally {
         inFlight = undefined
+        inFlightSignal = undefined
       }
     }
     if (!options.force && lastCompletedAt !== undefined
@@ -312,8 +356,11 @@ export function createLifecycle(deps: LifecycleDeps): Lifecycle {
     // 而「没被选中的下一轮最旧」（按**上次尝试**排序，失败的尝试也算）保证谁都不饿死。
     // force 只绕过节流，**不绕过**轮转 —— 那不是待修的 bug，是「有界」的代价。
     const subscriptions = selectStalestFeeds(target.listFeeds(), config.refreshFeedsPerRound)
+    const roundSignal = refreshSignal(options.signal)
+    inFlightSignal = roundSignal
     inFlight = (async () => {
-      const outcomes = await refreshFeeds(subscriptions, target, refreshOptions(), refreshSignal(options.signal))
+      const outcomes = await refreshFeeds(
+        subscriptions, target, refreshOptions(), roundSignal, callerCancelled)
       log(deps.summarize(outcomes))
     })()
     try {
@@ -322,11 +369,13 @@ export function createLifecycle(deps: LifecycleDeps): Lifecycle {
       // 轮转仍在推进（失败的尝试也盖 lastAttemptedAt），只是下一轮要等满 minRefreshIntervalMs：
       // 节流的目的是「别捶网络」，而这一轮确实捶了 K 次；反过来「全失败就不节流」会让一个坏源
       // 被连续快节奏重试。
-      lastCompletedAt = Date.now()
+      // 被取消的轮次不算「完成」：不写完成时间，否则用户关一次面板就白等一个最小间隔。
+      if (roundSignal?.aborted !== true) lastCompletedAt = Date.now()
       // X = **实际尝试**的源数（本轮选中的那批），不是订阅总数：X/Y 的意义正是「这一轮摸了几个」。
       return { outcome: 'ran', attempted: subscriptions.length, total }
     } finally {
       inFlight = undefined
+      inFlightSignal = undefined
     }
   }
 

@@ -482,9 +482,12 @@ const ENDPOINTS_IMPL = {
       }
       // 给了目标就只抓它；没给（undefined / null）走轮转，现有行为逐字不变。
       // 浏览范围只决定回包页面，与「抓哪个源」无关，两者可以同时出现。
+      // 取消信号（响应断开 / 新一轮请求）交给刷新轮次；没有信号时不塞空字段
+      // ——「原样转交」的契约比多一个 undefined 键更值得保住。
+      const cancel = ctx.signal === undefined ? {} : { signal: ctx.signal }
       const run = refreshFeedId === undefined
-        ? await ctx.refreshNow()
-        : await ctx.refreshNow({ feedId: refreshFeedId })
+        ? await ctx.refreshNow(cancel)
+        : await ctx.refreshNow({ feedId: refreshFeedId, ...cancel })
       return ok(buildOverview(ctx, run, undefined, resolved.scope, frame))
     },
   }),
@@ -1314,7 +1317,7 @@ async function readJsonBody(req: import('node:http').IncomingMessage): Promise<u
  * 那两条依赖 ctx，留在 index.ts。
  */
 /** 支持 HTTP 响应断开即中止的长耗时端点。 */
-const ABORTABLE_ENDPOINTS = new Set(['searchItems', 'translateBatch', 'backfillHistory', 'article'])
+const ABORTABLE_ENDPOINTS = new Set(['searchItems', 'translateBatch', 'backfillHistory', 'article', 'refresh'])
 
 export function createHttpHandler(
   dispatch: (endpoint: string, payload: unknown, signal?: AbortSignal) => Promise<RpcResult<unknown>>,

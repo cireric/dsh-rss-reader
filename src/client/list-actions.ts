@@ -25,7 +25,7 @@ import type { UnreadAccount } from '../unread.js'
 import { recencyOf } from '../cursor.js'
 import { localDayOf, type DisplayWindowRange } from '../display-window.js'
 import { createAccountMirror } from './account-mirror.js'
-import { errorMessageOf, RpcError, rpcMessageOf } from './rpc-error.js'
+import { errorMessageOf, HttpError, RpcError, rpcMessageOf, TransportError } from './rpc-error.js'
 import { reconcileNavWithCatalog } from './nav-model.js'
 import { relativeTime } from './relative-time.js'
 import { displayWindowRequestOf, type DisplayWindowRequest } from './window-control.js'
@@ -48,7 +48,7 @@ export interface ListActionHost {
   get: () => StateSlice<
     | 'article' | 'displayWindow' | 'feedRefreshBusy' | 'feedRefreshNextAt' | 'feeds' | 'filter'
     | 'items' | 'loading' | 'loadingMore' | 'markAllRange' | 'navCursor' | 'navSelection' | 'nextCursor'
-    | 'perFeedUnread' | 'search' | 'selectedId' | 'undo' | 'unread'
+    | 'perFeedUnread' | 'refreshRoundInFlight' | 'search' | 'selectedId' | 'undo' | 'unread'
   >
   /** 与宿主的唯一通道（账目动作、取数与正文都走它）。 */
   rpc: ReaderStoreDeps['rpc']
@@ -56,7 +56,7 @@ export interface ListActionHost {
     | 'accountWindow' | 'article' | 'displayWindow' | 'feedRefreshBusy' | 'feedRefreshNextAt'
     | 'feeds' | 'filter' | 'folders' | 'items' | 'layout' | 'loadError' | 'loading' | 'loadingMore'
     | 'markAllRange' | 'navCursor' | 'navSelection' | 'nextCursor' | 'perFeedUnread' | 'selectedId'
-    | 'showUnread' | 'tags' | 'undo' | 'unread' | 'unreadSplit'
+    | 'refreshRoundInFlight' | 'showUnread' | 'tags' | 'undo' | 'unread' | 'unreadSplit'
   >>) => void
   /** 切过滤是「关键动作」：要写视图记忆（persistView 的归属仍按票据 05 的裁定留在 store）。 */
   persistView: () => void
@@ -776,12 +776,141 @@ export function createListActions(host: ListActionHost) {
   /** 列表取数的版本号：两次 load 并发时只让最后一次落地（与搜索域的 listVersion 各管各的）。 */
   let overviewVersion = 0
 
+  /**
+   * 取数失败后重试的退避间隔（毫秒）：首次失败后依次等待，第 4 次失败即耗尽。
+   *
+   * 为什么 0.5 / 1 / 2 秒而不是更长：这里只兜「宿主短暂不可达」的短窗口（重启、换连接）；
+   * 更长的断线由连接代次恢复后的一次重取兜底，不该让定时器空转几十秒。
+   */
+  const LOAD_RETRY_DELAYS_MS = [500, 1000, 2000] as const
+
+  /**
+   * 「这一次取数失败值不值得自动重试」的唯一判据：
+   *  - 传输失败（浏览器 fetch 被拒绝：宿主重启窗口 / 连接被掐断）；
+   *  - HTTP 5xx（宿主在启动中或暂时不可用）。
+   * 明确不重试：`RpcError`（宿主已经给出业务答复，重试只会得到同一句）、HTTP 4xx、以及所有写端点
+   *（写动作根本不经过 load）。
+   */
+  const retryableLoadFailure = (failure: unknown): boolean =>
+    failure instanceof TransportError || (failure instanceof HttpError && failure.status >= 500)
+
+  /**
+   * 读一次中止状态。
+   *
+   * 为什么不直接写 `signal?.aborted === true`：函数体内一旦写过一次「未中止则继续」的早退，
+   * TS 会把 `aborted` 的后续读窄成 `false`，再比较 `true` 就报「没有交集」。
+   * 走调用边界读属性，语义不变，也不劳注释去说服编译器。
+   */
+  const isAborted = (signal: AbortSignal | undefined): boolean => signal?.aborted === true
+
+  /** 在途的重试等待：同一时刻只留一个；新一轮取数或中止会取消它。 */
+  let retryWait: { handle: unknown; wake: () => void } | undefined
+
+  /**
+   * 让尚未到期的重试等待当场作废。
+   *
+   * 为什么自己管句柄而不是裸 `await new Promise(setTimeout)`：新一轮取数必须能让旧的等待停下
+   *（否则用户切了范围，旧的那次还会在 2 秒后打出一发请求），挂起中的等待也必须能被取消
+   *（否则「卸载不留残余定时器」不成立）。
+   */
+  const cancelRetryWait = (): void => {
+    const wait = retryWait
+    if (wait === undefined) return
+    retryWait = undefined
+    clearTimeout(wait.handle)
+    wait.wake()
+  }
+
+  /** 等一次退避；被取消、被中止或到点都只是 resolve —— 调用方用 stale()/signal 判是否继续。 */
+  const waitForRetry = (ms: number, signal: AbortSignal | undefined): Promise<void> => new Promise((resolve) => {
+    let settled = false
+    let handle: unknown
+    const finish = (): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(handle)
+      if (retryWait?.wake === finish) retryWait = undefined
+      signal?.removeEventListener('abort', finish)
+      resolve()
+    }
+    handle = setTimeout(finish, ms)
+    retryWait = { handle, wake: finish }
+    signal?.addEventListener('abort', finish, { once: true })
+  })
+
+  /**
+   * 发一次取数请求，按 `retryableLoadFailure` 退避重试；被新一轮取数取代或被中止时立即收手。
+   *
+   * 重试期间不写 `loadError`：加载态保持、列表保持，等最终成败再落一次。
+   */
+  const requestWithRetry = async <T>(
+    invoke: () => Promise<T>,
+    signal: AbortSignal | undefined,
+    superseded: () => boolean,
+  ): Promise<T> => {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await invoke()
+      } catch (failure) {
+        if (!retryableLoadFailure(failure) || attempt >= LOAD_RETRY_DELAYS_MS.length) throw failure
+        if (isAborted(signal) || superseded()) throw failure
+        await waitForRetry(LOAD_RETRY_DELAYS_MS[attempt], signal)
+        if (isAborted(signal) || superseded()) throw failure
+      }
+    }
+  }
+
+  /**
+   * 在飞的（面板级）刷新请求的取消控制器。
+   *
+   * 为什么由 store 管：新一轮「刷新」与面板卸载都要能中止旧的那条；`overview` 不碰它。
+   * 单源刷新（带 refreshFeedId）不登记 —— 它是行内动作，与面板级刷新互不相干。
+   */
+  let refreshFlight: { readonly controller: AbortController; readonly dispose: () => void } | undefined
+
+  /** 让在飞的面板级刷新当场中止（被新刷新取代，或面板卸载）。 */
+  const abortRefreshFlight = (): void => {
+    const flying = refreshFlight
+    if (flying === undefined) return
+    refreshFlight = undefined
+    flying.dispose()
+    flying.controller.abort()
+    set({ refreshRoundInFlight: false })
+  }
+
+  /** 登记一次面板级刷新（开头先中止旧的那条），外部（面板卸载）的信号一并并入它的取消。 */
+  const beginRefreshFlight = (external: AbortSignal | undefined): { controller: AbortController; dispose: () => void } => {
+    abortRefreshFlight()
+    const controller = new AbortController()
+    const onExternalAbort = (): void => { controller.abort() }
+    if (external?.aborted === true) controller.abort()
+    else external?.addEventListener('abort', onExternalAbort, { once: true })
+    const flight = { controller, dispose: () => { external?.removeEventListener('abort', onExternalAbort) } }
+    refreshFlight = flight
+    set({ refreshRoundInFlight: true })
+    return flight
+  }
+
   const load = async (
     endpoint: 'overview' | 'refresh',
-    options: { refreshFeedId?: string } = {},
+    options: { refreshFeedId?: string; background?: boolean; signal?: AbortSignal } = {},
   ): Promise<void> => {
     const refreshFeedId = options.refreshFeedId
     const singleFeed = refreshFeedId !== undefined
+    // 新一轮取数让尚未到期的退避等待当场作废。
+    cancelRetryWait()
+    // 已经被中止的批次不再打任何请求（卸载后的续链 / 已取消的调用方）。
+    if (isAborted(options.signal)) return
+    // 面板级刷新自己登记一条取消控制器：新一轮刷新替换旧的；外部（面板卸载）的信号并入。
+    const flight = endpoint === 'refresh' && !singleFeed ? beginRefreshFlight(options.signal) : undefined
+    const signal = flight === undefined ? options.signal : flight.controller.signal
+    const releaseFlight = (): void => {
+      if (flight === undefined || refreshFlight !== flight) return
+      refreshFlight = undefined
+      flight.dispose()
+      set({ refreshRoundInFlight: false })
+    }
+    if (isAborted(signal)) { releaseFlight(); return }
     // 单源刷新是行内动作：不递增整份取数的版本号（否则会打断正在飞的其它单源刷新），
     // 也不进 loading（§3.2：那会让横幅里所有按钮一起禁用，「刷 A 时 B 还能刷」就成了假的）。
     const version = singleFeed ? currentListVersion() : ++overviewVersion
@@ -806,7 +935,9 @@ export function createListActions(host: ListActionHost) {
         ? { nextCursor: undefined, loadingMore: false }
         : { loadingMore: false })
     }
-    if (!singleFeed) set({ loading: true })
+    // 后台刷新（面板挂载的第二段）不抢加载态：首屏已经由 overview 快照画好，
+    // 再亮一次「刷新中」会把可读页面变成半禁用，正是「打开即读」要避开的闪断。
+    if (!singleFeed && options.background !== true) set({ loading: true })
     try {
       // 恢复必须在 feeds 表到手之后生效（未知源要回落），所以**先读、后应用**：
       // 读一次拿到记忆，等 overview 落地再按在订的源校验。并发两次 load 会各读一次（版本号只让
@@ -829,12 +960,16 @@ export function createListActions(host: ListActionHost) {
         ...request.payload,
       }
       // 按端点收窄调用（Q5）：refreshFeedId 只在 refresh 上合法，overview 不放宽类型。
-      const overview = endpoint === 'refresh'
-        ? await rpc('refresh', {
-          ...browsePayload,
-          ...(refreshFeedId === undefined ? {} : { refreshFeedId }),
-        })
-        : await rpc('overview', browsePayload)
+      const overview = await requestWithRetry(
+        () => endpoint === 'refresh'
+          ? rpc('refresh', {
+            ...browsePayload,
+            ...(refreshFeedId === undefined ? {} : { refreshFeedId }),
+          }, signal)
+          : rpc('overview', browsePayload, signal),
+        signal,
+        stale,
+      )
       // 回包判定先于版本检查：即使这次 overview 因并发的整份重取而过期，单源刷新的结果仍然有效。
       if (singleFeed) applyFeedRefreshOutcome(refreshFeedId, overview, requestedAt)
       if (stale()) return
@@ -884,6 +1019,12 @@ export function createListActions(host: ListActionHost) {
                 : '插件尚未就绪，本次未刷新')
       }
     } catch (failure) {
+      // 中止（面板卸载 / 新一轮请求取代）不是失败：保持静默，不写红条、不弹通知。
+      if (isAborted(signal)) {
+        // 仍是「最后一次发起的取数」时才收掉加载态：被新请求取代时 loading 属于新请求。
+        if (!singleFeed && version === overviewVersion && search.inFlight() !== true) set({ loading: false })
+        return
+      }
       if (singleFeed) {
         // not-found 是「目标在请求前被退订」的正常竞态：与回包缺目标同一句 info，不把整面板打红。
         if (failure instanceof RpcError && failure.code === 'not-found') {
@@ -899,8 +1040,16 @@ export function createListActions(host: ListActionHost) {
         ...(search.inFlight() === true ? {} : { loading: false }),
         // 取数失败是页面状态（FR-03 03 / ADR-0012）：写常驻 loadError，不弹通知。
         // 动作失败走通知（FR-03 04）—— 这里刻意不碰那条通道。
-        loadError: errorMessageOf(failure),
+        // 重试耗尽的那一类（传输失败 / 5xx）用中文说清「连不上宿主、已重试几次」：
+        // 浏览器只给一句 Failed to fetch，读者从这句话里读不出方向；其余失败沿用原文，
+        // 既有诊断（RpcError 的 code: message）逐字不变。
+        loadError: retryableLoadFailure(failure)
+          ? '无法连接 DSH 宿主（可能正在重启），已自动重试 ' + LOAD_RETRY_DELAYS_MS.length + ' 次'
+          : errorMessageOf(failure),
       })
+    } finally {
+      // 正常或失败收尾都注销这条刷新；已被新一轮顶掉时 refreshFlight 早就换人了，不动它。
+      releaseFlight()
     }
   }
 
@@ -911,7 +1060,9 @@ export function createListActions(host: ListActionHost) {
    * 回包仍走同一份 applyOverview，不复制落地逻辑。
    */
   const refreshFeed = async (feedId: string): Promise<void> => {
-    if (get().loading) return
+    // 全量轮在飞（含后台轮）时逐行刷新不可用：否则这次请求只会并入在途轮、回 in-flight 不做任何事
+    //（FR-02 A13 的按钮禁用与这里是同一条判据）。
+    if (get().loading || get().refreshRoundInFlight) return
     // 同一行已有请求在飞：按钮已禁用，这里再挡一次同一宏任务里的双击。
     if (get().feedRefreshBusy[feedId] === true) return
     // 按源记「刷新中…」（§3.2）：别的行在飞时仍允许点，且两行各自保留自己的 busy ——
@@ -1212,7 +1363,7 @@ export function createListActions(host: ListActionHost) {
     actions: {
       visible, setFilter, setWindow, setLayout, setMarkAllRange, setShowUnread, select, selectRelative,
       markRead, activate, openSelected, toggleStar, toggleKeepUnread, toggleRead, markAllPlan, countMarkAllCandidates, markAllRead, undoMarkAll,
-      load, refreshFeed, loadMore, cleanup, cleanupPreview, openArticle, retryArticle, exportArticle, stepArticle, canStepArticle, saveArticleProgress,
+      load, refreshFeed, loadMore, cancelRefresh: abortRefreshFlight, cleanup, cleanupPreview, openArticle, retryArticle, exportArticle, stepArticle, canStepArticle, saveArticleProgress,
     },
     /** 跨域入口：选中重落。nav-actions 与视图恢复共用，刻意不上 ReaderStore 的公开面。 */
     relocateSelection,

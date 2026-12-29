@@ -113,7 +113,7 @@
 | 顶栏 / 面板挂载 `refresh` | 同上 | `minRefreshIntervalMs`（默认 10 min）；`force` 只绕节流，不绕轮转 |
 | 单源 `refreshNow({feedId})` | 只该源 | 每源 30 s（`src/shared.ts:FEED_REFRESH_COOLDOWN_MS`），**不盖** `lastCompletedAt` |
 
-同一时刻只有一轮在飞：后来的请求并入 `inFlight` 回 `outcome:'in-flight'`。单源失败只写 `lastFailure` / `failureCount`，其余源照常；`lastAttemptedAt` 失败也算尝试（否则失败的源永远排最前，轮转退化成死循环）。RSSHub 源另有失败切换：每轮最多 2 个实例、单实例 12 s、总预算 20 s，切换预算取整后喂 `AbortSignal.timeout`（`src/rsshub-failover.ts`）。
+同一时刻只有一轮在飞：后来的请求并入 `inFlight` 回 `outcome:'in-flight'`。**例外**：在途轮若正被它的归属者中止（客户端断开 / 被更新的一条刷新请求顶掉），后来的请求不会被这句 `in-flight` 消化掉 —— 等它收尾后按正常路径重新判断（通常就是新起一轮）。取消语义：归属者被中止 ⇒ 这一轮真的停抓、不写源失败记录、不盖完成时间；并入者被中止 ⇒ 只退出自己的等待，共享轮照常跑完；插件卸载（这一代的 signal）中止的那一轮仍按既有判据记「已中止」。单源失败只写 `lastFailure` / `failureCount`，其余源照常；`lastAttemptedAt` 失败也算尝试（否则失败的源永远排最前，轮转退化成死循环）。RSSHub 源另有失败切换：每轮最多 2 个实例、单实例 12 s、总预算 20 s，切换预算取整后喂 `AbortSignal.timeout`（`src/rsshub-failover.ts`）。
 
 ### 4.3 正文与进度
 命中 `texts` 且 `revision === EXTRACTOR_REVISION` ⇒ 直接回缓存；否则抓原站页（`articleCooldownMs` / `articleMaxBytes` 限制）→ `extractArticle` → 存块。进度按 `(itemId, contentVersion)` 存 0..1；版本变了就当没读过（`src/store-sqlite.ts:readingProgress`）。

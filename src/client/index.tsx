@@ -35,7 +35,7 @@ export { createReaderStore }
 // 单文件 bundle，测试拿不到 store.ts 的私有实现。测试用导出的 RpcError 构造假 rpc 的失败，
 // 并直接喂 browserRpc 一个信封断言 code / details / message。不是运行时需要的能力。
 export { browserRpc } from './store.js'
-export { RpcError } from './rpc-error.js'
+export { RpcError, TransportError, HttpError } from './rpc-error.js'
 // **仅供单测取用的 re-export**：键盘路由住在 ./keyboard-routing.ts，而 client 半只出单文件
 // bundle（tsdown codeSplitting: false），.mjs 测试无法直接 import client 目录下的模块。
 // tests/keyboard-routing.test.mjs 用 vm 加载 lib/client.js 后从这里取它来驱动那 10 处 view 守卫。
@@ -87,6 +87,18 @@ export { NOTICE_MAX, enqueueNotice, remainingMsOf, removeNotice, withNoticeDeadl
 export type { Notice, NoticeLevel } from './notices.js'
 
 export const inject = ['slots']
+
+/**
+ * DSH 客户端连接代次事件（由 `@deepseek-ai/dsh-client-connection` 声明）。
+ *
+ * 本仓库客户端只依赖 cordis 与 slots；这里只本地声明用到的这一个事件。它是宿主明确留给
+ * 插件用的「连接代次已建立 ⇒ wire 派生缓存必须重拉」接缝（见 DSH 连接包的事件注释）。
+ */
+declare module 'cordis' {
+  interface Events {
+    'connection/reset'(): void
+  }
+}
 
 /**
  * 「账目与档位尚未对齐」时传给左栏的**空**每源账目（R1 评审 P1）。
@@ -172,6 +184,9 @@ const STYLE = `
 .dsh-rss-status { padding:5px clamp(12px, 2vw, 28px); font-size:12px; color:var(--rss-muted);
   border-bottom:1px solid var(--rss-line); overflow-wrap:anywhere; }
 .dsh-rss-status--error { color:var(--rss-error); }
+.dsh-rss-load-error { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.dsh-rss-load-error > [data-rss-load-error] { flex:1 1 auto; }
+.dsh-rss-load-error > button { flex:none; font-size:12px; padding:2px 10px; }
 /* FR-03 01：主栏容器是通知浮层的定位基准。用容器查询而不是 @media：宿主里浏览器可能很宽、
    阅读器面板却很窄，视口断点在那个场景永远不触发（与设置页同一条教训）。 */
 .dsh-rss-main { container-type:inline-size; }
@@ -894,19 +909,29 @@ export function createReader(store: ReaderStore): () => ReactNode {
     }, [state.loading])
 
     // 打开面板即刷新（主进程侧有最小间隔节流），并把焦点收到列表上，键盘立即可用。
+    // 顺序：先 overview（本地库快照，毫秒级）把条目画出来，它落定后再在后台发起 refresh
+    // —— 首屏不再等一轮完整抓取，宿主慢或暂时连不上时也不至于只剩空列表。
     // R8b 04 / R15 01：设置快照与实例池原先只在打开设置页时才取；探索的两处入口要按
     // 生效实例池判可见性，所以面板挂载时补一次 —— 没进过设置页也必须能正确决定入口显不显示。
     useEffect(() => {
-      void store.load('refresh')
+      const controller = new AbortController()
+      void store.load('overview', { signal: controller.signal })
+        .then(() => store.load('refresh', { background: true, signal: controller.signal }))
       void store.loadSettings()
       // R15 01：探索入口的可见性看实例池（空池 = 功能关闭），面板挂载时一并取。
       void store.loadRsshubSettings()
       // R7 02：翻译可用性在面板加载时探一次（宿主侧 30s 缓存；saveSettings 后失效）。
       void store.loadTranslateInfo()
+      // 面板卸载：中止这一批取数（含退避等待），不在后台留残留定时器或请求。
+      return () => { controller.abort() }
     }, [])
     // 关面板时把待写的阅读位置落一次（R2-01）：写手是 300ms 去抖的，读者完全可能选完一行立刻离开。
     // 没有待写值时 flushViewMemory 什么都不做 —— 「打开面板看一眼再关」不产生写请求。
-    useEffect(() => () => { store.flushViewMemory() }, [store])
+    useEffect(() => () => {
+      store.flushViewMemory()
+      // 面板卸载：在飞的面板级刷新随之中止（含手动点的「刷新」），不让宿主在后台空跑一轮抓取。
+      store.cancelRefresh()
+    }, [store])
     useEffect(() => {
       root?.focus()
     }, [root])
@@ -1194,7 +1219,7 @@ export function createReader(store: ReaderStore): () => ReactNode {
           <button type="button" className="dsh-rss-btn"
             title="订阅管理：导入/导出 OPML、加源、退订（F 键）"
             onClick={() => store.toggleFeeds()}>订阅</button>
-          <button type="button" className="dsh-rss-btn" disabled={state.loading}
+          <button type="button" className="dsh-rss-btn" data-rss-refresh="" disabled={state.loading}
             title="抓取本轮订阅源（受最小间隔节流）"
             onClick={() => { void store.load('refresh') }}>
             <RefreshIcon spinning={slowLoading} />
@@ -1268,7 +1293,15 @@ export function createReader(store: ReaderStore): () => ReactNode {
         )}
         {/* FR-03 03：取数失败是页面状态，不是一次性动作结果 —— 常驻到同类取数下一次成功才清。
             沿用旧状态条的样式与 role，但不进通知队列、不设定时器（spec §3.2 / ADR-0012）。 */}
-        {state.loadError !== undefined && <div className="dsh-rss-status dsh-rss-status--error" role="alert" data-rss-load-error="">{state.loadError}</div>}
+        {state.loadError !== undefined && (
+          <div className="dsh-rss-load-error">
+            <div className="dsh-rss-status dsh-rss-status--error" role="alert" data-rss-load-error="">{state.loadError}</div>
+            {/* 手动重试只重取本地快照（overview），不触发一轮网络抓取 —— 读者在「宿主刚回来」
+                的时刻最需要的是一份能看的数据，而不是又等一次抓取。 */}
+            <button type="button" className="dsh-rss-btn dsh-rss-btn--ghost" data-rss-load-retry=""
+              onClick={() => { void store.load('overview') }}>重试</button>
+          </div>
+        )}
         {state.undo !== undefined && (
           <div style={{ padding: '6px 20px', fontSize: 12, background: 'color-mix(in srgb, currentColor 8%, transparent)' }}>
             已把 {state.undo.ids.length} 条标为已读 ·{' '}
@@ -1299,7 +1332,7 @@ export function createReader(store: ReaderStore): () => ReactNode {
                   )}
                   <button type="button" className="dsh-rss-btn" data-rss-feed-refresh={feed.id}
                     title="只刷新这个源（不受每轮 K 个限制）"
-                    disabled={state.loading || busy || cooling}
+                    disabled={state.loading || state.refreshRoundInFlight || busy || cooling}
                     style={{ marginLeft: 'auto', whiteSpace: 'nowrap' }}
                     onClick={() => { void store.refreshFeed(feed.id) }}>
                     {busy ? '刷新中…' : '刷新'}
@@ -1715,6 +1748,9 @@ export function apply(ctx: ClientContext, deps?: Partial<ReaderStoreDeps>): void
     { name: 'sidebar.toggle.badge', priority: -1 },
     () => <Badge store={store} />,
   )), 'dsh-rss-reader: unread badge')
+  // 连接代次建立（含首次）后重取一次本地快照：页面跨过 DSH 重启时，手里的数据属于上一代连接，
+  // 而宿主对该事件的语义就是「wire 派生缓存必须重拉」。只取本地库快照，不发起网络抓取。
+  ctx.on('connection/reset', () => { void store.load('overview') })
   void store.load('overview')
 
 }

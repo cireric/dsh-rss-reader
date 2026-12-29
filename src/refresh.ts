@@ -275,6 +275,11 @@ export async function refreshFeeds(
   store: ReaderStore,
   options: RefreshOptions,
   signal?: AbortSignal,
+  /**
+   * 调用方自己的取消信号（与本地释出的 `signal` 区分：后者还有「插件卸载」这一代 signal 的成分）。
+   * 只用于判定「被调用方主动取消」时不记失败记录 —— 插件卸载被中止时仍按既有判据记「已中止」。
+   */
+  cancelledByCaller?: () => boolean,
 ): Promise<FeedOutcome[]> {
   const now = options.now ?? (() => new Date())
   const clock = options.clock ?? (() => performance.now())
@@ -287,7 +292,7 @@ export async function refreshFeeds(
    * （调用方传的是 listFeeds() 的键，天然唯一），所以写之间没有共享状态。
    */
   const outcomes = await mapConcurrent(urls, options.refreshConcurrency, (rawUrl) =>
-    refreshOne(rawUrl, store, options, now, clock, doFetch, cooldown, signal))
+    refreshOne(rawUrl, store, options, now, clock, doFetch, cooldown, signal, cancelledByCaller))
   // 正文缓存闸门在这一轮**全部落库之后**才清算，且只清算一次（2026-10-11 任务 9）：
   //   · 放循环里逐源清算 = 每源一份上限，200 源即 200 份（病象，见 capArticleCache 的注释）；
   //   · 放循环里逐源清算即便改成全局也错：每个源只看得见自己那一份，合计仍是上限的「源数倍」。
@@ -319,6 +324,13 @@ interface SettleInput {
    * 两处表达式迟早漂（ADR-0001：一条判据只有一个裁决者）。
    */
   readonly contentUpgrade: boolean
+  /**
+   * 「这次失败是不是调用方主动取消造成的」。
+   *
+   * 是 ⇒ 不写失败记录（取消不是源的失败）；不是（插件卸载这一代的 signal 中止）⇒ 按既有判据
+   * 判落「已中止」记录（调度键 + 失败原因，teardown-race 的验收）。
+   */
+  readonly cancelledByCaller?: () => boolean
 }
 
 /**
@@ -340,6 +352,7 @@ async function refreshOne(
   doFetch: typeof fetchFeed,
   cooldown: RsshubCooldown,
   signal: AbortSignal | undefined,
+  cancelledByCaller: (() => boolean) | undefined,
 ): Promise<FeedOutcome> {
   let feedId: string
   try {
@@ -369,6 +382,7 @@ async function refreshOne(
       feedId, store, options, previous, now, rsshub, result,
       parsed: undefined, instancesAttempted: undefined,
       contentUpgrade: needsContentUpgrade,
+      cancelledByCaller,
     })
   }
 
@@ -439,6 +453,7 @@ async function refreshOne(
       parsed: undefined,
       instancesAttempted,
       contentUpgrade: needsContentUpgrade,
+      cancelledByCaller,
     })
   }
   cooldown.recordSuccess(feedId, success.instance)
@@ -449,6 +464,7 @@ async function refreshOne(
     parsed: success.parsed,
     instancesAttempted,
     contentUpgrade: needsContentUpgrade,
+    cancelledByCaller,
   })
 }
 
@@ -476,6 +492,12 @@ async function settleFetch(input: SettleInput): Promise<FeedOutcome> {
   let added = 0
   try {
     if (result.kind === 'failed') {
+      // 调用方主动取消（面板关闭 / 被新请求取代）：这不是源的错，也不消耗这次的调度位置 ——
+      // 不写失败记录，否则关一次面板就把在抓的每个源都标成「已中止」失败、还进了失败横幅。
+      // 插件卸载（这一代的 signal）中止时仍按既有判据落「已中止」记录（见 teardown-race 的验收）。
+      if (input.cancelledByCaller?.() === true) {
+        return { feedId, url: feedId, status: 'failed', added: 0, reason: result.reason, ...attempts }
+      }
       // 字段合并规则在 src/feed-intent.ts（H4 收拢）；「失败的尝试也是一次尝试」的防饿死判据
       // 随意图走（refresh-failure），判据在 tests/refresh.test.mjs。
       await store.updateFeed(feedId, { kind: 'refresh-failure', url: feedId, stamp, reason: result.reason })

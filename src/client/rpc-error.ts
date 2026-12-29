@@ -30,6 +30,36 @@ export class RpcError extends Error {
 }
 
 /**
+ * 传输失败：浏览器 `fetch` 本身被拒绝（宿主没在监听、连接被重启掐断等）。
+ *
+ * 为什么要独立类型：`TypeError: Failed to fetch` 的 message 是浏览器本地化的、不可靠的，
+ * 而「这次失败要不要退避重试」必须是可判定的判据 —— 停在对字符串的匹配上，等于把判据交给浏览器。
+ * message 仍保留浏览器原文，既有日志与提示不受影响。
+ */
+export class TransportError extends Error {
+  constructor(message: string, cause?: unknown) {
+    super(message, cause === undefined ? undefined : { cause })
+    this.name = 'TransportError'
+  }
+}
+
+/**
+ * 宿主返回了非 2xx 的 HTTP 状态。
+ *
+ * `status` 是重试判据的一部分（5xx 可重试、4xx 不重试）；只有 message 里的 `HTTP n`
+ * 等于让判定层再解析一次字符串。message 形状保持不变。
+ */
+export class HttpError extends Error {
+  readonly status: number
+
+  constructor(status: number) {
+    super('HTTP ' + status)
+    this.name = 'HttpError'
+    this.status = status
+  }
+}
+
+/**
  * 提取可展示的错误文本（保持既有的 `Error.message` / `String` 口径，含 `RpcError` 的 `code: ` 前缀）。
  *
  * 集中在一处收口 40 处散落模板：若日后统一去前缀，只需改这一处。

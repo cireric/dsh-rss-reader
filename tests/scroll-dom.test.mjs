@@ -4257,10 +4257,12 @@ test('R1-03 切档：只发一次 overview（本地日界）、items 整体替�
   const h = await windowMount({ badge: true })
   await h.settle()
   const doc = h.win.document
+  // 面板挂载现在会先发一次 overview（读快照）；只数切档之后发起的请求。
+  const before = h.requests.length
   setControlValue(h.win, doc.querySelector('[data-rss-window]'), 'today')
   await h.settle()
 
-  const overviewCalls = h.requests.filter((request) => request.endpoint === 'overview')
+  const overviewCalls = h.requests.slice(before).filter((request) => request.endpoint === 'overview')
   assert.equal(overviewCalls.length, 1, '切档必须只发一次 overview（新档第一页）')
   assert.deepEqual(overviewCalls[0].payload, { from: WINDOW_FROM, to: WINDOW_TO, todayFrom: WINDOW_FROM },
     '请求体必须带本地自然日的半开区间与「今天」的起点，由唯一构造器一次产出')
@@ -4294,10 +4296,12 @@ test('R1-03 窗口选空：只发一次请求、显示空态、不自动放宽',
     now: () => WINDOW_NOW.getTime(),
   })
   await h.settle()
+  // 面板挂载现在会先发一次 overview（读快照）；只数切档之后发起的请求。
+  const before = h.requests.length
   setControlValue(h.win, h.win.document.querySelector('[data-rss-window]'), 'today')
   await h.settle()
 
-  assert.equal(h.requests.filter((request) => request.endpoint === 'overview').length, 1,
+  assert.equal(h.requests.slice(before).filter((request) => request.endpoint === 'overview').length, 1,
     '空窗口只发一次 overview，不得自动换更宽的档位再发一次')
   assert.equal(h.store.get().items.length, 0)
   assert.equal(h.store.get().displayWindow, 'today', '不得自动放宽档位')

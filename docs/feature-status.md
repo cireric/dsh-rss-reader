@@ -47,6 +47,7 @@
 | 可复现构建（F09） | 已落地 · 隔离 smoke | `scripts/build.sh`、`dsh-version.json`、`scripts/gate.sh` | `docs/ops/build-reproducibility.md` 的干净目录退出码表 |
 | CI 分层（F09） | **已跳过**（2026-11-30 暂缓；触发条件见 `docs/PLAN.md`） | `docs/ops/build-reproducibility.md` §7.2 | 未接入任何 CI 服务；2026-11-30 对齐：单人单机直推，CI 与本地 `gate.sh` 同构、无增量信号；干净 checkout 需先重建 harness 的 host/client 产物，单次成本分钟级。L1 仍由 `scripts/gate.sh` 本地覆盖 |
 | 宿主定期同步（F06 调度） | **已跳过** | — | M4 03 票：用户 2026-11-13 决定不做 |
+| 取数韧性：快照先出 / 传输重试 / 连接代次重取 / 刷新可中止 | 已落地 · 隔离 smoke | `src/client/rpc-error.ts` 的 `TransportError` / `HttpError`、`src/client/store.ts` 的 `browserRpc` 与 `refreshRoundInFlight`、`src/client/list-actions.ts` 的 `load` / `requestWithRetry` / `beginRefreshFlight` / `abortRefreshFlight`、`src/client/index.tsx` 的挂载顺序与 `connection/reset` 订阅 / 红条重试按钮 / 卸载 `cancelRefresh` / 逐行刷新按钮禁用、`src/endpoints.ts` 的 `ABORTABLE_ENDPOINTS` 与 refresh 传信号、`src/lifecycle.ts` 的 `waitForInFlight` / `callerCancelled` / `inFlightSignal`（中止中的轮不被并入消化）、`src/refresh.ts` 的 `settleFetch` 取消判定 | `tests/reader-load-resilience-dom.test.mjs`（票 01 / 03 / 04 / 05）、`tests/reader-load-resilience-store.test.mjs`（票 02 / 04）、`tests/client-bundle.test.mjs` 的连接代次用例、`tests/refresh.test.mjs` 的票 04 两条与票 05 两条、`tests/endpoint-registry.test.mjs` 的 refresh 信号转交、`tests/http-route.test.mjs` 的可中止端点含 `refresh`；全量 `npm test` **1787/1787**；全量变异 **542/542 应用 · 0 幸存**（`--workers 1`）；**真机 GUI 走查未做** |
 
 ## 没覆盖到的（别把隔离烟测写成生产部署）
 

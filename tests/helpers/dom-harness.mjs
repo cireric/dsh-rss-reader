@@ -216,7 +216,13 @@ export async function mountReaderDom({
     pendingRpc += 1
     requests.push({ endpoint, payload })
     try {
-      return await rpc(endpoint, payload, { RpcError: RpcErrorClass, fail, signal })
+      return await rpc(endpoint, payload, {
+        RpcError: RpcErrorClass,
+        // 传输失败 / HTTP 状态失败的类型也要能造：重试与可读文案的用例需要真实类型（不能靠字符串）。
+        TransportError: exportsObj.TransportError,
+        HttpError: exportsObj.HttpError,
+        fail, signal,
+      })
     } finally {
       pendingRpc -= 1
     }

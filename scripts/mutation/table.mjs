@@ -3956,8 +3956,11 @@ export const MUTATIONS = [
   { id: 'client-取数失败弹通知', file: 'lib/client.js',
     judges: ['notices.test.mjs'],
     judgeTests: ['N7 overview 首屏取数失败写 loadError：常驻、不弹通知，下一次成功清空'],
-    from: '\t\t\t\t\tset({\n\t\t\t\t\t\t...search.inFlight() === true ? {} : { loading: false },\n\t\t\t\t\t\tloadError: errorMessageOf(failure)\n\t\t\t\t\t});',
-    to: '\t\t\t\t\tnotify("error", errorMessageOf(failure));\n\t\t\t\t\tset({\n\t\t\t\t\t\t...search.inFlight() === true ? {} : { loading: false },\n\t\t\t\t\t\tloadError: errorMessageOf(failure)\n\t\t\t\t\t});' },
+    // 2026-12-29 重锚（reader-load-resilience 票 03）：loadError 的赋值随「重试耗尽的文案」改写，
+    // 改写前锚在本体上；现在锚在「判过期之后、写 loadError 之前」那一行 —— 效果不变：
+    // 取数失败额外多弹一条 error 通知，N7 的「不许弹通知」必须抓红。
+    from: '\t\t\t\t\tif (version !== overviewVersion) return;\n\t\t\t\t\tset({',
+    to: '\t\t\t\t\tif (version !== overviewVersion) return;\n\t\t\t\t\tnotify("error", errorMessageOf(failure));\n\t\t\t\t\tset({' },
   // 让一次无关动作成功顺手清 loadError：新建标签成功时把「这页为什么空着」的解释抹掉，
   // 正是 ADR-0012 要切断的「下一次成功动作清 error」耦合；N7 的无关动作用例翻红。
   { id: 'client-loadError 被动作结果清空', file: 'lib/client.js',
@@ -4386,4 +4389,107 @@ export const MUTATIONS = [
     judgeTests: ['结果与输入按下标一一对应（并发不打乱对应关系）'],
     from: '            results[index] = await run(items[index], index);',
     to: '            results.push(await run(items[index], index));' },
+  // ── 2026-12-29 取数韧性（.scratch/reader-load-resilience）──────────────
+  // 票 01：面板挂载先 overview 出快照、再后台 refresh；后台 refresh 不进加载态。
+  { id: 'client-后台刷新也进加载态', file: 'lib/client.js',
+    judges: ['reader-load-resilience-dom.test.mjs'],
+    judgeTests: ['票01：后台 refresh 不进加载态（不显示刷新中、不禁用刷新按钮）'],
+    from: 'if (!singleFeed && options.background !== true) set({ loading: true });',
+    to: 'if (!singleFeed) set({ loading: true });' },
+  // 票 02：重试判据只认传输失败与 5xx；把传输失败从判据里拿掉就不再有退避重试。
+  { id: 'client-传输失败不重试', file: 'lib/client.js',
+    judges: ['reader-load-resilience-store.test.mjs'],
+    judgeTests: ['票02：传输失败按 0.5s / 1s / 2s 退避重试，重试成功即落地且不写 loadError'],
+    from: 'failure instanceof TransportError || failure instanceof HttpError && failure.status >= 500',
+    to: 'failure instanceof HttpError && failure.status >= 500' },
+  // 票 02：退避档位必须恰好三档（500/1000/2000）；少一档 = 少一次重试。
+  { id: 'client-重试退避少一档', file: 'lib/client.js',
+    judges: ['reader-load-resilience-store.test.mjs'],
+    judgeTests: ['票02：重试耗尽（4 次尝试）后写一次失败，间隔恰为 500/1000/2000'],
+    from: 'const LOAD_RETRY_DELAYS_MS = [\n\t\t\t\t500,\n\t\t\t\t1e3,\n\t\t\t\t2e3\n\t\t\t];',
+    to: 'const LOAD_RETRY_DELAYS_MS = [\n\t\t\t\t500,\n\t\t\t\t1e3\n\t\t\t];' },
+  // 票 02：连接代次建立后重取一次 overview。
+  { id: 'client-连接恢复不重取', file: 'lib/client.js',
+    judges: ['client-bundle.test.mjs'],
+    judgeTests: ['连接代次建立（connection/reset）后重取一次 overview，且不触发网络抓取'],
+    from: 'ctx.on("connection/reset", () => {\n\t\t\t\tstore.load("overview");\n\t\t\t});',
+    to: 'ctx.on("connection/reset", () => {\n\t\t\t});' },
+  // 票 02：中止不是失败（不写红条）。
+  { id: 'client-中止也写失败红条', file: 'lib/client.js',
+    judges: ['reader-load-resilience-store.test.mjs'],
+    judgeTests: ['票02：signal 中止后重试等待被取消、且不写 loadError、不再发请求'],
+    from: '\t\t\t\t\tif (isAborted(signal)) {\n\t\t\t\t\t\tif (!singleFeed && version === overviewVersion && search.inFlight() !== true) set({ loading: false });\n\t\t\t\t\t\treturn;\n\t\t\t\t\t}',
+    to: '\t\t\t\t\tif (isAborted(signal)) {\n\t\t\t\t\t\tif (!singleFeed && version === overviewVersion && search.inFlight() !== true) set({ loading: false });\n\t\t\t\t\t}' },
+  // 票 03：重试耗尽后的可读文案。
+  { id: 'client-失败文案退回原文', file: 'lib/client.js',
+    judges: ['reader-load-resilience-dom.test.mjs'],
+    judgeTests: ['票03：传输失败耗尽后的红条为可读中文 + 重试按钮；点它只重取 overview 并清错'],
+    from: 'loadError: retryableLoadFailure(failure) ? "无法连接 DSH 宿主（可能正在重启），已自动重试 " + LOAD_RETRY_DELAYS_MS.length + " 次" : errorMessageOf(failure)',
+    to: 'loadError: errorMessageOf(failure)' },
+  // 票 03：重试按钮只重取 overview（不触发网络抓取）。
+  { id: 'client-重试按钮改触发抓取', file: 'lib/client.js',
+    judges: ['reader-load-resilience-dom.test.mjs'],
+    judgeTests: ['票03：传输失败耗尽后的红条为可读中文 + 重试按钮；点它只重取 overview 并清错'],
+    from: '"data-rss-load-retry": "",\n\t\t\t\t\t\t\t\t\t\t\tonClick: () => {\n\t\t\t\t\t\t\t\t\t\t\t\tstore.load("overview");\n\t\t\t\t\t\t\t\t\t\t\t},',
+    to: '"data-rss-load-retry": "",\n\t\t\t\t\t\t\t\t\t\t\tonClick: () => {\n\t\t\t\t\t\t\t\t\t\t\t\tstore.load("refresh");\n\t\t\t\t\t\t\t\t\t\t\t},' },
+  // 票 04：归属者被取消的轮次不算「完成」。
+  { id: 'lifecycle-取消轮次也盖完成时间', file: 'lib/lifecycle.js',
+    judges: ['refresh.test.mjs'],
+    judgeTests: ['票04：归属者中止刷新 —— 抓取停止、不写失败记录、不盖完成时间'],
+    from: 'if (roundSignal?.aborted !== true)\n                lastCompletedAt = Date.now();',
+    to: 'lastCompletedAt = Date.now();' },
+  // 票 04：调用方取消不写源失败记录。
+  { id: 'refresh-调用方取消也记源失败', file: 'lib/refresh.js',
+    judges: ['refresh.test.mjs'],
+    judgeTests: ['票04：归属者中止刷新 —— 抓取停止、不写失败记录、不盖完成时间'],
+    from: 'if (input.cancelledByCaller?.() === true) {',
+    to: 'if (false) {' },
+  // 票 04：并入者中止只停自己的等待（不许等共享轮）。
+  { id: 'lifecycle-并入者中止等共享轮', file: 'lib/lifecycle.js',
+    judges: ['refresh.test.mjs'],
+    judgeTests: ['票04：并入者中止只停自己的等待 —— 共享轮照常跑完并落库'],
+    from: 'await waitForInFlight(options.signal);',
+    to: 'await waitForInFlight(void 0);' },
+  // 票 04：新一轮 refresh 中止旧的 refresh。
+  { id: 'client-新刷新不中止旧刷新', file: 'lib/client.js',
+    judges: ['reader-load-resilience-store.test.mjs'],
+    judgeTests: ['票04：新一轮 refresh 中止上一条在飞 refresh；overview 不中止；cancelRefresh 中止当前'],
+    from: 'const beginRefreshFlight = (external) => {\n\t\t\t\tabortRefreshFlight();',
+    to: 'const beginRefreshFlight = (external) => {' },
+  // 票 04：面板卸载中止在飞刷新。
+  { id: 'client-卸载不中止刷新', file: 'lib/client.js',
+    judges: ['reader-load-resilience-dom.test.mjs'],
+    judgeTests: ['票04：面板卸载中止在飞的面板级 refresh', '票04：面板卸载中止手动点出的在飞刷新（不靠挂载 controller）'],
+    from: 'store.flushViewMemory();\n\t\t\t\t\tstore.cancelRefresh();',
+    to: 'store.flushViewMemory();' },
+  // 票 05（评审 P2-1）：正在中止的在途轮不能被新请求当「正常在途」消化掉。
+  { id: 'lifecycle-中止中的轮被并入消化', file: 'lib/lifecycle.js',
+    judges: ['refresh.test.mjs'],
+    judgeTests: ['票05：正在中止的在途轮不被新请求「并入消化」—— 新请求会新起一轮'],
+    from: 'if (roundSignal?.aborted === true)\n                continue;',
+    to: 'if (roundSignal?.aborted === true)\n                return { outcome: \'in-flight\', attempted: 0, total };' },
+  // 票 05（评审 P2-2）：后台全量轮在飞时逐行刷新按钮照旧禁用（A13 不依赖 loading）。
+  { id: 'client-后台轮不禁用逐行刷新', file: 'lib/client.js',
+    judges: ['reader-load-resilience-dom.test.mjs'],
+    judgeTests: ['票05：后台刷新在飞时，失败源的逐行刷新按钮禁用（A13 对后台轮同样成立）'],
+    from: 'disabled: state.loading || state.refreshRoundInFlight || busy || cooling,',
+    to: 'disabled: state.loading || busy || cooling,' },
+  // 票 05（评审 P2-3）：refresh 仍是可中止端点（响应断开即中止）。
+  { id: 'http-刷新端点不可中止', file: 'lib/endpoints.js',
+    judges: ['http-route.test.mjs'],
+    judgeTests: ['HTTP 壳：长耗时端点在响应提前断开时中止 signal（M9）'],
+    from: "const ABORTABLE_ENDPOINTS = new Set(['searchItems', 'translateBatch', 'backfillHistory', 'article', 'refresh']);",
+    to: "const ABORTABLE_ENDPOINTS = new Set(['searchItems', 'translateBatch', 'backfillHistory', 'article']);" },
+  // 票 05（评审 P2-3）：refresh 端点把调用方取消信号交给刷新轮次。
+  { id: 'refresh端点漏传取消信号', file: 'lib/endpoints.js',
+    judges: ['endpoint-registry.test.mjs'],
+    judgeTests: ['票05：refresh 把调用方的取消信号原样转交 refreshNow；没有信号时不塞空字段'],
+    from: 'const cancel = ctx.signal === undefined ? {} : { signal: ctx.signal };',
+    to: 'const cancel = {};' },
+  // 票 05（评审 P2-1 配套）：卸载中止在途轮后，等待中的并入请求不许再新起一轮。
+  { id: 'lifecycle-卸载后并入请求又起一轮', file: 'lib/lifecycle.js',
+    judges: ['refresh.test.mjs'],
+    judgeTests: ['票05：卸载中止在途轮时，并入请求等完之后不再新起一轮（回 not-ready）'],
+    from: 'if (ready() === undefined)\n            return { outcome: \'not-ready\', attempted: 0, total: 0 };',
+    to: 'if (ready() === undefined) { /* 变异：卸载后照旧往下起新轮 */ }' },
 ]

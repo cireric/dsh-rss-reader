@@ -99,7 +99,13 @@ async function requestRefresh(handler) {
     method: 'POST',
     async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify({ endpoint: 'refresh', payload: {} })) },
   }
-  const response = { status: 0, body: '', writeHead(status) { this.status = status }, end(body) { this.body = body } }
+  // `once`：refresh 现在是可中止端点（响应断开即中止），HTTP 壳会在响应上挂 close 监听。
+  const response = {
+    status: 0, body: '', writableEnded: false,
+    writeHead(status) { this.status = status },
+    end(body) { this.writableEnded = true; this.body = body },
+    once() { return this },
+  }
   await handler(request, response)
   return response
 }

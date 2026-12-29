@@ -94,6 +94,8 @@ function loadClientBundle() {
     clearTimeout: sandboxClearTimeout,
     Date,
     JSON,
+    // 面板挂载会给这一批取数建 AbortController（卸载时中止）；真实浏览器一定有它。
+    AbortController,
     // 浏览器全局：客户端白名单判据（shared.ts 的 httpUrlOrEmpty）用 new URL 校验协议。
     // 真实浏览器一定有它；沙箱缺了会让判据走 catch 分支、把合法链接也当成空串（实测踩到）。
     URL,
@@ -294,6 +296,8 @@ function collectRegistrations() {
       const disposer = callback()
       return disposer
     },
+    // 客户端装配会订阅连接代次事件（connection/reset）；本组用例不需要触发它。
+    on: () => () => {},
   }
   exports.apply(ctx, { rpc: async () => ({ feeds: [], folders: [], tags: [], items: [], unread: 0, perFeedUnread: {}, refreshed: false }) })
   return { id, exports, registrations }
@@ -307,12 +311,42 @@ test('入口接受可选 deps：apply(ctx, { rpc }) 走注入的通道，不碰�
   const ctx = {
     slots: { inject: (_slot, callback) => callback(), register: () => () => {} },
     effect: (callback) => callback(),
+    on: () => () => {},
   }
   exports.apply(ctx, {
     rpc: async (endpoint) => { seen.push(endpoint); return { feeds: [], folders: [], tags: [], items: [], unread: 0, perFeedUnread: {}, refreshed: false } },
   })
   await new Promise((resolve) => setTimeout(resolve, 20))
   assert.ok(seen.includes('overview'), 'apply 启动时的 load(overview) 必须走注入的通道（实际：' + seen.join(',') + '）')
+})
+
+test('连接代次建立（connection/reset）后重取一次 overview，且不触发网络抓取', async () => {
+  const { exports } = loadClientBundle()
+  const seen = []
+  const handlers = []
+  const ctx = {
+    slots: { inject: (_slot, callback) => callback(), register: () => () => {} },
+    effect: (callback) => callback(),
+    on: (event, handler) => {
+      if (event === 'connection/reset') handlers.push(handler)
+      return () => {}
+    },
+  }
+  exports.apply(ctx, {
+    rpc: async (endpoint) => {
+      seen.push(endpoint)
+      return overviewStub([])
+    },
+  })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(handlers.length, 1, '客户端装配必须订阅 connection/reset')
+  const before = seen.filter((endpoint) => endpoint === 'overview').length
+  assert.equal(before, 1, '装配时先取一次 overview（侧栏徽标要用）')
+  handlers[0]()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(seen.filter((endpoint) => endpoint === 'overview').length, before + 1,
+    'connection/reset 必须触发一次 overview 重取')
+  assert.ok(!seen.includes('refresh'), '连接恢复只重取快照，不发起网络抓取')
 })
 
 test('bundle 以包名注册，且声明所需的浏览器服务', () => {
@@ -854,6 +888,10 @@ test('分页接线：续页游标在时渲染「加载更多」，点它真的�
   await store.load('overview')
   assert.equal(store.get().nextCursor, 'C1', '前置条件：宿主给了续页游标')
   walk(Reader())
+  // 伪 React 的 useEffect 是同步执行的：`Reader()` 会让面板挂载流程立刻跑起来
+  //（先 overview 读快照，再后台 refresh）。这里要测的是「加载更多」自己的接线，
+  // 先让挂载那两次请求落定，再点按钮，否则挂载的 overview 回包会晚于续页落地并覆盖它。
+  await new Promise((resolve) => setTimeout(resolve, 20))
   const more = buttons.find((entry) => typeof entry.props.children === 'string' && entry.props.children.includes('加载更多'))
   assert.ok(more !== undefined, 'state.nextCursor 存在时必须渲染「加载更多」入口；否则第 301 条之后又永远到不了')
 
